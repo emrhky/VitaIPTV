@@ -15,6 +15,7 @@ static int seek_target = -1;         /* a jump being chosen, ms (-1 = none) */
 static unsigned seek_due, last_pos_save;
 static int film_end_done;
 static unsigned next_ep_at;                 /* 0.7.0: an episode ended: the next one starts at this time (0 = none) */
+static int cr_finish;                       /* 1.2.4v: left at its credits for the next one: as watched to its end */
 static int next_ep_ci = -1;                 /* 0.8.0: ... chans[] index (it may be in the next season); -2 = the next archived programme */
 
 /* 0.8.0: the sleep timer (Select > More): playback stops at sleep_at (0 = off) */
@@ -736,14 +737,15 @@ static void save_film_position(void)
     if (arch_on || !film_playing() || !tsp_vod_pos(&pos, &dur)) return;   /* (0.8.0: catch-up keeps no resume point) */
     const TspStatus *st = tsp_status();
     if (st->state == TSP_ERROR || (st->decoded == 0 && !st->audio_only)) return;   /* never started: keep the old point */
-    if (st->state == TSP_ENDED) pos = dur > 0 ? dur : pos + 3600000;
+    int ended = st->state == TSP_ENDED || cr_finish;
+    if (ended) pos = dur > 0 ? dur : pos + 3600000;
     remember_position(cur_channel()->url, pos, dur);
     if (iptv_is_local_path(cur_channel()->url)) {            /* 1.3.1: a download: its address too (online goes on there) */
         const char *ou = dl_url_of(cur_channel()->url);
         if (ou) remember_position(ou, pos, dur);
-        dl_played_to(cur_channel()->url, pos, dur, st->state == TSP_ENDED);   /* 1.2.4 */
+        dl_played_to(cur_channel()->url, pos, dur, ended);   /* 1.2.4 */
     } else if (play_path[0]) remember_position(play_path, pos, dur);   /* 1.4.1: its downloaded copy played: that one too */
-    mark_watched(cur_channel(), pos, dur, st->state == TSP_ENDED);   /* 0.7.0: an episode */
+    mark_watched(cur_channel(), pos, dur, ended);   /* 0.7.0: an episode */
 }
 
 /* X on a film: ask whether to continue where it was left. */
@@ -874,7 +876,95 @@ static void touch_apply(void)
  * letting go jumps. Coordinates: the panel's 1920x1088 halved to the screen's 960x544.
  * 1.2.4p: the time line where screens.c drew it (it was taken as 120..850 always; its end moves with the length's
  * width), and a short touch on it jumps there at once (TG_JUMP). */
-enum { TG_NONE, TG_TAP, TG_DOUBLE, TG_DRAG, TG_DROP, TG_JUMP };
+enum { TG_NONE, TG_TAP, TG_DOUBLE, TG_DRAG, TG_DROP, TG_JUMP, TG_BOX };
+
+/* 1.2.4v: the credits of an episode: near its end the picture turns to the credits' look (mostly black, a
+ * little white text) for 5 s: a small "Next episode" box at the bottom right for 15 s (X or a touch on it: the
+ * next episode, O: away). Once an episode; only when there is a next one (not after the last season's last). */
+#define CR_BOX_MS 15000
+static char cr_url[IPTV_URL_MAX];            /* the episode the state belongs to (not reset by a jump in it) */
+static int cr_run, cr_miss, cr_done, cr_best, cr_logged_none, cr_box_ci = -1;
+static unsigned cr_next_ms, cr_box_until;
+static int cr_bx, cr_by, cr_bw, cr_bh;       /* the box on the screen (the last frame; the touch screen's halves) */
+static int credits_box_on(void) { return cr_box_until && now_ms() < cr_box_until && !next_ep_at; }
+static void credits_box_hide(void) { cr_box_until = 0; cr_bw = 0; }
+static void credits_check(int pos, int dur, int paused)
+{
+    const char *u = cur_play_url();
+    unsigned now = now_ms();
+    if (strcmp(u, cr_url)) {
+        snprintf(cr_url, sizeof cr_url, "%s", u);
+        cr_run = cr_miss = cr_done = cr_best = cr_logged_none = 0;
+        cr_box_ci = -1;
+        credits_box_hide();
+    }
+    if (cr_box_until && now >= cr_box_until) { credits_box_hide(); plog("player: the next-episode box went away (not chosen)"); }
+    if (cr_done || paused || dur <= 0 || next_ep_at) return;
+    int win = dur / 100 * 12;
+    if (win > 480000) win = 480000;
+    if (pos > dur - 8000) {                                  /* (the last seconds: the end's own countdown) */
+        if (!cr_logged_none && pos < dur) {
+            cr_logged_none = 1;
+            plog("player: no credits seen at the end (the longest dark run %d.%d s)", cr_best / 2, cr_best % 2 * 5);
+        }
+        return;
+    }
+    if (pos < dur - win) { cr_run = cr_miss = 0; return; }
+    if (now < cr_next_ms) return;
+    cr_next_ms = now + 500;
+    int bk = 0, dk = 0, br = 0;
+    if (tsp_picture_tone(&bk, &dk, &br)) return;
+    int look = bk >= 700 && dk >= 850 && br >= 3 && br <= 150;
+    if (look) { cr_run++; cr_miss = 0; }
+    else if (cr_run && !cr_miss) cr_miss = 1;                /* (one sample may miss: a fade, a logo) */
+    else cr_run = cr_miss = 0;
+    if (cr_run > cr_best) cr_best = cr_run;
+    if (cr_run < 10) return;
+    cr_done = 1;
+    int nci = next_episode_ci();
+    plog("player: the credits seem to start at %d:%02d (black %d, dark %d, bright %d per mille)%s", (pos - 4500) / 60000,
+         (pos - 4500) / 1000 % 60, bk, dk, br, nci < 0 ? ": no next episode, no box" : ": the next-episode box");
+    if (nci < 0) return;
+    cr_box_ci = nci;
+    cr_box_until = now + CR_BOX_MS;
+}
+static void credits_go(void)
+{
+    if (cr_box_ci < 0 || cr_box_ci >= chans.count) { credits_box_hide(); return; }
+    plog("player: the next episode from the credits");
+    next_ep_ci = cr_box_ci;
+    credits_box_hide();
+    cr_finish = 1;                                           /* (its credits: watched, its point forgotten) */
+    save_film_position();
+    cr_finish = 0;
+    play_next_episode();
+}
+/* at the bottom right, over the picture's corner; in the black band under a wide film when it fits there; above
+ * the bar and its time line while they are shown */
+static void draw_credits_box(int osd, int vw, int vh)
+{
+    if (!credits_box_on()) { cr_bw = 0; return; }
+    const char *t1 = T("Next episode");
+    int bw = ui_button(0, -100, UI_BTN_CROSS);               /* (its width: drawn off the screen) */
+    int w = ui_text_w(1.0f, t1) + bw + 40, h = 46;
+    int x = 944 - w, y = 544 - 16 - h;
+    if (vw > 0 && vh > 0) {
+        float sx = 960.0f / vw, sy = 544.0f / vh, sc = sx < sy ? sx : sy;
+        int band = (int)((544.0f - vh * sc) / 2);
+        if (band >= h + 8) y = 544 - band / 2 - h / 2;
+    }
+    if (osd) {
+        int top = scr_tl_y ? scr_tl_y - 34 : UI_FOOTER_Y - 70;
+        if (y + h > top) y = top - h;
+    }
+    ui_round_rect(x, y, w, h, 10, RGBA8(0, 0, 0, 165));
+    int bx = ui_button(x + 14, y + h / 2 - 2, UI_BTN_CROSS);
+    ui_text(x + 22 + bx, y + 29, UI_TEXT, 1.0f, t1);
+    unsigned now = now_ms(), left = cr_box_until > now ? cr_box_until - now : 0;
+    int pw = (int)((int64_t)(w - 20) * left / CR_BOX_MS);    /* (the time it stays) */
+    vita2d_draw_rectangle(x + 10, y + h - 6, pw, 2, UI_ACCENT);
+    cr_bx = x; cr_by = y; cr_bw = w; cr_bh = h;
+}
 static int touch_seek_ms = -1;                   /* while dragging: where the jump goes */
 static int touch_dragging;                       /* 1.2.4p: a finger drags the time line (its time shown over the knob) */
 static int touch_gesture(int bar_shown, int can_jump, int dur_ms)
@@ -911,6 +1001,11 @@ static int touch_gesture(int bar_shown, int can_jump, int dur_ms)
         down = 0;
         touch_dragging = 0;
         if (dragging) { dragging = 0; return TG_DROP; }
+        if (cr_bw && now - t_down < 600 && abs(xl - x0) < 30 && x0 >= cr_bx - 10 && x0 <= cr_bx + cr_bw + 10 &&
+            y0 >= cr_by - 10 && y0 <= cr_by + cr_bh + 10) {   /* 1.2.4v: on the next-episode box: at once */
+            t_last_tap = 0; tap_pending_at = 0;
+            return TG_BOX;
+        }
         /* 1.2.4p: a short touch on the line itself (its height, a little beside its ends): there at once */
         if (on_bar && scr_tl_y && now - t_down < 400 && abs(xl - x0) < 30 && abs(y0 - scr_tl_y) <= 36 &&
             x0 >= bx0 - 20 && x0 <= bx1 + 20) {
@@ -1234,6 +1329,8 @@ static void draw_tsp_screen(int osd)
     }
     if (info_ovl) { sp.osd = 0; sp.subtitle = NULL; }
     scr_player(&sp);
+    if (!info_ovl) draw_credits_box(osd, vw, vh);            /* 1.2.4v */
+    else cr_bw = 0;
     if (info_ovl) draw_info_overlay();                       /* 0.8.0 */
 }
 

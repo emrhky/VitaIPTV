@@ -329,6 +329,63 @@ static void draw_downloads(void)
 }
 
 /* the done downloads of the chosen group become the channel list; it plays as a single film link does */
+static void dl_chan_fill(Channel *c, const DlItem *x)
+{
+    memset(c, 0, sizeof *c);
+    if (x->kind == 'E') snprintf(c->name, sizeof c->name, "%s  S%02dE%02d", x->series, x->season, x->episode);
+    else snprintf(c->name, sizeof c->name, "%s", x->title);
+    snprintf(c->group, sizeof c->group, "%s", x->kind == 'E' ? x->title : x->year);
+    dl_path_of(x, c->url, sizeof c->url);
+    c->kind = CH_FILM;
+}
+
+/* 1.2.4v: a downloaded episode plays (from the Downloads): the next downloaded one of its series (the smallest
+ * season / episode after it, finished); its row in chans (one finished while this one played is added); -1 none */
+static int dl_next_local_ci(int ci)
+{
+    if (ci < 0 || ci >= chans.count) return -1;
+    const DlItem *cur = dl_item_of_path(chans.items[ci].url), *best = NULL;
+    if (!cur || cur->kind != 'E' || !cur->series[0] || cur->episode <= 0) return -1;
+    for (int j = 0; j < dln; j++) {
+        const DlItem *x = &dlv[j];
+        if (x == cur || !x->done || x->kind != 'E' || strcmp(x->series, cur->series) || x->episode <= 0) continue;
+        if (x->season < cur->season || (x->season == cur->season && x->episode <= cur->episode)) continue;
+        if (best && (x->season > best->season || (x->season == best->season && x->episode >= best->episode))) continue;
+        best = x;
+    }
+    if (!best) return -1;
+    char p[DL_DIR_MAX + 32];
+    dl_path_of(best, p, sizeof p);
+    for (int i = 0; i < chans.count; i++) if (!strcmp(chans.items[i].url, p)) return i;
+    Channel *ni = realloc(chans.items, sizeof(Channel) * (size_t)(chans.count + 1));   /* (finished while this one played) */
+    if (!ni) return -1;
+    chans.items = ni;
+    int *nv = realloc(vis, sizeof(int) * (size_t)(nvis + 1));
+    if (!nv) return -1;
+    vis = nv;
+    dl_chan_fill(&chans.items[chans.count], best);
+    vis[nvis++] = chans.count;
+    chans.count++;
+    chans.cap = chans.count;
+    return chans.count - 1;
+}
+
+/* 1.2.4v: the episode after the playing one: the series' next one in its list (over to the next season), or the
+ * next downloaded one from the Downloads; -1 = none (the last episode of the last season) */
+static int next_episode_ci(void)
+{
+    if (play_vis < 0 || play_vis >= nvis || arch_on) return -1;
+    int ci = vis[play_vis];
+    if (in_episodes && return_state == ST_CHANNELS) {
+        int n = ci + 1;
+        return n < chans.count && chans.items[n].kind == CH_FILM ? n : -1;
+    }
+    if (return_state == ST_SOURCES && cur_src >= 0 && cur_src == dl_src_index() && ci < chans.count &&
+        iptv_is_local_path(chans.items[ci].url))
+        return dl_next_local_ci(ci);
+    return -1;
+}
+
 static void dl_play(void)
 {
     const DlItem *it = dl_cur();
@@ -344,13 +401,7 @@ static void dl_play(void)
     for (int k = 0; k < dl_nitems; k++) {
         const DlItem *x = &dlv[dl_items[k]];
         if (!x->done && x != it) continue;                   /* (the others of the list: the finished ones) */
-        Channel *c = &chans.items[n];
-        memset(c, 0, sizeof *c);
-        if (x->kind == 'E') snprintf(c->name, sizeof c->name, "%s  S%02dE%02d", x->series, x->season, x->episode);
-        else snprintf(c->name, sizeof c->name, "%s", x->title);
-        snprintf(c->group, sizeof c->group, "%s", x->kind == 'E' ? x->title : x->year);
-        dl_path_of(x, c->url, sizeof c->url);
-        c->kind = CH_FILM;
+        dl_chan_fill(&chans.items[n], x);
         if (x == it) vi = n;
         vis[n] = n;
         n++;
@@ -774,6 +825,8 @@ static int dl_from_channel(int ci, DlItem *it)
     } else {                                                 /* an episode: its series */
         const Channel *sc = series_ci_saved >= 0 && series_ci_saved < series_saved.count ? &series_saved.items[series_ci_saved] : NULL;
         if (sc) snprintf(it->series, sizeof it->series, "%s", sc->name);
+        if (sc && strlen(sc->url) < sizeof it->series_id && !strstr(sc->url, "://"))   /* 1.2.4v: (the series' id) */
+            snprintf(it->series_id, sizeof it->series_id, "%s", sc->url);
         int sn = 0;
         if (sscanf(c->group, "Season %d", &sn) == 1) it->season = sn;
         it->episode = c->episode;
@@ -839,11 +892,103 @@ static struct {
     int n, total, hold, made[2], q, bad, space_low;
     long long free;
     char url[IPTV_URL_MAX], name[96];
+    /* 1.2.4v: a downloaded episode plays: its next ones are looked up on the server (mode 1) */
+    int mode, want, season, episode, found_id, err;
+    Source src;
+    char series[128], series_id[24], cur_dir[DL_DIR_MAX], poster[512];
+    int nhave;
+    DlItem cur;                              /* (the playing one: its series' details for the next ones) */
+    char have[48][DL_URL_MAX];               /* (the series' episodes in Downloads already: not again) */
 } g_aj;
+
+/* 1.2.4v: mode 1 in the background: the series' id (the old downloads have none: by its name in the account's
+ * series), its episodes, the next ones after season / episode that are not in Downloads */
+static void dl_aj_lookup(void)
+{
+    char url[1024], err[96];
+    Mem m = { 0 };
+    if (!g_aj.series_id[0]) {
+        if (xtream_api_url(&g_aj.src, "get_series", url, sizeof url) || http_get(url, NULL, NULL, &m, err, sizeof err)) {
+            plog("dl: next episode: the account's series did not come (%s)", err); g_aj.err = 1; free(m.buf); return;
+        }
+        ChannelList sl; channel_list_init(&sl);
+        xtream_parse_series(m.buf, m.len, &g_aj.src, NULL, 0, &sl);
+        free(m.buf); memset(&m, 0, sizeof m);
+        for (int i = 0; i < sl.count && !g_aj.series_id[0]; i++)
+            if (!strcasecmp(sl.items[i].name, g_aj.series) && strlen(sl.items[i].url) < sizeof g_aj.series_id)
+                snprintf(g_aj.series_id, sizeof g_aj.series_id, "%s", sl.items[i].url);
+        plog("dl: next episode: \"%s\" %s among %d series of the account", g_aj.series, g_aj.series_id[0] ? "found" : "not found", sl.count);
+        channel_list_free(&sl);
+        if (!g_aj.series_id[0]) { g_aj.err = 2; return; }
+        g_aj.found_id = 1;
+    }
+    char act[64];
+    snprintf(act, sizeof act, "get_series_info&series_id=%s", g_aj.series_id);
+    if (xtream_api_url(&g_aj.src, act, url, sizeof url) || http_get(url, NULL, NULL, &m, err, sizeof err)) {
+        plog("dl: next episode: the series' episodes did not come (%s)", err); g_aj.err = 1; free(m.buf); return;
+    }
+    ChannelList el; channel_list_init(&el);
+    xtream_parse_episodes(m.buf, m.len, &g_aj.src, &el);
+    free(m.buf);
+    int ls = g_aj.season, le = g_aj.episode;                 /* the smallest season / episode after the last one */
+    for (int guard = 0; g_aj.n < g_aj.want && g_aj.n < 2 && guard <= el.count; guard++) {
+        int best = -1, bs = 0, be = 0;
+        for (int i = 0; i < el.count; i++) {
+            const Channel *c = &el.items[i];
+            int sn = 0;
+            if (sscanf(c->group, "Season %d", &sn) != 1 || c->episode <= 0) continue;
+            if (sn < ls || (sn == ls && c->episode <= le)) continue;
+            if (best >= 0 && (sn > bs || (sn == bs && c->episode >= be))) continue;
+            best = i; bs = sn; be = c->episode;
+        }
+        if (best < 0) break;
+        ls = bs; le = be;
+        const Channel *c = &el.items[best];
+        int there = 0;                                       /* (in Downloads already: the one after it) */
+        for (int h = 0; h < g_aj.nhave && !there; h++) there = !strcmp(g_aj.have[h], c->url);
+        if (there) continue;
+        DlItem *it = &g_aj.it[g_aj.n];
+        memset(it, 0, sizeof *it);
+        it->kind = 'E';
+        snprintf(it->title, sizeof it->title, "%s", c->name);
+        snprintf(it->url, sizeof it->url, "%s", c->url);
+        snprintf(it->source, sizeof it->source, "%s", g_aj.src.name);
+        snprintf(it->series, sizeof it->series, "%s", g_aj.series);
+        snprintf(it->series_id, sizeof it->series_id, "%s", g_aj.series_id);
+        it->season = bs; it->episode = be;
+        const char *v;
+        if ((v = channel_extra(&el, c, CX_POSTER))) snprintf(it->poster_url, sizeof it->poster_url, "%s", v);
+        else snprintf(it->poster_url, sizeof it->poster_url, "%s", g_aj.poster);
+        if ((v = channel_extra(&el, c, CX_PLOT))) snprintf(it->plot, sizeof it->plot, "%s", v);
+        if ((v = channel_extra(&el, c, CX_DURATION))) {
+            int h = 0, mi = 0, s2 = 0;
+            if (sscanf(v, "%d:%d:%d", &h, &mi, &s2) == 3) it->dur_min = h * 60 + mi;
+            else if (atoi(v) > 0) it->dur_min = atoi(v) / 60;
+        }
+        snprintf(it->genre, sizeof it->genre, "%s", g_aj.cur.genre);
+        snprintf(it->year, sizeof it->year, "%s", g_aj.cur.year);
+        if (g_aj.cur.av_series) { it->avkey = g_aj.cur.avkey; it->av_series = 1; }   /* (the series' sound / subtitle choice) */
+        g_aj.n++;
+    }
+    if (!g_aj.n) plog("dl: next episode: none after S%02dE%02d on the server (or downloaded)", g_aj.season, g_aj.episode);
+    channel_list_free(&el);
+}
+
 static int dl_aj_main(SceSize args, void *argp)
 {
     (void)args; (void)argp;
-    long long fr = dl_free_bytes();
+    if (g_aj.mode == 1) {
+        dl_aj_lookup();
+        g_aj.total = g_aj.n;
+        if (g_aj.found_id && g_aj.cur_dir[0]) {             /* (kept: next time no search by name) */
+            DlItem cur;
+            if (dl_info_read(&cur, g_aj.cur_dir) == 0 && !cur.series_id[0]) {
+                snprintf(cur.series_id, sizeof cur.series_id, "%s", g_aj.series_id);
+                dl_info_write(&cur);
+            }
+        }
+    }
+    long long fr = g_aj.n ? dl_free_bytes() : 0;
     g_aj.free = fr;
     if (fr >= 0 && (uint64_t)fr < DL_MIN_FREE) g_aj.space_low = 1;
     else
@@ -854,6 +999,16 @@ static int dl_aj_main(SceSize args, void *argp)
     __sync_synchronize();
     g_aj.state = 2;
     return 0;
+}
+
+static void dl_aj_start(void)
+{
+    g_aj.state = 1;
+    SceUID th = sceKernelCreateThread("dl_autonext", dl_aj_main, 0x10000110, 256 * 1024, 0, 0, NULL);   /* (as the other network threads: TLS) */
+    if (th < 0 || sceKernelStartThread(th, 0, NULL) < 0) {   /* (no thread: here, as before) */
+        if (th >= 0) sceKernelDeleteThread(th);
+        dl_aj_main(0, NULL);
+    } else g_aj.th = th;
 }
 
 /* 1.2.3: Settings > Download the next episode: when 40 percent of episode ci is watched, the next n episodes of
@@ -892,12 +1047,36 @@ static void dl_auto_next(int ci, int n)
     if (g_aj.hold) snprintf(g_aj.url, sizeof g_aj.url, "%s", pu);
     snprintf(g_aj.name, sizeof g_aj.name, "%s", chans.items[cis[0]].name);
     g_aj.total = k;
-    g_aj.state = 1;
-    SceUID th = sceKernelCreateThread("dl_autonext", dl_aj_main, 0x10000110, 64 * 1024, 0, 0, NULL);
-    if (th < 0 || sceKernelStartThread(th, 0, NULL) < 0) {   /* (no thread: here, as before) */
-        if (th >= 0) sceKernelDeleteThread(th);
-        dl_aj_main(0, NULL);
-    } else g_aj.th = th;
+    dl_aj_start();
+}
+
+/* 1.2.4v: 40 percent of a downloaded episode watched (the Downloads): its next episodes are looked up on the
+ * server it came from (the series' episodes; an old download has no series id: its name among the account's
+ * series) and queued; the account's connection is free while a file plays, so they come at once */
+static void dl_auto_next_local(const DlItem *cur, int n)
+{
+    if (n <= 0 || !cur || cur->kind != 'E' || g_aj.state) return;
+    int si = -1;
+    for (int i = 0; i < nsources && si < 0; i++)
+        if (sources[i].type == SRC_XTREAM && !strcmp(sources[i].name, cur->source)) si = i;
+    if (si < 0) { plog("dl: next episode: the playlist \"%s\" is not an account here (or gone)", cur->source); return; }
+    memset(&g_aj, 0, sizeof g_aj);
+    g_aj.mode = 1;
+    g_aj.want = n > 2 ? 2 : n;
+    g_aj.src = sources[si];
+    snprintf(g_aj.series, sizeof g_aj.series, "%s", cur->series);
+    snprintf(g_aj.series_id, sizeof g_aj.series_id, "%s", cur->series_id);
+    snprintf(g_aj.cur_dir, sizeof g_aj.cur_dir, "%s", cur->dir);
+    snprintf(g_aj.poster, sizeof g_aj.poster, "%s", cur->poster_url);
+    snprintf(g_aj.name, sizeof g_aj.name, "%s", cur->series);
+    g_aj.season = cur->season;
+    g_aj.episode = cur->episode;
+    g_aj.cur = *cur;
+    for (int j = 0; j < dln && g_aj.nhave < 48; j++)
+        if (dlv[j].kind == 'E' && !strcmp(dlv[j].series, cur->series)) snprintf(g_aj.have[g_aj.nhave++], DL_URL_MAX, "%s", dlv[j].url);
+    plog("dl: next episode after %s S%02dE%02d: looked up on %s%s", cur->series, cur->season, cur->episode, g_aj.src.name,
+         cur->series_id[0] ? "" : " (by the series' name: an older download)");
+    dl_aj_start();
 }
 
 /* 1.2.4u: dl_poll, on the screen's thread: the background queuing has finished */
