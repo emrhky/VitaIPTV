@@ -677,10 +677,15 @@ static void dl_input(unsigned p)
     }
 }
 
+static void dl_aj_done(void);                /* 1.2.4u */
+static int dl_list_stale;                    /* 1.2.4u: the Downloads list is read again when nothing plays */
+
 /* every frame: a download that ended shows up; the Vita does not go to sleep by itself while one runs (the
  * screen may still dim and turn off) */
 static void dl_poll(void)
 {
+    dl_aj_done();                                            /* 1.2.4u */
+    if (dl_list_stale && !net_playing && state != ST_PLAYING) { dl_list_stale = 0; dl_refresh(); }
     int c = dl_queued_count();
     if (c != dl_last_count) {
         if (dl_last_count >= 0 && c < dl_last_count) dl_refresh();
@@ -826,6 +831,31 @@ static int dl_queue_items(const int *cis, int n)
     return q;
 }
 
+/* 1.2.4u: the next episodes queued in the background (see dl_auto_next) */
+static struct {
+    volatile int state;                      /* 0 idle, 1 running, 2 done (dl_aj_done takes it) */
+    SceUID th;
+    DlItem it[2];
+    int n, total, hold, made[2], q, bad, space_low;
+    long long free;
+    char url[IPTV_URL_MAX], name[96];
+} g_aj;
+static int dl_aj_main(SceSize args, void *argp)
+{
+    (void)args; (void)argp;
+    long long fr = dl_free_bytes();
+    g_aj.free = fr;
+    if (fr >= 0 && (uint64_t)fr < DL_MIN_FREE) g_aj.space_low = 1;
+    else
+        for (int j = 0; j < g_aj.n; j++) {
+            int r = dl_add_ex(&g_aj.it[j], !g_aj.hold);
+            if (r == 0) { g_aj.q++; g_aj.made[j] = 1; } else if (r < 0) g_aj.bad++;
+        }
+    __sync_synchronize();
+    g_aj.state = 2;
+    return 0;
+}
+
 /* 1.2.3: Settings > Download the next episode: when 40 percent of episode ci is watched, the next n episodes of
  * the list (over into the next season) that are not watched to their end and not downloaded yet are queued. An
  * account's download waits while a stream of the same server plays (dl_hold_again), as every download does. */
@@ -848,15 +878,52 @@ static void dl_auto_next(int ci, int n)
         cis[k++] = i;
     }
     if (!k) { plog("dl: next episode: nothing to download (the last one, or watched / downloaded)"); return; }
-    int had = dln, q = dl_queue_items(cis, k);
-    plog("dl: next episode: %d of %d queued (%s%s)", q < 0 ? 0 : q, k, chans.items[cis[0]].name, k > 1 ? ", ..." : "");
+    /* 1.2.4u: in the background, not on the screen's thread: the folders, their info files and the free space on the
+     * memory card took half a second while the episode played (the picture fell 486 ms behind, 39 dropped). And when
+     * the episode comes from the same server and the account has no room for two, they wait for its end: they
+     * started at once and failed with 403 (one connection) */
+    if (g_aj.state) return;                                  /* (one at a time) */
+    memset(&g_aj, 0, sizeof g_aj);
+    for (int j = 0; j < k; j++) if (dl_from_channel(cis[j], &g_aj.it[g_aj.n]) == 0) g_aj.n++;
+    if (!g_aj.n) return;
+    const char *pu = cur_play_url();
+    g_aj.hold = net_playing && !iptv_is_local_path(pu) && same_host(pu, g_aj.it[0].url) &&
+                !(acct_active >= 0 && acct_max >= 2 && acct_active + 2 <= acct_max && now_ms() - acct_at < 600000);
+    if (g_aj.hold) snprintf(g_aj.url, sizeof g_aj.url, "%s", pu);
+    snprintf(g_aj.name, sizeof g_aj.name, "%s", chans.items[cis[0]].name);
+    g_aj.total = k;
+    g_aj.state = 1;
+    SceUID th = sceKernelCreateThread("dl_autonext", dl_aj_main, 0x10000110, 64 * 1024, 0, 0, NULL);
+    if (th < 0 || sceKernelStartThread(th, 0, NULL) < 0) {   /* (no thread: here, as before) */
+        if (th >= 0) sceKernelDeleteThread(th);
+        dl_aj_main(0, NULL);
+    } else g_aj.th = th;
+}
+
+/* 1.2.4u: dl_poll, on the screen's thread: the background queuing has finished */
+static void dl_aj_done(void)
+{
+    if (g_aj.state != 2) return;
+    if (g_aj.th > 0) { sceKernelWaitThreadEnd(g_aj.th, NULL, NULL); sceKernelDeleteThread(g_aj.th); }
+    int q = g_aj.q;
+    if (g_aj.space_low) plog("dl: next episode: not queued, %lld MB free", g_aj.free >> 20);
+    else if (g_aj.bad && !q) plog("dl: next episode: cannot write to %s", DL_ROOT);
+    if (g_aj.hold && q > 0) {                                /* they wait for the stream's end, as held ones do */
+        for (int j = 0; j < g_aj.n && dl_nheld < 16; j++)
+            if (g_aj.made[j]) snprintf(dl_held[dl_nheld++], DL_DIR_MAX, "%s", g_aj.it[j].dir);
+        if (dl_hold_kind < DL_HOLD_STREAM) { dl_hold_kind = DL_HOLD_STREAM; snprintf(dl_hold_url, sizeof dl_hold_url, "%s", g_aj.url); }
+        dl_release_at = 0;
+        if (!net_playing) dl_stream_ended();                 /* (it ended meanwhile: on in 3 s) */
+    }
+    plog("dl: next episode: %d of %d queued (%s%s)%s", q, g_aj.total, g_aj.name, g_aj.total > 1 ? ", ..." : "",
+         g_aj.hold && q > 0 ? ": they wait for the end of this stream (same server)" : "");
     if (q > 0) {
-        snprintf(film_note, sizeof film_note, "%s", T(dl_nheld ? "Next episode queued: it downloads when you stop watching"
-                                                                : "Downloading the next episode"));
+        snprintf(film_note, sizeof film_note, "%s", T(g_aj.hold || dl_nheld ? "Next episode queued: it downloads when you stop watching"
+                                                                            : "Downloading the next episode"));
         film_note_until = now_ms() + 4000;
     }
-    (void)had;
-    status[0] = 0;                                           /* (dl_queue_items' line is for the lists) */
+    dl_list_stale = 1;                                       /* (read again when no film plays: dl_poll) */
+    g_aj.state = 0;
 }
 
 /* 1.3.1: Select > Download on a single film link of the home screen */
