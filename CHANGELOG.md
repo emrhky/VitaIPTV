@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.4v (test)
+- **"Next episode" at the credits.** Near an episode's end (its last 12 percent, at most 8 minutes) the picture is
+  sampled twice a second; when it has the credits' look for 5 s (nearly all black, a little white text) a small
+  "Next episode" box appears at the bottom right: in the black band under a wide film when it fits there, otherwise
+  over the picture's corner, above the bar while the bar is shown. X or a touch on it starts the next episode at
+  once (this one counts as watched), O puts it away; it goes by itself after 15 s and does not come again for the
+  episode. Never after the last episode of the last season. The log says when the credits were seen (or the longest
+  dark run when none were).
+- **Downloads: the next downloaded episode.** An episode played from the Downloads goes on with the series' next
+  downloaded one (season / episode order): the credits' box and the 5-second countdown at the end.
+- **Downloads: next episodes from the server (Settings > Download the next episode).** At 40 percent of a downloaded
+  episode its next episodes are looked up on the account it came from and queued (the account's connection is free
+  while a file plays). New downloads keep the series' id; for older ones the series is found by its name once and
+  the id is written into their info.txt.
+- Software decoder: a failed allocation of the codec's setup data is an error (it opened without it); changing the
+  decoding size keeps the old parser when a new one cannot be made (it went on without one).
+
 ## 1.2.4u (test)
 - **Blocks of the earlier picture over the new one (Squid Game S02E03 9:18, about ten times an episode) fixed: our TS
   reader dropped a keyframe.** The provider's HLS segmenter ends each segment with stuffing packets of the video PID
