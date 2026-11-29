@@ -6157,6 +6157,44 @@ static void buffer_check(Tsp *t, uint64_t now)
     }
 }
 
+/* 1.2.4v: the picture on the screen, sampled at 96x54 points of its visible part: the share of black points
+ * (luma under 14 of 255, video range made full), dark ones (under 40) and bright ones (over 170), in tenths
+ * of a percent. 0 = done, -1 = no picture. The app looks for the credits' look with it (mostly black, a little
+ * white text). Reads ~5000 bytes of the memory the GPU
+ * shows from (uncached: about half a millisecond), under the lock, so the picture stays while it is read. */
+int tsp_picture_tone(int *black_pm, int *dark_pm, int *bright_pm)
+{
+    Tsp *t = g_tsp;
+    if (!t || !t->ready) return -1;
+    sceKernelLockMutex(t->lock, 1, NULL);
+    int n = t->shown, r = -1;
+    if (n >= 0 && n < t->nslots && t->slots[n].data && t->vw > 0 && t->vh > 0 && t->dw >= t->vw) {
+        const uint8_t *d = (const uint8_t *)t->slots[n].data;
+        int black = 0, dark = 0, bright = 0, tot = 0;
+        for (int gy = 0; gy < 54; gy++) {
+            int y = (int)((int64_t)t->vh * (2 * gy + 1) / 108);
+            for (int gx = 0; gx < 96; gx++) {
+                int x = (int)((int64_t)t->vw * (2 * gx + 1) / 192), l;
+                if (t->yuv) { l = (d[(size_t)y * (size_t)t->dw + (size_t)x] - 16) * 255 / 219; if (l < 0) l = 0; }   /* (video range) */
+                else {                                       /* (RGBA: the order of R and B does not matter here) */
+                    const uint8_t *q = d + ((size_t)y * (size_t)t->dw + (size_t)x) * 4;
+                    l = (q[0] + 2 * q[1] + q[2]) >> 2;
+                }
+                black += l < 14;
+                dark += l < 40;
+                bright += l > 170;
+                tot++;
+            }
+        }
+        *black_pm = black * 1000 / tot;
+        *dark_pm = dark * 1000 / tot;
+        *bright_pm = bright * 1000 / tot;
+        r = 0;
+    }
+    sceKernelUnlockMutex(t->lock, 1);
+    return r;
+}
+
 vita2d_texture *tsp_frame(int *w, int *h)
 {
     Tsp *t = g_tsp;

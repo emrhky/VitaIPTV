@@ -64,7 +64,9 @@ SwVdec *swv_create(int codec, const uint8_t *extra, size_t elen, int w, int h, i
     d->ctx->flags2 |= AV_CODEC_FLAG2_FAST;                  /* (MPEG-2: no exact IDCT rounding; the same picture to the eye) */
     if (extra && elen && elen < 4096) {
         d->ctx->extradata = av_mallocz(elen + AV_INPUT_BUFFER_PADDING_SIZE);
-        if (d->ctx->extradata) { memcpy(d->ctx->extradata, extra, elen); d->ctx->extradata_size = (int)elen; }
+        if (!d->ctx->extradata) { snprintf(err, errsz, "out of memory"); swv_destroy(d); return NULL; }   /* 1.2.4v: (not opened without it) */
+        memcpy(d->ctx->extradata, extra, elen);
+        d->ctx->extradata_size = (int)elen;
     }
     d->codec = c;
     d->codec_kind = codec;
@@ -93,7 +95,9 @@ static int reopen(SwVdec *d, int n, int lowres)
     nc->err_recognition = d->ctx->err_recognition;
     if (d->ctx->extradata_size > 0) {
         nc->extradata = av_mallocz((size_t)d->ctx->extradata_size + AV_INPUT_BUFFER_PADDING_SIZE);
-        if (nc->extradata) { memcpy(nc->extradata, d->ctx->extradata, (size_t)d->ctx->extradata_size); nc->extradata_size = d->ctx->extradata_size; }
+        if (!nc->extradata) { avcodec_free_context(&nc); return -1; }   /* 1.2.4v: (the old one stays) */
+        memcpy(nc->extradata, d->ctx->extradata, (size_t)d->ctx->extradata_size);
+        nc->extradata_size = d->ctx->extradata_size;
     }
     if (avcodec_open2(nc, d->codec, NULL) < 0) { avcodec_free_context(&nc); return -1; }
     avcodec_free_context(&d->ctx);
@@ -120,11 +124,13 @@ int swv_lowres(SwVdec *d, int lowres)
     if (lowres > d->codec->max_lowres) lowres = d->codec->max_lowres;
     if (lowres < 0) lowres = 0;
     if (lowres == d->lowres) return d->lowres;
+    AVCodecParserContext *np = NULL;
     if (d->parser) {                                        /* (what the parser held belongs to the old decoder) */
-        av_parser_close(d->parser);
-        d->parser = av_parser_init(d->codec->id);
+        np = av_parser_init(d->codec->id);
+        if (!np) return d->lowres;                           /* 1.2.4v: no new parser: as it was (not without one) */
     }
-    if (reopen(d, d->threads > 1 ? d->threads : 1, lowres) < 0) return d->lowres;
+    if (reopen(d, d->threads > 1 ? d->threads : 1, lowres) < 0) { if (np) av_parser_close(np); return d->lowres; }
+    if (np) { av_parser_close(d->parser); d->parser = np; }
     d->wait_key = 1;
     return d->lowres;
 }

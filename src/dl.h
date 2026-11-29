@@ -25,6 +25,7 @@ typedef struct {
     char kind;                              /* 'F' film, 'E' episode */
     char title[128];                        /* the film's / episode's name */
     char series[128];                       /* an episode: its series */
+    char series_id[24];                     /* 1.2.4v: ... its id on the server (its episodes: get_series_info) */
     int  season, episode;                   /* (0 = not known) */
     char year[8], genre[64], rating[8];
     int  dur_min;

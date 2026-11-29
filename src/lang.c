@@ -313,6 +313,7 @@ static const Pair FIXED[] = {
     { "Left / Right: earlier / later   X: back to 0   O: close", "Sol / Sağ: erken / geç   X: sıfırla   O: kapat" },
     { "X: choose   O: close   L / R: tab", "X: seç   O: kapat   L / R: sekme" },
     { "Next episode in %d s", "Sonraki bölüm %d sn içinde" }, { "X: now   O: cancel", "X: hemen   O: iptal" },
+    { "Next episode", "Sonraki bölüm" },                                    /* 1.2.4v: the credits' box */
     { "Clear watched episodes", "İzlenme Kayıtlarını Temizle" }, { "Clear watched episodes?", "İzlenme kayıtları temizlensin mi?" },
     { "The ticks of watched episodes are removed. Where films stopped is kept.",
       "İzlenen bölümlerin işaretleri silinir. Filmlerin kaldığı yerler korunur." },

@@ -181,6 +181,7 @@ int dl_info_write(const DlItem *it)
     put(f, "kind", k);
     put(f, "title", it->title);
     put(f, "series", it->series);
+    if (it->series_id[0]) put(f, "series_id", it->series_id);   /* 1.2.4v */
     fprintf(f, "season=%d\nepisode=%d\n", it->season, it->episode);
     put(f, "year", it->year);
     put(f, "genre", it->genre);
@@ -224,6 +225,7 @@ int dl_info_read(DlItem *it, const char *dir)
         if (!strcmp(k, "kind")) it->kind = v[0] == 'E' ? 'E' : 'F';
         else if (!strcmp(k, "title")) cpy(it->title, sizeof it->title, v);
         else if (!strcmp(k, "series")) cpy(it->series, sizeof it->series, v);
+        else if (!strcmp(k, "series_id")) cpy(it->series_id, sizeof it->series_id, v);
         else if (!strcmp(k, "season")) it->season = atoi(v);
         else if (!strcmp(k, "episode")) it->episode = atoi(v);
         else if (!strcmp(k, "year")) cpy(it->year, sizeof it->year, v);

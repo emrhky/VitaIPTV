@@ -175,6 +175,7 @@ static void dl_poll(void);
 static uint32_t dl_avkey_of(const char *path, int *series);
 static const char *dl_url_of(const char *path);
 static void dl_played_to(const char *path, int pos, int dur, int ended);   /* 1.2.4 */
+static int next_episode_ci(void);                    /* 1.2.4v (downloads.c) */
 static const DlItem *dl_item_of_path(const char *path);
 static int dl_growing_pct(const char *path);
 static int dl_unfinished_idle(void);
@@ -1583,7 +1584,7 @@ int main(void)
                     else play_channel(play_vis);
                 }
                 draw_probe_screen();
-            } else if ((p & SCE_CTRL_CIRCLE) && !next_ep_at) {
+            } else if ((p & SCE_CTRL_CIRCLE) && !next_ep_at && !credits_box_on()) {
                 if (film) save_film_position();
                 seek_target = -1;
                 film_scrub = 0;
@@ -1609,6 +1610,12 @@ int main(void)
                     sleep_at += 15 * 60000u;
                     p &= ~(unsigned)SCE_CTRL_CROSS;
                     plog("player: sleep timer +15 min");
+                }
+                if (credits_box_on() && (p & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE))) {   /* 1.2.4v: the credits' box: X the next episode, O away */
+                    if (p & SCE_CTRL_CROSS) credits_go();
+                    else { credits_box_hide(); plog("player: the next-episode box put away (O)"); }
+                    p &= ~(unsigned)(SCE_CTRL_CROSS | SCE_CTRL_CIRCLE);
+                    film = film_playing();
                 }
                 if (next_ep_at && (p & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE))) {   /* 0.7.0: X the next episode now, O stays */
                     if (p & SCE_CTRL_CROSS) play_next_episode();
@@ -1663,7 +1670,8 @@ int main(void)
                 {   /* 1.2.3: the touch screen (Settings): a touch shows / hides the bar, two pause, the time line drags */
                     int bar = osd_until_us > now;
                     int g = touch_gesture(bar, can_jump, dur);
-                    if (g == TG_TAP) osd_until_us = bar ? now : now + 4000;
+                    if (g == TG_BOX) { credits_go(); film = film_playing(); fs = play_mode == 2 ? tsp_status() : NULL; }   /* 1.2.4v */
+                    else if (g == TG_TAP) osd_until_us = bar ? now : now + 4000;
                     else if (g == TG_DOUBLE && fs) { tsp_pause(!fs->paused); osd_until_us = now + 4000; }
                     else if (g == TG_DRAG || g == TG_JUMP) {          /* (1.2.4p: JUMP: a short touch on the line) */
                         seek_target = touch_seek_ms;
@@ -1870,13 +1878,35 @@ int main(void)
                                 dl_auto_next(vis[play_vis], settings.auto_dl);
                             }
                         }
+                        /* 1.2.4v: also a downloaded episode played from the Downloads: its next ones from the server */
+                        static char autodl_path[DL_DIR_MAX + 32];
+                        const char *lp = cur_play_url();
+                        if (settings.auto_dl && return_state == ST_SOURCES && !arch_on && lp && iptv_is_local_path(lp) &&
+                            strcmp(lp, autodl_path) && fs && fs->state == TSP_PLAYING) {
+                            int ap = 0, ad = 0;
+                            tsp_vod_pos(&ap, &ad);
+                            int L = film_length();
+                            const DlItem *li;
+                            if (L > 0 && ap >= L / 5 * 2) {
+                                snprintf(autodl_path, sizeof autodl_path, "%s", lp);
+                                if ((li = dl_item_of_path(lp)) && li->kind == 'E') {
+                                    plog("player: %d%% of the downloaded episode watched: the next %d looked up", ap / (L / 100 > 0 ? L / 100 : 1), settings.auto_dl);
+                                    dl_auto_next_local(li, settings.auto_dl);
+                                }
+                            }
+                        }
                     }
                     fs = tsp_status();
+                    if (fs && fs->state == TSP_PLAYING && !arch_on) {   /* 1.2.4v: the credits: the next-episode box */
+                        int cp = 0, cd = 0;
+                        tsp_vod_pos(&cp, &cd);
+                        credits_check(cp, film_length(), fs->paused || seek_target >= 0);
+                    }
                     if (fs && fs->state == TSP_ENDED && !film_end_done) {
                         film_end_done = 1;
                         save_film_position();
-                        int nci = vis[play_vis] + 1;            /* (0.8.0: in chans' order: over to the next season) */
-                        if (in_episodes && return_state == ST_CHANNELS && nci < chans.count && chans.items[nci].kind == CH_FILM) {   /* 0.7.0: the next episode in 5 s */
+                        int nci = next_episode_ci();            /* (0.8.0: in chans' order: over to the next season; 1.2.4v: or the next downloaded one) */
+                        if (nci >= 0) {                         /* 0.7.0: the next episode in 5 s */
                             next_ep_ci = nci;
                             next_ep_at = now_ms() + 5000;
                             plog("player: the episode ended, the next one in 5 s");

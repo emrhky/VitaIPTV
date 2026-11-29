@@ -155,6 +155,9 @@ void              tsp_vod_cache_clear(void);         /* film closed: forget its 
 /* Picture to draw now (NULL if none yet). *w, *h = visible part of the texture. */
 vita2d_texture   *tsp_frame(int *w, int *h);
 const TspStatus  *tsp_status(void);                  /* NULL if not started */
+/* 1.2.4v: the picture on the screen, sampled (96x54): its dark (luma < 40) and bright (> 170) share in tenths of a
+ * percent. 0 = done, -1 = no picture yet */
+int               tsp_picture_tone(int *black_pm, int *dark_pm, int *bright_pm);
 /* Shown picture time minus audio time, in ms. Returns 0 if unknown. */
 int               tsp_av_offset(int *ms);
 
