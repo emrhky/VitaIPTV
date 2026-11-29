@@ -118,6 +118,7 @@ int main(int argc, char **argv)
     /* 3. a server without ranges: stopped half way, then from the start again (no broken file) */
     DlItem c = mk(base, "/norange/slow/film.mkv", "Range yok", 'E');
     snprintf(c.series, sizeof c.series, "Dizi");
+    snprintf(c.series_id, sizeof c.series_id, "4711");     /* 1.2.4v: kept in info.txt */
     c.season = 1; c.episode = 2;
     assert(dl_add(&c) == 0);
     snprintf(vid, sizeof vid, "%s/%s", c.dir, c.video);
@@ -130,7 +131,7 @@ int main(int argc, char **argv)
     {
         DlItem lst[8];
         int n = dl_scan(lst, 8), found = 0;
-        for (int i = 0; i < n; i++) if (!strcmp(lst[i].dir, c.dir)) { found = 1; assert(!lst[i].done && lst[i].have == (uint64_t)part && lst[i].kind == 'E' && lst[i].episode == 2); }
+        for (int i = 0; i < n; i++) if (!strcmp(lst[i].dir, c.dir)) { found = 1; assert(!lst[i].done && lst[i].have == (uint64_t)part && lst[i].kind == 'E' && lst[i].episode == 2 && !strcmp(lst[i].series_id, "4711")); }
         assert(found && n == 3);
     }
     assert(dl_resume(c.dir) == 0);

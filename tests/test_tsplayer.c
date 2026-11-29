@@ -374,6 +374,7 @@ static double now_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t
 typedef struct { TspStatus st; int changes, nonmono, w, h, avn, av_bad, av_max, synced, av_last, avn2, av_bad2; double first_show, last_show, play_time, slow_at, wait_max, wait_t0, end_at; int64_t first_pts, last_pts;
                  int gapn, gap2; } Run;   /* 1.1: steps between shown pictures, and how many were exactly 3600 (two at 50 fps) */
 
+static int tone_rc = -2, tone_bk, tone_dk, tone_br;
 static Run play(const char *path, double max_s)
 {
     Run r; memset(&r, 0, sizeof r); r.first_pts = r.last_pts = -1;
@@ -389,6 +390,11 @@ static Run play(const char *path, double max_s)
             else if (pts >= 0 && r.last_pts >= 0 && pts <= r.last_pts) r.nonmono++;
             if (r.changes > 0 && pts > r.last_pts && r.last_pts >= 0) { int64_t d = pts - r.last_pts; r.gapn++; if (d > 3500 && d < 3700) r.gap2++; }
             r.last_pts = pts; r.last_show = now_s(); r.changes++; r.w = w; r.h = h; last = tx;
+            if (paint_mode == 1 && r.changes == 30) {          /* 1.2.4v: the picture's tone (the credits' look) */
+                int bk = -1, dk = -1, br = -1;
+                tone_rc = tsp_picture_tone(&bk, &dk, &br);
+                tone_bk = bk; tone_dk = dk; tone_br = br;
+            }
             int ms;
             if (tsp_av_offset(&ms)) {                        /* picture time vs. what is being heard */
                 if (getenv("AVTRACE")) printf("av %.2f s: %d ms (pts %lld)\n", now_s() - t0, ms, (long long)(pts / 90));
@@ -773,9 +779,14 @@ adelay:
         show("1080i fields", &r);
         assert(r.st.fields == 1 && r.st.decoded >= 40 && r.nonmono == 0);
         paint_mode = 1;                                      /* ... and normal pictures are left alone */
+        assert(tsp_picture_tone(&(int){0}, &(int){0}, &(int){0}) == -1);   /* 1.2.4v: (nothing plays: no picture) */
         r = play(argv[22], 8);
         show("1080i frames", &r);
         assert(r.st.fields == 0 && r.st.decoded >= 40);
+        /* the picture: R the line, G the column (x & 255), B 255 - R: luma (R + 2G + B) / 4 = 64 ... 191, so no
+         * black or dark points, bright ones where x & 255 > 212 (about a sixth) */
+        printf("picture tone: rc %d, black %d, dark %d, bright %d per mille\n", tone_rc, tone_bk, tone_dk, tone_br);
+        assert(tone_rc == 0 && tone_bk == 0 && tone_dk == 0 && tone_br > 80 && tone_br < 250);
         paint_mode = 0;
     }
     tsp_set_options(0, 720);
