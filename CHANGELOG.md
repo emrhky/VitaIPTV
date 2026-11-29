@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.2.4u (test)
+- **Blocks of the earlier picture over the new one (Squid Game S02E03 9:18, about ten times an episode) fixed: our TS
+  reader dropped a keyframe.** The provider's HLS segmenter ends each segment with stuffing packets of the video PID
+  (adaptation field only, no payload byte, but counted). The reader skipped them before checking the continuity
+  counter; with 15 of them it came round to the same value, the next segment's first packet (the start of its
+  keyframe) was taken for a repeated packet and dropped, and the pictures up to the next keyframe were decoded from
+  the last segment's (no error was logged). Now the counter is followed through such packets, as the standard has it;
+  other numbers of them gave "continuity errors" and damaged units, gone too. Live HLS of the same provider as well.
+- **12 pictures a second after a pause:** the decoder's measurement ran across the pause and took the decoder for
+  slower than the film; every second picture was left out to the end (1.5 minutes on the device). The measurement
+  starts again after a pause, and a film whose decoder clearly keeps up decodes all pictures again.
+- **Next episode downloads (40 percent watched):** queued in the background, not on the screen's thread (the picture
+  fell half a second behind, 39 pictures dropped); with the episode from the same server and an account with no room
+  for two, they wait for the end of the stream (they started at once and failed with 403).
+- **Lists of files on the memory card:** an M3U with ux0:/uma0: paths was read as empty; its files are films.
+- **Addresses:** "http://host?x=1" asked for "GET ?x=1" (now "/?x=1"); the "#..." part is not sent; a port that is
+  not a number is not taken as 0; an IPv6 address in brackets is read as one and said not to work (no IPv6 on the
+  Vita).
+- Smaller: the catch-up measurement and its window across the 26.5-hour clock wrap; a log line when the HD decoder
+  stays full and a unit is left out; a player thread that was made but did not start is an error; guards in the
+  kept-connection and Base64 code.
+
 ## 1.2.4t (test)
 - **Films' connections are kept now.** A request read just to its end by the app (a film's start, its index: exactly
   the part asked for) closed its connection as if it had stopped in the middle; no film request ever went over a kept
