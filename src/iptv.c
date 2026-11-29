@@ -331,7 +331,9 @@ int m3u_parse(const char *text, size_t len, ChannelList *out)
         char url[IPTV_URL_MAX];
         memcpy(url, line, n);
         url[n] = 0;
-        if (!strstr(url, "://")) { have = 0; ua[0] = ref[0] = 0; continue; }
+        /* 1.2.4u: or a file on the Vita (ux0:..., uma0:...): a list made by hand of files on the memory card was
+         * read as empty ("0 channels") */
+        if (!strstr(url, "://") && !iptv_is_local_path(url)) { have = 0; ua[0] = ref[0] = 0; continue; }
 
         Channel c;
         memset(&c, 0, sizeof c);
@@ -342,9 +344,9 @@ int m3u_parse(const char *text, size_t len, ChannelList *out)
         if ((ua[0] || ref[0]) && !strchr(url, '|'))          /* the headers ride along with the link */
             if (url_join_headers(url, ref, ua, c.url, sizeof c.url) < 0) iptv_headers_dropped++;   /* too long: played without them */
         ua[0] = ref[0] = 0;
-        if (iptv_is_film_url(c.url)) c.kind = CH_FILM;      /* films in M3U lists: pause, jumps, resume */
+        if (iptv_is_film_url(c.url) || iptv_is_local_path(c.url)) c.kind = CH_FILM;   /* films in M3U lists: pause, jumps, resume (1.2.4u: files too) */
 
-        if (iptv_is_film_url(c.url)) c.archive = c.cu_mode = 0;
+        if (c.kind == CH_FILM) c.archive = c.cu_mode = 0;
         if (list_push(out, &c) != 0) break;
         added++;
         have = 0;

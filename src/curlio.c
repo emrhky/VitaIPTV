@@ -537,7 +537,11 @@ static int conn_read(Conn *c, uint8_t *buf, size_t len)
 
 /* ---- HTTP ---- */
 
-static int parse_url(const char *url, int *tls, char *host, size_t hcap, int *port, const char **path)
+/* 1.2.4u: the path is what the request line needs: "/" first when the address has none before its query
+ * ("http://host?x=1" asked for "GET ?x=1"), and without the fragment ("#..." is never sent); a port must be a number
+ * of 1-65535 (one that is not: the scheme's); an IPv6 address in brackets is read as one (its colons are not the
+ * port's) and refused: the Vita's network has no IPv6. -1: not an address, -2: IPv6 */
+static int parse_url(const char *url, int *tls, char *host, size_t hcap, int *port, char *path, size_t pcap)
 {
     const char *p;
     if (!strncasecmp(url, "https://", 8)) { *tls = 1; *port = 443; p = url + 8; }
@@ -546,21 +550,44 @@ static int parse_url(const char *url, int *tls, char *host, size_t hcap, int *po
     const char *end = p + strcspn(p, "/?#");
     const char *at = memchr(p, '@', (size_t)(end - p));
     if (at) p = at + 1;                                     /* user:pass@ is not sent this way */
-    const char *colon = memchr(p, ':', (size_t)(end - p));
-    size_t hl = (size_t)((colon ? colon : end) - p);
+    const char *hend, *colon;
+    int v6 = 0;
+    if (*p == '[') {                                        /* [2001:db8::1]:8080 */
+        const char *rb = memchr(p, ']', (size_t)(end - p));
+        if (!rb) return -1;
+        p++;
+        hend = rb;
+        colon = rb + 1 < end && rb[1] == ':' ? rb + 1 : NULL;
+        v6 = 1;
+    } else {
+        colon = memchr(p, ':', (size_t)(end - p));
+        hend = colon ? colon : end;
+    }
+    size_t hl = (size_t)(hend - p);
     if (!hl || hl >= hcap) return -1;
     memcpy(host, p, hl);
     host[hl] = 0;
-    if (colon) *port = atoi(colon + 1);
-    *path = *end ? end : "/";
-    return 0;
+    if (colon && colon + 1 < end) {
+        char *e;
+        long v = strtol(colon + 1, &e, 10);
+        if (e == end && v > 0 && v <= 65535) *port = (int)v;
+    }
+    size_t pl = strcspn(end, "#");                          /* (the fragment stays here) */
+    int slash = *end != '/';
+    if (pl + (size_t)slash + 1 > pcap) return -1;
+    if (slash) path[0] = '/';
+    memcpy(path + slash, end, pl);
+    path[pl + (size_t)slash] = 0;
+    return v6 ? -2 : 0;
 }
 
-static void b64(const char *in, char *out)
+/* out must hold 4 * ((strlen(in) + 2) / 3) + 1 bytes; 1.2.4u: cut short there (cap) rather than past the end */
+static void b64(const char *in, char *out, size_t cap)
 {
+    if (!cap) return;
     static const char t[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     size_t n = strlen(in), o = 0;
-    for (size_t i = 0; i < n; i += 3) {
+    for (size_t i = 0; i < n && o + 4 < cap; i += 3) {
         unsigned v = (unsigned char)in[i] << 16;
         if (i + 1 < n) v |= (unsigned char)in[i + 1] << 8;
         if (i + 2 < n) v |= (unsigned char)in[i + 2];
@@ -687,6 +714,7 @@ static Conn *keep_take(CioKeep *k, const char *host, int port, int tls)
 }
 static void keep_put(CioKeep *k, Conn *c, const char *host, int port, int tls)
 {
+    if (!k) { conn_drop(c); return; }                       /* 1.2.4u: (never so today: a guard) */
     int i = 0, o = 0;
     for (; i < KEEP_SLOTS; i++) {
         if (!k->s[i].c) break;
@@ -803,8 +831,7 @@ int cio_pool_open(void)
 
 int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
 {
-    char url[HLS_URL_MAX], host[256], req[4096], auth[400], enc[560], val[HLS_URL_MAX];
-    const char *path;
+    char url[HLS_URL_MAX], host[256], req[4096], auth[400], enc[560], val[HLS_URL_MAX], path[HLS_URL_MAX];
     int tls, port, ret = -1;
     char e2[1];
     if (!err) { err = e2; errsz = sizeof e2; }
@@ -819,7 +846,9 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
     uint8_t *hb = malloc(16384 + 1), *buf = malloc(16384);
     if (!hb || !buf) { free(hb); free(buf); snprintf(err, errsz, "Out of memory"); return -1; }
     for (int redirect = 0; redirect < 8; redirect++) {
-        if (parse_url(url, &tls, host, sizeof host, &port, &path) < 0) { snprintf(err, errsz, "Bad address"); ret = -1; break; }
+        int pr = parse_url(url, &tls, host, sizeof host, &port, path, sizeof path);
+        if (pr == -2) { snprintf(err, errsz, "IPv6 address: the Vita has no IPv6"); ret = -1; break; }
+        if (pr < 0) { snprintf(err, errsz, "Bad address"); ret = -1; break; }
         Conn *cp = NULL;
         int reused = 0, r = 0;
         if (rq->shared) {                                    /* 1.2.4r: the server's one connection */
@@ -861,7 +890,7 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
         if (rq->referer && rq->referer[0]) rq_add(req, sizeof req, &k, "Referer: %s\r\n", rq->referer);
         if (rq->user && rq->user[0] && redirect == 0) {
             snprintf(auth, sizeof auth, "%s:%s", rq->user, rq->pass ? rq->pass : "");
-            b64(auth, enc);
+            b64(auth, enc, sizeof enc);
             rq_add(req, sizeof req, &k, "Authorization: Basic %s\r\n", enc);
         }
         if (rq->range) {

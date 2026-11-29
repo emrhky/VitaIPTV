@@ -274,6 +274,7 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     int jump_pending;                   /* ... and still far behind: everything up to the keyframe at the sound */
     uint64_t jump_after;
     uint64_t cu_t0;                     /* catch_up's measurement window */
+    volatile int cu_restart;            /* 1.2.4u: a pause began or ended: the window starts again */
     int cu_units, cu_minq;
     int64_t cu_pts0, cu_pts1;           /* stream time covered by the units of the window */
     uint64_t slot_wait_total, cu_slot0; /* time the video thread waited for the screen (all along / at the window start) */
@@ -1865,7 +1866,10 @@ static int catch_up(Tsp *t, const uint8_t *data, size_t len, int64_t pts, int st
 {
     uint64_t now = now_us();
     int queued_ms = (int)((int64_t)t->vq.count * (t->frame_us ? (int)t->frame_us : 40000) / 1000);
-    if (!t->cu_t0 || t->paused || t->buffering) {            /* (re)start the measurement */
+    /* 1.2.4u: also right after a pause: the window that ran across it counted part of it as decoding time
+     * ("1.0 s of video in 1.4 s"), and a film then played every second picture for 1.5 minutes */
+    if (!t->cu_t0 || t->paused || t->buffering || t->cu_restart) {   /* (re)start the measurement */
+        if (!t->paused) t->cu_restart = 0;
         t->cu_t0 = now;
         t->cu_units = 0;
         t->cu_minq = queued_ms;
@@ -1908,8 +1912,8 @@ static int catch_up(Tsp *t, const uint8_t *data, size_t len, int64_t pts, int st
     }
     if (queued_ms < t->cu_minq) t->cu_minq = queued_ms;
     if (pts >= 0) {
-        if (t->cu_pts0 < 0 || pts < t->cu_pts0) t->cu_pts0 = pts;
-        if (pts > t->cu_pts1) t->cu_pts1 = pts;
+        if (t->cu_pts0 < 0 || pts_diff(pts, t->cu_pts0) < 0) t->cu_pts0 = pts;   /* (1.2.4u: wrap-aware) */
+        if (t->cu_pts1 < 0 || pts_diff(pts, t->cu_pts1) > 0) t->cu_pts1 = pts;
     }
     if (t->jump_pending) {                                   /* leave out units up to the keyframe at the sound */
         int64_t apts;
@@ -1958,7 +1962,9 @@ static int catch_up(Tsp *t, const uint8_t *data, size_t len, int64_t pts, int st
         double secs = (double)(now - t->cu_t0) / 1e6 - waited;
         if (secs < 0.5) secs = 0.5;
         /* how much stream time the decoder got through in that time (no frame rate guess needed) */
-        double covered = t->cu_pts0 >= 0 && t->cu_pts1 > t->cu_pts0 ? (double)(t->cu_pts1 - t->cu_pts0) / 90000.0 : secs;
+        /* (1.2.4u: across the 33-bit wrap of the clock too, once in 26.5 hours) */
+        double covered = t->cu_pts0 >= 0 && t->cu_pts1 >= 0 && pts_diff(t->cu_pts1, t->cu_pts0) > 0
+                         ? (double)pts_diff(t->cu_pts1, t->cu_pts0) / 90000.0 : secs;
         if (covered > 60.0) covered = secs;                  /* a timestamp jump */
         /* Two steps (0.2.8): a decoder just below the stream's rate (720p60 on the device: 51-61 pictures/s)
          * leaves out every second picture nothing refers to; one well below it, or still behind after that,
@@ -1978,6 +1984,13 @@ static int catch_up(Tsp *t, const uint8_t *data, size_t len, int64_t pts, int st
                 t->st.decoder_slow = 1;
                 plog("tsp: 1080p at this picture rate is too much for the decoder (%.0f%% of real time)", covered * 100.0 / secs);
             }
+        } else if (t->catchup && t->vod && covered > secs * 1.3) {
+            /* 1.2.4u: a film's queue never runs dry (the file is there): the decoder got through clearly more than
+             * real time while leaving pictures out: it keeps up, all of them again (it went on to the end before) */
+            t->catchup = 0;
+            plog("tsp: the decoder keeps up (%.1f s of video in %.1f s): all pictures decoded again (%u were left out)",
+                 covered, secs, t->catchup_skips);
+            t->catchup_skips = 0;
         } else if (t->catchup && t->cu_minq < 200) {         /* the queue ran dry: not the decoder any more */
             t->catchup = 0;
             plog("tsp: all pictures decoded again (%u were left out)", t->catchup_skips);
@@ -2576,7 +2589,11 @@ static void video_packet(Tsp *t, Pkt *p)
         /* HD decoder full: wait for room (a free slot when a picture came out, else a few ms) and give the
          * same unit again, for at most about half a second */
         for (int again = 0; r == DEC_AGAIN; again++) {
-            if (again >= 300) { r = (int)0x8062000Au; break; }
+            if (again >= 300) {                              /* 1.2.4u: said, not only counted as an error */
+                r = (int)0x8062000Au;
+                plog("tsp: HD decoder still full after %d tries: unit of %u bytes left out", again, (unsigned)n);
+                break;
+            }
             if (t->full_waits++ < 3) plog("tsp: HD decoder busy, waiting to give the unit again");
             uint64_t w0 = now_us();
             while ((s = take_free_slot(t)) < 0 && !stopping(t)) slot_nap(t);
@@ -6302,7 +6319,14 @@ int tsp_av_offset(int *ms)
 static SceUID start_thread(const char *name, SceKernelThreadEntry fn, int prio, Tsp *t)
 {
     SceUID th = sceKernelCreateThread(name, fn, prio, 0x40000, 0, 0, NULL);
-    if (th >= 0) sceKernelStartThread(th, sizeof t, &t);
+    if (th >= 0) {
+        int r = sceKernelStartThread(th, sizeof t, &t);
+        if (r < 0) {                                         /* 1.2.4u: made but not started: as not made */
+            plog("tsp: thread %s did not start (0x%08X)", name, (unsigned)r);
+            sceKernelDeleteThread(th);
+            return r;
+        }
+    }
     return th;
 }
 
@@ -6403,6 +6427,7 @@ void tsp_pause(int on)
     sceKernelLockMutex(t->lock, 1, NULL);
     t->paused = on;
     t->st.paused = on;
+    t->cu_restart = 1;                                      /* 1.2.4u */
     if (!on) t->clock_on = 0;                               /* the video clock starts again from the next picture */
     sceKernelUnlockMutex(t->lock, 1);
     plog("tsp: %s", on ? "paused" : "playing again");

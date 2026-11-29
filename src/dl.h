@@ -75,6 +75,8 @@ int  dl_scan(DlItem *out, int max);
 /* makes the folder and info.txt for it (it->url, title... set; dir, video, added are filled) and queues it.
  * 0 = queued, 1 = it is there already (queued again if unfinished), -1 = cannot write */
 int  dl_add(DlItem *it);
+/* 1.2.4u: start 0: made and left waiting (not queued); the app queues it later (a stream of its server plays) */
+int dl_add_ex(DlItem *it, int start);
 int  dl_resume(const char *dir);            /* queue it again (unfinished); 0 = ok */
 void dl_pause(const char *dir);             /* stops it (the file stays: it goes on from there later) */
 void dl_pause_all(void);

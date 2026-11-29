@@ -697,7 +697,14 @@ static void on_packet(TsDemux *d, const uint8_t *p)
         off = 5 + al;
         if (al >= 1 && (p[5] & 0x80)) d->cc[pid] = 0xFF;           /* discontinuity indicator */
     }
-    if (!(afc & 1) || off >= 188) return;
+    /* 1.2.4u: the counter goes up with every packet that says it has a payload (afc 01 or 11), also one whose
+     * adaptation field fills it (183 bytes, no payload byte left): an HLS segmenter ends each segment with such
+     * stuffing packets of the video PID. They were skipped before the check, so with 15 of them the counter came
+     * round to the same value and the next segment's first packet (its keyframe's start) was taken for a repeated
+     * packet and dropped: the pictures up to the next keyframe were then decoded from the last segment's pictures
+     * (the device: blocks of the earlier picture over the new one at the same place every time; ffmpeg's copy of
+     * the same part, without the stuffing, played clean) */
+    if (!(afc & 1)) return;
 
     uint8_t last = d->cc[pid];
     if (last != 0xFF) {
@@ -709,6 +716,7 @@ static void on_packet(TsDemux *d, const uint8_t *p)
         }
     }
     d->cc[pid] = (uint8_t)cc;
+    if (off >= 188) return;                                         /* (stuffing: no payload byte) */
 
     if ((is_v || is_a) && scr) { d->info.scrambled_packets++; return; }
 

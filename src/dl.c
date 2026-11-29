@@ -1131,7 +1131,9 @@ static uint32_t fnv(const char *s)
     return h ? h : 1;
 }
 
-int dl_add(DlItem *it)
+int dl_add(DlItem *it) { return dl_add_ex(it, 1); }
+
+int dl_add_ex(DlItem *it, int start)
 {
     char name[96];
     dl_folder_name(it->kind, fnv(it->url), it->title, name, sizeof name);
@@ -1144,7 +1146,7 @@ int dl_add(DlItem *it)
     if (old && dl_info_read(old, it->dir) == 0) {            /* there already: on with it if unfinished */
         int done = old->done;
         free(old);
-        if (!done) dl_resume(it->dir);
+        if (!done && start) dl_resume(it->dir);
         return 1;
     }
     free(old);
@@ -1154,8 +1156,8 @@ int dl_add(DlItem *it)
     it->done = 0;
     it->added = (long long)time(NULL);
     if (dl_info_write(it) != 0) { f_rmdir(it->dir); return -1; }
-    plog("dl: queued %s", name);
-    return dl_resume(it->dir) == 0 ? 0 : -1;
+    plog(start ? "dl: queued %s" : "dl: queued %s (waits)", name);
+    return !start || dl_resume(it->dir) == 0 ? 0 : -1;
 }
 
 /* ---- the list ---- */
