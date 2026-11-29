@@ -443,6 +443,13 @@ int main(void)
         assert(m3u_parse(m, strlen(m), &fl) == 2 && fl.items[0].kind == CH_FILM && fl.items[1].kind == CH_LIVE);
         channel_list_free(&fl);
     }
+    {   /* 1.2.4u: a list of files on the memory card (it was read as empty): films, played from the card */
+        const char *m = "#EXTM3U\n#EXTINF:-1,Kesit 1\nux0:data/VitaIPTV/k1.ts\n#EXTINF:-1,Kesit 2\numa0:video/k2.mkv\nnot a link\n";
+        ChannelList fl; channel_list_init(&fl);
+        assert(m3u_parse(m, strlen(m), &fl) == 2 && fl.items[0].kind == CH_FILM && !strcmp(fl.items[0].url, "ux0:data/VitaIPTV/k1.ts"));
+        assert(!strcmp(fl.items[1].name, "Kesit 2") && fl.items[1].kind == CH_FILM);
+        channel_list_free(&fl);
+    }
     {   /* HTTP headers for a channel: #EXTVLCOPT, #EXTHTTP and Kodi's link|Key=Value */
         const char *m = "#EXTM3U\n"
             "#EXTINF:-1 group-title=\"G\",Chan A\n"

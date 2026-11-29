@@ -71,6 +71,32 @@ int main(int argc, char **argv)
     printf("redirect: r=%d status=%d bytes=%zu\n", r, status, a.n);
     assert(r == 0 && status == 200 && a.n == want.n);
 
+    {   /* 1.2.4u: the request line: "/" before a query with no path, no fragment; a port that is not a number: the
+         * scheme's (here: 443, nobody there); IPv6 in brackets: said so */
+        static const char *const cases[][2] = { { "https://127.0.0.1:%d?x=1#frag", "/?x=1" },
+                                                { "https://127.0.0.1:%d/echo/a?b=2#c", "/echo/a?b=2" },
+                                                { "https://u:p@127.0.0.1:%d#only", "/" } };
+        for (int k = 0; k < 3; k++) {
+            Txt t = { "", 0 };
+            char u[160];
+            snprintf(u, sizeof u, cases[k][0], port);
+            CioRequest tq = { u, NULL, NULL, 5, 5, on_txt, NULL, &t };
+            r = cio_get(&tq, &status, err, sizeof err);
+            printf("path of %s: r=%d status=%d '%s'\n", u, r, status, t.buf);
+            if (k < 2) assert(r == 0 && status == 200 && !strcmp(t.buf, cases[k][1]));
+            else assert(r == 0 && status == 404);           /* (asked "/": the test server has no page there) */
+        }
+        Txt t = { "", 0 };
+        CioRequest tq = { "https://[::1]:8443/x", NULL, NULL, 2, 2, on_txt, NULL, &t };
+        r = cio_get(&tq, &status, err, sizeof err);
+        printf("IPv6: r=%d '%s'\n", r, err);
+        assert(r < 0 && strstr(err, "IPv6"));
+        tq.url = "https://127.0.0.1:abc/x";
+        r = cio_get(&tq, &status, err, sizeof err);
+        printf("port abc: r=%d '%s'\n", r, err);
+        assert(r < 0);                                       /* (443 on this machine: nobody; not port 0) */
+    }
+
     memset(&a, 0, sizeof a);
     snprintf(url, sizeof url, "https://127.0.0.1:%d/missing", port);
     r = cio_get(&rq, &status, err, sizeof err);

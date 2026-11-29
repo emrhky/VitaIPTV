@@ -280,6 +280,22 @@ int main(int argc, char **argv)
             assert(sb == DL_IDLE && rb.done && rb.hls_seg == 12);
             assert(dl_delete(hb.dir) == 0);
         }
+        {   /* 1.2.4u: queued to wait (the next episode while a stream of its server plays): made, not started; it goes
+             * when the app lets it */
+            DlItem wi = mk(base, "/hls/film.mkv", "Waits", 'E');
+            assert(dl_add_ex(&wi, 0) == 0);
+            DlState ws;
+            usleep(300000);
+            int s0 = dl_state(wi.dir, &ws);
+            DlItem ri;
+            assert(dl_info_read(&ri, wi.dir) == 0 && !ri.done);
+            assert(dl_resume(wi.dir) == 0);
+            int s1 = wait_end(wi.dir, 60);
+            assert(dl_info_read(&ri, wi.dir) == 0);
+            printf("9 queued to wait: state %d before it was let go, then %d, done %d\n", s0, s1, ri.done);
+            assert(s0 == DL_IDLE && s1 == DL_IDLE && ri.done);
+            assert(dl_delete(wi.dir) == 0);
+        }
         /* not downloadable: fragmented MP4 parts, a live stream */
         static const char *const bad[2] = { "/hlsfmp4/film.mkv", "/hlslive/film.mkv" };
         for (int k = 0; k < 2; k++) {

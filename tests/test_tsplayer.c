@@ -2165,6 +2165,11 @@ films:
                v.pos_during_pause_a, v.pos_during_pause_b, v.froze, v.r.play_time);
         assert(v.r.st.state == TSP_ENDED && v.froze && abs(v.pos_during_pause_a - v.pos_during_pause_b) < 50);
         assert(v.r.play_time > 12.0 + 1.2 && v.r.changes >= 280 && v.r.nonmono == 0);
+        /* 1.2.4u: a longer pause (3 s): the decoder was then taken for slower than the film (the window ran across the
+         * pause) and every second picture was left out to the end (the device: 1.5 minutes at 12 pictures a second) */
+        v = play_vod(mkv, 0, 25, 3.0, 3.0);
+        vshow("mkv paused 3 s", &v);
+        assert(v.r.st.state == TSP_ENDED && v.froze && v.r.st.skipped == 0 && v.r.changes >= 280);
         mock_http_fail_after = 150 * 1024;                  /* connection lost now and then: goes on where it stopped */
         v = play_vod(mp4, 0, 25, 0, 0);
         mock_http_fail_after = 0;

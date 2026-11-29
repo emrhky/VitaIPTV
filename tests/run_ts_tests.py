@@ -161,6 +161,29 @@ p = write("scrambled", bytes(sc))
 i = tsinfo(p)
 check(int(i["scrambled"]) > 0 and int(i["video_aus"]) == 0, f"scrambled: {i['scrambled']} packets, {i['video_aus']} AUs")
 
+# e) 1.2.4u: an HLS segmenter's stuffing at each segment's end: video packets whose adaptation field fills them (no
+# payload byte) but which count (afc 11). With 15 of them the counter comes round to the same value: the next unit's
+# first packet was taken for a repeated packet and its keyframe lost (Squid Game S02E03 9:18, every time)
+def stuffed(n):
+    out = []; cc = None
+    for x in pk:
+        pid = ((x[1] & 0x1F) << 8) | x[2]
+        if pid == vpid and (x[3] >> 4) & 1:
+            if (x[1] & 0x40) and cc is not None:
+                for _ in range(n):
+                    cc = (cc + 1) & 15
+                    out.append(bytes([0x47, (vpid >> 8) & 0x1F, vpid & 0xFF, 0x30 | cc, 183, 0]) + b"\xff" * 182)
+            cc = (cc + 1) & 15 if cc is not None else x[3] & 15
+            x = x[:3] + bytes([(x[3] & 0xF0) | cc]) + x[4:]
+        out.append(x)
+    return b"".join(out)
+for n in (15, 5, 31):
+    i = tsinfo(write(f"stuffed{n}", stuffed(n)))
+    print(f"  {n} stuffing packets before each video unit: {i['video_aus']} AUs ({base['video_aus']}), {i['keyframes']} keyframes, "
+          f"{i['cc_errors']} counter errors, {i['damaged_aus']} damaged")
+    check(i["video_aus"] == base["video_aus"] and i["keyframes"] == base["keyframes"] and int(i["cc_errors"]) == 0
+          and int(i["damaged_aus"]) == 0, f"stuffing x{n}: units lost or counted as damaged")
+
 print("== 1.2.4d: H.264 parameter sets in a PES of their own")
 # Every unit of s360 is cut in two PES: what comes before its first slice (AUD / SPS / PPS / SEI) and the slices.
 # The Vita decoder refused such parameter-only units (0x8062000F, "Last of Us" HLS froze): they must be joined.
