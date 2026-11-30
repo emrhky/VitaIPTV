@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.4w (test)
+- **Credits: more reliable "Next episode" box.** It needs 8 s of the credits' look now (5 s let a fade to black
+  through: in the log the box came at 56:34 of a 62-minute episode). The picture is sampled at four times as many
+  points (thin letters are seen). A box that goes away by itself comes again when the credits return after 20 s of
+  other pictures (up to 3 times an episode); O still puts it away for the episode. The log notes each dark stretch
+  that was not taken (its time, length, numbers and how often the bright parts changed) for tuning.
+- Moving through a film while it is still opening at a jump's point started from 0 (the log: a jump to 0 s after
+  quick left / right presses): from that point now.
+- Downloads, next episodes from the server: a series' id found by its name is written into all of its downloads
+  (not only the playing one: the next one searched the account's whole series list again and the server answered
+  403 there), and taken from another download of the series when the playing one has none; no "0 MB free" note
+  when nothing was found.
+
 ## 1.2.4v (test)
 - **"Next episode" at the credits.** Near an episode's end (its last 12 percent, at most 8 minutes) the picture is
   sampled twice a second; when it has the credits' look for 5 s (nearly all black, a little white text) a small
