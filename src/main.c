@@ -1613,7 +1613,7 @@ int main(void)
                 }
                 if (credits_box_on() && (p & (SCE_CTRL_CROSS | SCE_CTRL_CIRCLE))) {   /* 1.2.4v: the credits' box: X the next episode, O away */
                     if (p & SCE_CTRL_CROSS) credits_go();
-                    else { credits_box_hide(); plog("player: the next-episode box put away (O)"); }
+                    else { credits_put_away(); plog("player: the next-episode box put away (O): not again for this episode"); }
                     p &= ~(unsigned)(SCE_CTRL_CROSS | SCE_CTRL_CIRCLE);
                     film = film_playing();
                 }
@@ -1635,7 +1635,11 @@ int main(void)
                 if (held & SCE_CTRL_LEFT) d = -1;
                 unsigned now = now_ms();
                 if (d != 0 && can_jump) {
-                    if (!film_scrub) { film_scrub = 1; scrub_t0 = scrub_last = now; if (seek_target < 0) seek_target = pos; }
+                    if (!film_scrub) {
+                        film_scrub = 1; scrub_t0 = scrub_last = now;
+                        /* 1.2.4w: still opening at a jump's point (no position yet: 0): from that point, not from 0 */
+                        if (seek_target < 0) seek_target = fs && fs->state == TSP_PLAYING ? pos : film_start_ms;
+                    }
                     float hold_s = (float)(now - scrub_t0) / 1000.0f;
                     float rate = d * d * (20.0f + 60.0f * hold_s);  /* film seconds per second: 20x, up to 600x */
                     if (rate > 600.0f) rate = 600.0f;

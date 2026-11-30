@@ -6157,12 +6157,13 @@ static void buffer_check(Tsp *t, uint64_t now)
     }
 }
 
-/* 1.2.4v: the picture on the screen, sampled at 96x54 points of its visible part: the share of black points
- * (luma under 14 of 255, video range made full), dark ones (under 40) and bright ones (over 170), in tenths
- * of a percent. 0 = done, -1 = no picture. The app looks for the credits' look with it (mostly black, a little
- * white text). Reads ~5000 bytes of the memory the GPU
- * shows from (uncached: about half a millisecond), under the lock, so the picture stays while it is read. */
-int tsp_picture_tone(int *black_pm, int *dark_pm, int *bright_pm)
+/* 1.2.4v: the picture on the screen, sampled at 192x108 points of its visible part (1.2.4w; 96x54 before): the
+ * share of black points (luma under 14 of 255, video range made full), dark ones (under 40) and bright ones (over
+ * 170), in tenths of a percent, and which of 8x8 cells have a bright point (bright_cells, may be NULL: changing
+ * credits change it, a still title does not). 0 = done, -1 = no picture. The app looks for the credits' look
+ * with it (mostly black, a little white text). Reads ~20000 bytes of the memory the GPU shows from (uncached:
+ * about two milliseconds, twice a second near an episode's end), under the lock, so the picture stays. */
+int tsp_picture_tone(int *black_pm, int *dark_pm, int *bright_pm, uint64_t *bright_cells)
 {
     Tsp *t = g_tsp;
     if (!t || !t->ready) return -1;
@@ -6171,10 +6172,11 @@ int tsp_picture_tone(int *black_pm, int *dark_pm, int *bright_pm)
     if (n >= 0 && n < t->nslots && t->slots[n].data && t->vw > 0 && t->vh > 0 && t->dw >= t->vw) {
         const uint8_t *d = (const uint8_t *)t->slots[n].data;
         int black = 0, dark = 0, bright = 0, tot = 0;
-        for (int gy = 0; gy < 54; gy++) {
-            int y = (int)((int64_t)t->vh * (2 * gy + 1) / 108);
-            for (int gx = 0; gx < 96; gx++) {
-                int x = (int)((int64_t)t->vw * (2 * gx + 1) / 192), l;
+        uint64_t cells = 0;
+        for (int gy = 0; gy < 108; gy++) {                   /* (1.2.4w: 192x108: thin letters are hit more often) */
+            int y = (int)((int64_t)t->vh * (2 * gy + 1) / 216);
+            for (int gx = 0; gx < 192; gx++) {
+                int x = (int)((int64_t)t->vw * (2 * gx + 1) / 384), l;
                 if (t->yuv) { l = (d[(size_t)y * (size_t)t->dw + (size_t)x] - 16) * 255 / 219; if (l < 0) l = 0; }   /* (video range) */
                 else {                                       /* (RGBA: the order of R and B does not matter here) */
                     const uint8_t *q = d + ((size_t)y * (size_t)t->dw + (size_t)x) * 4;
@@ -6182,13 +6184,14 @@ int tsp_picture_tone(int *black_pm, int *dark_pm, int *bright_pm)
                 }
                 black += l < 14;
                 dark += l < 40;
-                bright += l > 170;
+                if (l > 170) { bright++; cells |= 1ull << ((gy * 8 / 108) * 8 + gx * 8 / 192); }
                 tot++;
             }
         }
         *black_pm = black * 1000 / tot;
         *dark_pm = dark * 1000 / tot;
         *bright_pm = bright * 1000 / tot;
+        if (bright_cells) *bright_cells = cells;
         r = 0;
     }
     sceKernelUnlockMutex(t->lock, 1);
