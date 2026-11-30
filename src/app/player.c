@@ -882,29 +882,46 @@ enum { TG_NONE, TG_TAP, TG_DOUBLE, TG_DRAG, TG_DROP, TG_JUMP, TG_BOX };
  * little white text) for 5 s: a small "Next episode" box at the bottom right for 15 s (X or a touch on it: the
  * next episode, O: away). Once an episode; only when there is a next one (not after the last season's last). */
 #define CR_BOX_MS 15000
+#define CR_RUN 16                            /* 1.2.4w: 8 s of the look (5 s let a fade to black through) */
+#define CR_GAP 40                            /* ... 20 s without it after a box that went by itself: it may come again */
 static char cr_url[IPTV_URL_MAX];            /* the episode the state belongs to (not reset by a jump in it) */
-static int cr_run, cr_miss, cr_done, cr_best, cr_logged_none, cr_box_ci = -1;
+static int cr_run, cr_miss, cr_best, cr_logged_none, cr_box_ci = -1;
+static int cr_boxes, cr_off, cr_gap, cr_logs, cr_run_pos, cr_run_bk, cr_run_br, cr_changes;
+static uint64_t cr_cells;
 static unsigned cr_next_ms, cr_box_until;
 static int cr_bx, cr_by, cr_bw, cr_bh;       /* the box on the screen (the last frame; the touch screen's halves) */
 static int credits_box_on(void) { return cr_box_until && now_ms() < cr_box_until && !next_ep_at; }
 static void credits_box_hide(void) { cr_box_until = 0; cr_bw = 0; }
+static void credits_put_away(void) { credits_box_hide(); cr_off = 1; }   /* (O: not again for this episode) */
+static void cr_log_run(void)                 /* (a dark stretch that was not taken: its numbers, for tuning) */
+{
+    if (cr_run >= 6 && cr_run < CR_RUN && cr_logs < 12) {
+        cr_logs++;
+        plog("player: a dark stretch at %d:%02d for %d.%d s (black %d, bright %d per mille, %d changes): not the credits",
+             cr_run_pos / 60000, cr_run_pos / 1000 % 60, cr_run / 2, cr_run % 2 * 5, cr_run_bk, cr_run_br, cr_changes);
+    }
+}
 static void credits_check(int pos, int dur, int paused)
 {
     const char *u = cur_play_url();
     unsigned now = now_ms();
     if (strcmp(u, cr_url)) {
         snprintf(cr_url, sizeof cr_url, "%s", u);
-        cr_run = cr_miss = cr_done = cr_best = cr_logged_none = 0;
+        cr_run = cr_miss = cr_best = cr_logged_none = cr_boxes = cr_off = cr_gap = cr_logs = 0;
         cr_box_ci = -1;
         credits_box_hide();
     }
-    if (cr_box_until && now >= cr_box_until) { credits_box_hide(); plog("player: the next-episode box went away (not chosen)"); }
-    if (cr_done || paused || dur <= 0 || next_ep_at) return;
+    if (cr_box_until && now >= cr_box_until) {
+        credits_box_hide();
+        plog("player: the next-episode box went away (not chosen)%s", cr_boxes < 3 ? ": again if the credits come back after 20 s" : "");
+    }
+    if (cr_off || paused || dur <= 0 || next_ep_at) return;
     int win = dur / 100 * 12;
     if (win > 480000) win = 480000;
     if (pos > dur - 8000) {                                  /* (the last seconds: the end's own countdown) */
-        if (!cr_logged_none && pos < dur) {
+        if (!cr_logged_none && !cr_boxes && pos < dur) {
             cr_logged_none = 1;
+            cr_log_run();
             plog("player: no credits seen at the end (the longest dark run %d.%d s)", cr_best / 2, cr_best % 2 * 5);
         }
         return;
@@ -913,18 +930,26 @@ static void credits_check(int pos, int dur, int paused)
     if (now < cr_next_ms) return;
     cr_next_ms = now + 500;
     int bk = 0, dk = 0, br = 0;
-    if (tsp_picture_tone(&bk, &dk, &br)) return;
+    uint64_t cells = 0;
+    if (tsp_picture_tone(&bk, &dk, &br, &cells)) return;
     int look = bk >= 700 && dk >= 850 && br >= 3 && br <= 150;
-    if (look) { cr_run++; cr_miss = 0; }
-    else if (cr_run && !cr_miss) cr_miss = 1;                /* (one sample may miss: a fade, a logo) */
-    else cr_run = cr_miss = 0;
+    int armed = !cr_box_until && cr_boxes < 3 && (!cr_boxes || cr_gap >= CR_GAP);
+    if (look) cr_gap = 0; else cr_gap++;                     /* (after a box: 20 s of other pictures arm it again) */
+    if (look) {
+        if (!cr_run) { cr_run_pos = pos; cr_changes = 0; cr_cells = cells; }
+        else if (cells != cr_cells) { cr_changes++; cr_cells = cells; }
+        cr_run++; cr_miss = 0; cr_run_bk = bk; cr_run_br = br;
+    } else if (cr_run && !cr_miss) cr_miss = 1;              /* (one sample may miss: a fade, a logo) */
+    else { if (armed) cr_log_run(); cr_run = cr_miss = 0; }
     if (cr_run > cr_best) cr_best = cr_run;
-    if (cr_run < 10) return;
-    cr_done = 1;
+    if (cr_run < CR_RUN || !armed) return;
     int nci = next_episode_ci();
-    plog("player: the credits seem to start at %d:%02d (black %d, dark %d, bright %d per mille)%s", (pos - 4500) / 60000,
-         (pos - 4500) / 1000 % 60, bk, dk, br, nci < 0 ? ": no next episode, no box" : ": the next-episode box");
-    if (nci < 0) return;
+    plog("player: the credits seem to start at %d:%02d (black %d, dark %d, bright %d per mille, %d changes in 8 s)%s",
+         cr_run_pos / 60000, cr_run_pos / 1000 % 60, bk, dk, br, cr_changes, nci < 0 ? ": no next episode, no box" : ": the next-episode box");
+    cr_run = cr_miss = 0;
+    cr_gap = 0;
+    if (nci < 0) { cr_off = 1; return; }
+    cr_boxes++;
     cr_box_ci = nci;
     cr_box_until = now + CR_BOX_MS;
 }

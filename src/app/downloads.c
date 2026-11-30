@@ -899,6 +899,7 @@ static struct {
     int nhave;
     DlItem cur;                              /* (the playing one: its series' details for the next ones) */
     char have[48][DL_URL_MAX];               /* (the series' episodes in Downloads already: not again) */
+    char have_dir[48][DL_DIR_MAX];           /* 1.2.4w: ... their folders (the id found by name: into all of them) */
 } g_aj;
 
 /* 1.2.4v: mode 1 in the background: the series' id (the old downloads have none: by its name in the account's
@@ -980,15 +981,19 @@ static int dl_aj_main(SceSize args, void *argp)
     if (g_aj.mode == 1) {
         dl_aj_lookup();
         g_aj.total = g_aj.n;
-        if (g_aj.found_id && g_aj.cur_dir[0]) {             /* (kept: next time no search by name) */
-            DlItem cur;
-            if (dl_info_read(&cur, g_aj.cur_dir) == 0 && !cur.series_id[0]) {
-                snprintf(cur.series_id, sizeof cur.series_id, "%s", g_aj.series_id);
-                dl_info_write(&cur);
+        if (g_aj.found_id) {                                 /* (kept in the series' downloads: next time no search by name) */
+            int w = 0;
+            for (int h = 0; h < g_aj.nhave; h++) {
+                DlItem x;
+                if (g_aj.have_dir[h][0] && dl_info_read(&x, g_aj.have_dir[h]) == 0 && !x.series_id[0]) {
+                    snprintf(x.series_id, sizeof x.series_id, "%s", g_aj.series_id);
+                    if (dl_info_write(&x) == 0) w++;
+                }
             }
+            plog("dl: next episode: the series' id %s kept in %d of its downloads", g_aj.series_id, w);
         }
     }
-    long long fr = g_aj.n ? dl_free_bytes() : 0;
+    long long fr = g_aj.mode != 1 || g_aj.n ? dl_free_bytes() : -1;   /* (1.2.4w: nothing to queue: no "0 MB free") */
     g_aj.free = fr;
     if (fr >= 0 && (uint64_t)fr < DL_MIN_FREE) g_aj.space_low = 1;
     else
@@ -1073,9 +1078,14 @@ static void dl_auto_next_local(const DlItem *cur, int n)
     g_aj.episode = cur->episode;
     g_aj.cur = *cur;
     for (int j = 0; j < dln && g_aj.nhave < 48; j++)
-        if (dlv[j].kind == 'E' && !strcmp(dlv[j].series, cur->series)) snprintf(g_aj.have[g_aj.nhave++], DL_URL_MAX, "%s", dlv[j].url);
+        if (dlv[j].kind == 'E' && !strcmp(dlv[j].series, cur->series)) {
+            if (!g_aj.series_id[0] && dlv[j].series_id[0])   /* 1.2.4w: another of its downloads knows the id */
+                snprintf(g_aj.series_id, sizeof g_aj.series_id, "%s", dlv[j].series_id);
+            snprintf(g_aj.have_dir[g_aj.nhave], DL_DIR_MAX, "%s", dlv[j].dir);
+            snprintf(g_aj.have[g_aj.nhave++], DL_URL_MAX, "%s", dlv[j].url);
+        }
     plog("dl: next episode after %s S%02dE%02d: looked up on %s%s", cur->series, cur->season, cur->episode, g_aj.src.name,
-         cur->series_id[0] ? "" : " (by the series' name: an older download)");
+         g_aj.series_id[0] ? "" : " (by the series' name: an older download)");
     dl_aj_start();
 }
 
