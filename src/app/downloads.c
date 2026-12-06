@@ -904,13 +904,30 @@ static struct {
 
 /* 1.2.4v: mode 1 in the background: the series' id (the old downloads have none: by its name in the account's
  * series), its episodes, the next ones after season / episode that are not in Downloads */
+/* 1.2.4x: the account's API from the background: a 403 is asked again 4 times, 2.5 s apart (the provider of the
+ * 1.2.4w log answered 403 now and then, the list loader got 200 at its fifth try; this gave up at the first) */
+static int dl_aj_get(const char *url, Mem *m, char *err, size_t errsz)
+{
+    for (int k = 0;; k++) {
+        memset(m, 0, sizeof *m);
+        if (http_get(url, NULL, NULL, m, err, errsz) == 0) {
+            if (k) plog("dl: next episode: the server answered at try %d", k + 1);
+            return 0;
+        }
+        free(m->buf);
+        memset(m, 0, sizeof *m);
+        if (k >= 4 || !strstr(err, "403")) return -1;
+        sceKernelDelayThread(2500 * 1000);
+    }
+}
+
 static void dl_aj_lookup(void)
 {
-    char url[1024], err[96];
+    char url[1024], err[96] = "the address";
     Mem m = { 0 };
     if (!g_aj.series_id[0]) {
-        if (xtream_api_url(&g_aj.src, "get_series", url, sizeof url) || http_get(url, NULL, NULL, &m, err, sizeof err)) {
-            plog("dl: next episode: the account's series did not come (%s)", err); g_aj.err = 1; free(m.buf); return;
+        if (xtream_api_url(&g_aj.src, "get_series", url, sizeof url) || dl_aj_get(url, &m, err, sizeof err)) {
+            plog("dl: next episode: the account's series did not come (%s)", err); g_aj.err = 1; return;
         }
         ChannelList sl; channel_list_init(&sl);
         xtream_parse_series(m.buf, m.len, &g_aj.src, NULL, 0, &sl);
@@ -925,8 +942,8 @@ static void dl_aj_lookup(void)
     }
     char act[64];
     snprintf(act, sizeof act, "get_series_info&series_id=%s", g_aj.series_id);
-    if (xtream_api_url(&g_aj.src, act, url, sizeof url) || http_get(url, NULL, NULL, &m, err, sizeof err)) {
-        plog("dl: next episode: the series' episodes did not come (%s)", err); g_aj.err = 1; free(m.buf); return;
+    if (xtream_api_url(&g_aj.src, act, url, sizeof url) || dl_aj_get(url, &m, err, sizeof err)) {
+        plog("dl: next episode: the series' episodes did not come (%s)", err); g_aj.err = 1; return;
     }
     ChannelList el; channel_list_init(&el);
     xtream_parse_episodes(m.buf, m.len, &g_aj.src, &el);

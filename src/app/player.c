@@ -876,7 +876,16 @@ static void touch_apply(void)
  * letting go jumps. Coordinates: the panel's 1920x1088 halved to the screen's 960x544.
  * 1.2.4p: the time line where screens.c drew it (it was taken as 120..850 always; its end moves with the length's
  * width), and a short touch on it jumps there at once (TG_JUMP). */
-enum { TG_NONE, TG_TAP, TG_DOUBLE, TG_DRAG, TG_DROP, TG_JUMP, TG_BOX };
+enum { TG_NONE, TG_TAP, TG_DOUBLE, TG_DRAG, TG_DROP, TG_JUMP, TG_BOX, TG_STEP };
+
+/* 1.2.4x: a film: two touches on the right third of the screen go 10 s ahead, on the left third 10 s back (the
+ * middle: pause, as before); every further touch on that side while the mark shows adds 10 s. The jump is made
+ * once the touches stop (STEP_WAIT_MS); ahead within the queued 30 s it needs no new opening. */
+#define STEP_WAIT_MS 700
+static int touch_step_side;                      /* the side of the last TG_STEP: -1 left, 1 right */
+static int step_base_ms = -1, step_side_on;      /* the run of touches: where it began, which side */
+static unsigned step_mark_until;                 /* the mark on the screen until then */
+static int step_mark_s;                          /* ... the seconds it says (+ / -) */
 
 /* 1.2.4v: the credits of an episode: near its end the picture turns to the credits' look (mostly black, a
  * little white text) for 5 s: a small "Next episode" box at the bottom right for 15 s (X or a touch on it: the
@@ -990,12 +999,35 @@ static void draw_credits_box(int osd, int vw, int vh)
     vita2d_draw_rectangle(x + 10, y + h - 6, pw, 2, UI_ACCENT);
     cr_bx = x; cr_by = y; cr_bw = w; cr_bh = h;
 }
+/* 1.2.4x: the mark of the touches: a light half circle at that side with two arrows and the seconds */
+static void draw_step_mark(void)
+{
+    unsigned now = now_ms();
+    if (!step_mark_until || now >= step_mark_until || !step_mark_s) return;
+    int right = step_mark_s > 0;
+    unsigned left = step_mark_until - now;
+    int a = left < 250 ? (int)(left * 60 / 250) : 60;       /* (it fades out) */
+    float cx = right ? 1010.0f : -50.0f, cy = 272.0f;
+    vita2d_draw_fill_circle(cx, cy, 250.0f, RGBA8(255, 255, 255, a));
+    float ax = right ? 830.0f : 130.0f;                      /* the arrows: two triangles pointing that way */
+    unsigned col = RGBA8(255, 255, 255, a * 4 > 255 ? 255 : a * 4);
+    for (int k = 0; k < 2; k++) {
+        float x = ax + (right ? k * 22.0f - 22.0f : 22.0f - k * 22.0f);
+        if (right) ui_fill_triangle(x, cy - 30, x, cy + 2, x + 22, cy - 14, col);
+        else ui_fill_triangle(x, cy - 30, x, cy + 2, x - 22, cy - 14, col);
+    }
+    char b[32];
+    snprintf(b, sizeof b, T(right ? "+%d s" : "-%d s"), abs(step_mark_s));
+    int w = ui_text_w(1.1f, b);
+    ui_text((int)ax - w / 2, (int)cy + 40, col, 1.1f, b);
+}
+
 static int touch_seek_ms = -1;                   /* while dragging: where the jump goes */
 static int touch_dragging;                       /* 1.2.4p: a finger drags the time line (its time shown over the knob) */
 static int touch_gesture(int bar_shown, int can_jump, int dur_ms)
 {
-    static int down, dragging, x0, y0, xl, on_bar;
-    static unsigned t_down, t_last_tap, tap_pending_at;
+    static int down, dragging, x0, y0, xl, on_bar, last_tap_x;
+    static unsigned t_down, t_last_tap, tap_pending_at, step_until;
     if (!settings.touch || is_vita_tv()) return TG_NONE;
     SceTouchData td;
     memset(&td, 0, sizeof td);
@@ -1042,8 +1074,25 @@ static int touch_gesture(int bar_shown, int can_jump, int dur_ms)
             return TG_JUMP;
         }
         if (now - t_down < 400 && abs(xl - x0) < 30) {
-            if (t_last_tap && now - t_last_tap < 400) { t_last_tap = 0; tap_pending_at = 0; return TG_DOUBLE; }
+            int side = x0 < 320 ? -1 : x0 >= 640 ? 1 : 0;   /* 1.2.4x: the thirds of the screen */
+            if (step_until && now < step_until && side == touch_step_side) {   /* one more on the same side: 10 s more */
+                step_until = now + STEP_WAIT_MS;
+                t_last_tap = 0; tap_pending_at = 0;
+                return TG_STEP;
+            }
+            step_until = 0;
+            if (t_last_tap && now - t_last_tap < 400) {
+                int side0 = last_tap_x < 320 ? -1 : last_tap_x >= 640 ? 1 : 0;
+                t_last_tap = 0; tap_pending_at = 0;
+                if (can_jump && side && side == side0) {
+                    touch_step_side = side;
+                    step_until = now + STEP_WAIT_MS;
+                    return TG_STEP;
+                }
+                return TG_DOUBLE;
+            }
             t_last_tap = now;
+            last_tap_x = x0;
             tap_pending_at = now + 400;
         }
         (void)y0;
@@ -1355,6 +1404,7 @@ static void draw_tsp_screen(int osd)
     if (info_ovl) { sp.osd = 0; sp.subtitle = NULL; }
     scr_player(&sp);
     if (!info_ovl) draw_credits_box(osd, vw, vh);            /* 1.2.4v */
+    if (!info_ovl) draw_step_mark();                         /* 1.2.4x */
     else cr_bw = 0;
     if (info_ovl) draw_info_overlay();                       /* 0.8.0 */
 }
