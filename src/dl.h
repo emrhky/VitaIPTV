@@ -107,6 +107,7 @@ void dl_note_account_full(const char *server_url, int full);
  * off with the sleep, ten tries failed and the download stopped) */
 void dl_set_net_check(int (*up)(void));
 void dl_set_asleep(int on);
+void dl_set_quiet(int on);                       /* 1.2.4x: a film plays from the card: the downloads run below it */
 void dl_shutdown(void);                     /* at exit: stops (what is there stays) */
 
 #endif

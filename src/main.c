@@ -800,6 +800,7 @@ int main(void)
             static unsigned pool_ms;
             cio_pool_keep(state != ST_PLAYING);
             if (now_ms() - pool_ms >= 1000) { pool_ms = now_ms(); cio_pool_idle(); }
+            dl_set_quiet(state == ST_PLAYING && play_mode == 2 && cur_local());   /* 1.2.4x: a film from the card: the downloads below it */
         }
         unsigned p = read_pressed();
         {   /* the left stick up / down moves like the d-pad everywhere but over the playing picture itself (1.2: the
@@ -1677,6 +1678,24 @@ int main(void)
                     if (g == TG_BOX) { credits_go(); film = film_playing(); fs = play_mode == 2 ? tsp_status() : NULL; }   /* 1.2.4v */
                     else if (g == TG_TAP) osd_until_us = bar ? now : now + 4000;
                     else if (g == TG_DOUBLE && fs) { tsp_pause(!fs->paused); osd_until_us = now + 4000; }
+                    else if (g == TG_STEP) {                         /* 1.2.4x: two touches on a side: 10 s that way, more with each touch */
+                        int side = touch_step_side;
+                        if (seek_target < 0 || step_base_ms < 0 || step_side_on != side) {
+                            step_base_ms = seek_target >= 0 ? seek_target : fs && fs->state == TSP_PLAYING ? pos : film_start_ms;
+                            seek_target = step_base_ms;
+                            step_side_on = side;
+                        }
+                        seek_target += side * 10000;
+                        if (dur > 0 && seek_target > dur - 3000) seek_target = dur - 3000;
+                        int lim = dl_growing_limit_ms(cur_play_url(), dur);   /* (a film being downloaded: not past what has come) */
+                        if (lim >= 0 && seek_target > lim) seek_target = lim;
+                        if (arch_on) { int al = (int)(now_unix() - arch_start - 20) * 1000; if (seek_target > al) seek_target = al; }
+                        if (seek_target < 0) seek_target = 0;
+                        step_mark_s = (seek_target - step_base_ms + (seek_target >= step_base_ms ? 500 : -500)) / 1000;
+                        if (!step_mark_s) step_mark_s = side;      /* (at an end: still the side's mark) */
+                        step_mark_until = now + STEP_WAIT_MS + 600;
+                        seek_due = now + STEP_WAIT_MS;
+                    }
                     else if (g == TG_DRAG || g == TG_JUMP) {          /* (1.2.4p: JUMP: a short touch on the line) */
                         seek_target = touch_seek_ms;
                         if (dur > 0 && seek_target > dur - 3000) seek_target = dur - 3000;
@@ -1690,12 +1709,20 @@ int main(void)
                 if (film && seek_target >= 0 && now >= seek_due) {
                     int target = seek_target;
                     seek_target = -1;
+                    step_base_ms = -1;
+                    /* 1.2.4x: ahead within what is already read (about 30 s from the memory card): no new opening */
+                    int landed = !arch_on && !via_proxy && fs && fs->state == TSP_PLAYING && target > pos + 2000 ? tsp_skip_ahead(target) : -1;
+                    if (landed >= 0) {
+                        plog("player: jump to %d s: in the queues, at %d s", target / 1000, landed / 1000);
+                        goto jumped;
+                    }
                     plog("player: jump to %d s", target / 1000);
                     if (!arch_on) remember_position(cur_channel()->url, target, dur);
                     film_start_ms = target;
                     play_channel_ex(play_vis, via_proxy);
                     fs = tsp_status();
                 }
+                jumped:;
                 /* previous / next channel, or film / episode in the list */
                 int zap = return_state == ST_CHANNELS && nvis > 1;
                 int next = (p & SCE_CTRL_DOWN) ? 1 : (p & SCE_CTRL_UP) ? -1 : 0;

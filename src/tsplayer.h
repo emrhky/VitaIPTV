@@ -158,6 +158,7 @@ const TspStatus  *tsp_status(void);                  /* NULL if not started */
 /* 1.2.4v: the picture on the screen, sampled (96x54): its dark (luma < 40) and bright (> 170) share in tenths of a
  * percent. 0 = done, -1 = no picture yet */
 int               tsp_picture_tone(int *black_pm, int *dark_pm, int *bright_pm, uint64_t *bright_cells);
+int               tsp_skip_ahead(int target_ms);   /* 1.2.4x: a film: jump ahead within the queues (-1: not there) */
 /* Shown picture time minus audio time, in ms. Returns 0 if unknown. */
 int               tsp_av_offset(int *ms);
 

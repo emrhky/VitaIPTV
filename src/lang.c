@@ -314,6 +314,7 @@ static const Pair FIXED[] = {
     { "X: choose   O: close   L / R: tab", "X: seç   O: kapat   L / R: sekme" },
     { "Next episode in %d s", "Sonraki bölüm %d sn içinde" }, { "X: now   O: cancel", "X: hemen   O: iptal" },
     { "Next episode", "Sonraki bölüm" },                                    /* 1.2.4v: the credits' box */
+    { "+%d s", "+%d sn" }, { "-%d s", "-%d sn" },                          /* 1.2.4x: the mark of the touches on a side */
     { "Clear watched episodes", "İzlenme Kayıtlarını Temizle" }, { "Clear watched episodes?", "İzlenme kayıtları temizlensin mi?" },
     { "The ticks of watched episodes are removed. Where films stopped is kept.",
       "İzlenen bölümlerin işaretleri silinir. Filmlerin kaldığı yerler korunur." },

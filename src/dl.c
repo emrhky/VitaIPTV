@@ -30,6 +30,10 @@
 
 #define PL_CAP      (2 * 1024 * 1024)   /* 1.2.4d: an HLS playlist at most this big */
 #define WBUF        (1024 * 1024)       /* written to the card in pieces this big (1.3.1: 1 MB, two of them) */
+#define WPIECE      (256 * 1024)        /* 1.2.4x: ... each in calls of at most this (a film read from the card waits less) */
+#define DL_PRIO      0x10000100         /* as the player's reader (1.3.2) */
+#define DL_PRIO_QUIET 0x10000118        /* 1.2.4x: a film plays from the memory card: below the player and the screen */
+static volatile int g_quiet;
 #define SPACE_EVERY (32ull * 1024 * 1024)
 #define QMAX        64
 
@@ -399,7 +403,7 @@ static int writer_thread(SceSize args, void *argp)
         int bad = 0;
         size_t o = 0;
         while (o < n) {
-            int w = f_write(fd, b + o, n - o);
+            int w = f_write(fd, b + o, n - o > WPIECE ? WPIECE : n - o);
             if (w <= 0) { bad = 1; break; }
             o += (size_t)w;
         }
@@ -416,7 +420,7 @@ static int writer_start(void)
     if (g_w.lock < 0 && (g_w.lock = sceKernelCreateMutex("dl_w", 0, 0, NULL)) < 0) return -1;
     g_w.busy = g_w.err = g_w.quit = 0;
     g_w.fd = -1;
-    g_w.tid = sceKernelCreateThread("download_w", writer_thread, 0x10000100, 16 * 1024, 0, 0, NULL);   /* (1.3.2: as the player's reader) */
+    g_w.tid = sceKernelCreateThread("download_w", writer_thread, g_quiet ? DL_PRIO_QUIET : DL_PRIO, 16 * 1024, 0, 0, NULL);   /* (1.3.2: as the player's reader) */
     if (g_w.tid < 0) return -1;
     sceKernelStartThread(g_w.tid, 0, NULL);
     return 0;
@@ -571,6 +575,19 @@ static int (*volatile g_net_up)(void);
 static volatile int g_asleep;
 void dl_set_net_check(int (*up)(void)) { g_net_up = up; }
 void dl_set_asleep(int on) { g_asleep = on; }
+
+/* 1.2.4x: a film plays from the memory card (the network is the downloads' alone then): they run below the
+ * player's threads and the screen, so the picture does not stutter while they write; back when it stops */
+void dl_set_quiet(int on)
+{
+    on = on ? 1 : 0;
+    if (on == g_quiet) return;
+    g_quiet = on;
+    int pr = on ? DL_PRIO_QUIET : DL_PRIO;
+    if (g_tid >= 0) sceKernelChangeThreadPriority(g_tid, pr);
+    if (g_w.tid >= 0) sceKernelChangeThreadPriority(g_w.tid, pr);
+    if (g_tid >= 0) plog("dl: %s", on ? "a film plays from the memory card: the downloads run below it" : "the downloads run as before");
+}
 static int net_down(void)
 {
     int (*up)(void) = g_net_up;
@@ -1103,7 +1120,7 @@ static void start_thread(void)
 {
     if (g_tid >= 0) return;
     g_quit = 0;
-    g_tid = sceKernelCreateThread("download", dl_thread, 0x10000100, 128 * 1024, 0, 0, NULL);   /* (1.3.2: as the player's reader: 1.3.1 was below the screen's and got ~half the line) */
+    g_tid = sceKernelCreateThread("download", dl_thread, g_quiet ? DL_PRIO_QUIET : DL_PRIO, 128 * 1024, 0, 0, NULL);   /* (1.3.2: as the player's reader: 1.3.1 was below the screen's and got ~half the line) */
     if (g_tid >= 0) sceKernelStartThread(g_tid, 0, NULL);
 }
 

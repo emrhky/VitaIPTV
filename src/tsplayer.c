@@ -454,6 +454,8 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     volatile uint32_t drop_old, drop_behind;    /* why pictures were not shown: older than the one on screen / late */
     /* presentation (UI thread) */
     int shown, clock_on;
+    int64_t skip_floor;                 /* 1.2.4x: after a jump ahead in the queue: pictures before it are not shown (-1 none) */
+    uint64_t skip_t0;                   /* ... when it was made (the log) */
     uint64_t base_us;
     int64_t base_pts;
     uint32_t base_seq;
@@ -6213,6 +6215,12 @@ vita2d_texture *tsp_frame(int *w, int *h)
         int n = next_ready(t, 0, 0);
         if (n < 0) { if (t->st.decoded) t->ui_none++; break; }
         int64_t sp = t->slots[n].pts;
+        if (t->skip_floor >= 0 && sp >= 0 && pts_diff(sp, t->skip_floor) < 0) {   /* 1.2.4x: decoded before the jump */
+            t->slots[n].state = SLOT_FREE;
+            t->st.dropped++;
+            t->drop_old++;
+            continue;
+        }
         int64_t back = sp >= 0 && t->shown_pts >= 0 ? pts_diff(t->shown_pts, sp) : 0;
         if (back > 0 && back < 90000LL) {   /* (a bigger jump back is a new start) */
             t->slots[n].state = SLOT_FREE;                  /* older than what is on screen: never go back */
@@ -6270,6 +6278,12 @@ vita2d_texture *tsp_frame(int *w, int *h)
         t->last_show_us = now;
         t->shown = n;
         t->shown_pts = sp;
+        if (t->skip_floor >= 0 && sp >= 0) {                /* 1.2.4x: the first picture of the jump */
+            if (t->skip_t0) plog("tsp: jump ahead in the queue: its first picture on the screen after %u ms",
+                                 (unsigned)((now - t->skip_t0) / 1000));
+            t->skip_floor = -1;
+            t->skip_t0 = 0;
+        }
         if (t->vod_first_pts < 0) t->vod_first_pts = sp;
         if (t->st.shown++ == 0) {
             t->grace_until = now + 1000000ULL; t->first_show_us = now;   /* the first pictures come late anyway */
@@ -6342,6 +6356,78 @@ static void hls_list_variants(Tsp *t, const HlsVariant *v, int n, int k)
     }
 }
 
+/* 1.2.4x: a film: a jump ahead to target_ms within what is already in the queues (on the memory card about 30 s
+ * are read ahead), with no new opening. The keyframe in the video queue nearest the target (at most 3 s before
+ * it, 4 s after it, ahead of the picture on the screen by more than 2 s) and the sound from its time on must be
+ * there; what comes before them in the queues is left out, the sound's clock starts again with the next sound
+ * and the pictures the decoder still gives from before the jump are not shown. Returns the film time it lands at
+ * (ms), -1 when the target is not in the queues (the app opens the film there as before). */
+int tsp_skip_ahead(int target_ms)
+{
+    Tsp *t = g_tsp;
+    if (!t || !t->ready || !t->vod || t->paused || t->buffering || t->st.audio_only || t->st.state != TSP_PLAYING) return -1;
+    int cur = 0, dur = 0;
+    if (!tsp_vod_pos(&cur, &dur) || target_ms <= cur + 2000) return -1;
+    sceKernelLockMutex(t->qlock, 1, NULL);
+    Pkt *best = NULL;
+    int best_ms = 0, best_d = 1 << 30, best_key = 0;
+    for (Pkt *p = t->vq.head; p; p = p->next) {
+        if (p->pts < 0 || !(p->flags & (TS_FLAG_KEYFRAME | TS_FLAG_INTRA))) continue;
+        int ms = film_ms_at(t, p->pts), key = (p->flags & TS_FLAG_KEYFRAME) != 0;
+        if (ms <= cur + 2000 || ms < target_ms - 3000 || ms > target_ms + 4000) continue;
+        int d = abs(ms - target_ms) + (key ? 0 : 1500);      /* (an IDR / recovery point before a plain I picture) */
+        if (d < best_d) { best = p; best_d = d; best_ms = ms; best_key = key; }
+    }
+    int audio_ok = t->audio_off || (t->aq.tail && t->aq.tail->pts >= 0 && pts_diff(t->aq.tail->pts, best ? best->pts : 0) >= 0);
+    if (!best || !audio_ok) {
+        int have = t->vq.tail && t->vq.tail->pts >= 0 ? film_ms_at(t, t->vq.tail->pts) : cur;
+        sceKernelUnlockMutex(t->qlock, 1);
+        plog("tsp: jump ahead to %d s: not in the queues (they reach %d s%s): opened there", target_ms / 1000, have / 1000,
+             best ? ", the sound less" : "");
+        return -1;
+    }
+    int nv = 0, na = 0;
+    while (t->vq.head != best) {                             /* the video before the keyframe */
+        Pkt *p = t->vq.head;
+        t->vq.head = p->next;
+        t->vq.count--;
+        t->vq.bytes -= p->len;
+        free(p);
+        nv++;
+    }
+    Pkt *cfg = NULL;                                         /* (an Opus / Vorbis set-up first: kept, as at the start) */
+    if (t->aq.head && t->aq.head->flags >= 4 && t->aq.head->next) { cfg = t->aq.head; t->aq.head = cfg->next; }
+    while (t->aq.head && t->aq.head->flags < 4 && t->aq.head->pts >= 0 && pts_diff(t->aq.head->pts, best->pts) < 0) {   /* the sound before it */
+        Pkt *p = t->aq.head;
+        t->aq.head = p->next;
+        if (!t->aq.head) t->aq.tail = NULL;
+        t->aq.count--;
+        t->aq.bytes -= p->len;
+        free(p);
+        na++;
+    }
+    if (cfg) { cfg->next = t->aq.head; t->aq.head = cfg; if (!cfg->next) t->aq.tail = cfg; }
+    t->aclock_valid = 0;                                     /* (the next sound played sets the clock again) */
+    int64_t floor = best->pts;
+    sceKernelUnlockMutex(t->qlock, 1);
+    sceKernelLockMutex(t->lock, 1, NULL);
+    t->skip_floor = floor;
+    t->skip_t0 = now_us();
+    t->clock_on = 0;
+    t->cu_restart = 1;
+    t->late_ema_us = 0;
+    t->late_ms = 0;
+    t->ahold = 0;
+    t->behind_n = 0;
+    t->jump_pending = 0;
+    t->audio_delay_us = 0;
+    t->grace_until = now_us() + 2000000ULL;
+    sceKernelUnlockMutex(t->lock, 1);
+    plog("tsp: jump ahead from %d s to %d.%d s in the queues (%s; %d video units and %d sound frames left out)",
+         cur / 1000, best_ms / 1000, best_ms % 1000 / 100, best_key ? "keyframe" : "I picture", nv, na);
+    return best_ms;
+}
+
 int tsp_av_offset(int *ms)
 {
     Tsp *t = g_tsp;
@@ -6411,6 +6497,7 @@ static int tsp_start_ex(const char *url, int vod, int start_ms, int stream_offse
     t->thread = t->vthread = t->athread = -1;
     t->ui_thid = sceKernelGetThreadId();                   /* the UI thread calls tsp_start and tsp_frame */
     for (int i = 0; i < NSLOTS; i++) t->slots[i].uid = -1;
+    t->skip_floor = -1;
     t->vq.max_count = VQ_PKTS;
     t->vq.max_bytes = VQ_BYTES;
     t->aq.max_count = AQ_PKTS;
