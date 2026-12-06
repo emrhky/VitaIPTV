@@ -505,6 +505,10 @@ extern int mock_http_no_ranges, mock_http_range_requests;
 typedef struct { Run r; int first_pos, last_pos, dur, pos_during_pause_a, pos_during_pause_b, froze; } VRun;
 
 static int keep_cache;                                       /* 0: every film opens as if for the first time */
+/* 1.2.4x: a jump ahead in the queues during play_vod: skip_at s after the first picture, by skip_by ms */
+static double skip_at;
+static int skip_by, skip_from, skip_got, skip_pos_after, skip_av_after = 99999, skip_av_ok, skip_shown_after;
+static int64_t skip_pts_after = -1;
 static VRun play_vod_url(const char *url, const char *file, int start_ms, double max_s, double pause_at, double pause_len)
 {
     if (!keep_cache) tsp_vod_cache_clear();                  /* the app does this when a film is closed */
@@ -516,6 +520,8 @@ static VRun play_vod_url(const char *url, const char *file, int start_ms, double
     double t0 = now_s(), end_seen = 0, paused_at = 0;
     vita2d_texture *last = NULL;
     int pausing = 0, changes_in_pause = 0;
+    double skipped_at = 0;
+    skip_got = -2; skip_pts_after = -1; skip_av_after = 99999; skip_av_ok = 0; skip_shown_after = 0;
     while (now_s() - t0 < max_s) {
         int w = 0, h = 0;
         vita2d_texture *tx = tsp_frame(&w, &h);
@@ -530,6 +536,22 @@ static VRun play_vod_url(const char *url, const char *file, int start_ms, double
             if (pausing) changes_in_pause++;
             r->last_pts = pts; r->last_show = now_s(); r->changes++; r->w = w; r->h = h; last = tx;
             if (tsp_status()->av_sync) r->synced = 1;
+            if (skipped_at) {
+                if (skip_pts_after < 0) skip_pts_after = pts;
+                skip_shown_after++;
+                int av;
+                if (now_s() - skipped_at > 1.5 && skip_av_after == 99999 && tsp_av_offset(&av)) {
+                    skip_av_after = av;
+                    int d; tsp_vod_pos(&skip_pos_after, &d);
+                    skip_av_ok = 1;
+                }
+            }
+        }
+        if (skip_at > 0 && !skipped_at && r->changes && now_s() - r->first_show > skip_at) {
+            int d; tsp_vod_pos(&skip_from, &d);
+            skip_got = tsp_skip_ahead(skip_from + skip_by);
+            skipped_at = now_s();
+            /* (the pts counter starts over: the jump forward is no "non-monotonic" picture) */
         }
         if (pause_len > 0 && !pausing && !paused_at && r->changes && now_s() - r->first_show > pause_at) {
             tsp_pause(1); pausing = 1; paused_at = now_s();
@@ -2172,6 +2194,30 @@ films:
         vshow("ts from 5s", &v);
         assert(v.r.st.state == TSP_ENDED && abs(v.dur - 12000) < 400 && v.first_pos <= 5100 && v.first_pos >= 1000);
         assert(v.r.changes >= 150 && v.r.nonmono == 0);
+        {   /* 1.2.4x: a jump ahead within the queues (the double touch on the right): no new opening, the sound with it */
+            const char *fl[3] = { tsf, mkv, mp4 }, *nm[3] = { "ts", "mkv", "mp4" };
+            for (int k = 0; k < 3; k++) {
+                int r0 = mock_http_range_requests;
+                skip_at = 2.0; skip_by = 5000;
+                v = play_vod(fl[k], 0, 15, 0, 0);
+                skip_at = 0;
+                char nmb[48]; snprintf(nmb, sizeof nmb, "%s, +5 s in queue", nm[k]);
+                vshow(nmb, &v);
+                printf("               jump from %d ms: landed at %d ms, 1.5 s later at %d ms, picture vs sound %d ms, %d pictures after\n",
+                       skip_from, skip_got, skip_pos_after, skip_av_after, skip_shown_after);
+                assert(skip_got >= skip_from + 4000 && skip_got <= skip_from + 6000);   /* (keyframes every second) */
+                assert(skip_av_ok && abs(skip_av_after) < 150);
+                assert(skip_pos_after >= skip_got + 1000 && skip_pos_after <= skip_got + 2300);
+                assert(v.r.st.state == TSP_ENDED && v.r.nonmono == 0 && skip_shown_after >= 100);
+                assert(v.r.changes <= 12 * 25 - 90);                  /* (about 5 s of pictures were not shown) */
+                (void)r0;
+            }
+            skip_at = 2.0; skip_by = 40000;                          /* beyond the film: not in the queues */
+            v = play_vod(tsf, 0, 6, 0, 0);
+            skip_at = 0;
+            printf("               +40 s: %d (not in the queues: -1)\n", skip_got);
+            assert(skip_got == -1 && v.r.changes >= 100);
+        }
         v = play_vod(mkv, 0, 25, 2.0, 1.5);
         vshow("mkv paused", &v);
         printf("               position in the pause %d -> %d ms, picture frozen %d, played %.2f s\n",

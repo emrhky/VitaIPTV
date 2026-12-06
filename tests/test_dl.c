@@ -92,7 +92,16 @@ int main(int argc, char **argv)
     snprintf(a.plot, sizeof a.plot, "Bir satır\nikinci satır");
     a.avkey = 0xabcdef01;
     assert(dl_add(&a) == 0);
+    {   /* 1.2.4x: a film from the card starts playing: the downloads go below it (and the file still comes whole) */
+        extern int mock_prio[256];
+        dl_set_quiet(1);
+        int q = 0;
+        for (int i = 0; i < 256; i++) q += mock_prio[i] == 0x10000118;
+        printf("quiet: %d download thread(s) below the player\n", q);
+        assert(q >= 1);
+    }
     int st = wait_end(a.dir, 30);
+    dl_set_quiet(0);
     snprintf(vid, sizeof vid, "%s/%s", a.dir, a.video);
     printf("1 whole: state %d, %lld of %lld bytes\n", st, fsize(vid), whole);
     assert(st == DL_IDLE && same_file(vid, src));
