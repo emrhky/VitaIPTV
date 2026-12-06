@@ -19,6 +19,7 @@ typedef struct { SceSize size; SceUInt activeCpuMask;
                  struct { SceKernelSysClock idleClock; SceUInt comesOutOfIdleCount, threadSwitchCount; } cpuInfo[4]; } SceKernelSystemInfo;
 SceUID sceKernelGetThreadId(void);
 int sceKernelChangeThreadCpuAffinityMask(SceUID thid, int mask);   /* 1.2.4e */
+int sceKernelChangeThreadPriority(SceUID thid, int priority);       /* 1.2.4x */
 int sceKernelGetThreadInfo(SceUID thid, SceKernelThreadInfo *info);
 int sceKernelGetSystemInfo(SceKernelSystemInfo *info);
 #endif
