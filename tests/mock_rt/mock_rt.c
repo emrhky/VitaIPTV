@@ -39,6 +39,11 @@ int sceKernelChangeThreadCpuAffinityMask(SceUID t, int mask)
   if (mask == 0x80000 && !mock_core3) return (int)0x80028025;
   if (mask == 0x80000) { if (t == 0) mock_core3_self++; else mock_core3_moves++; }
   return 0; }
+/* 1.2.4x: priorities: the last one set, per thread (the downloads while a film plays from the card) */
+int mock_prio[256];
+int sceKernelChangeThreadPriority(SceUID t, int prio)
+{ if (t < 0x40010000 || t >= 0x40010000 + 256 || !th[t - 0x40010000].used) return (int)0x80020001;
+  mock_prio[t - 0x40010000] = prio; return 0; }
 /* 1.2.4f: DMA as a copy (mock_dma_fail: an error) */
 int mock_dma_fail, mock_dma_calls;
 int sceKernelSyncVMDomain(SceUID uid, void *data, SceSize size) { (void)uid; (void)data; (void)size; return 0; }
