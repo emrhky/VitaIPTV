@@ -337,7 +337,7 @@ static void emit_video(MkvDemux *d, const uint8_t *p, size_t n, int64_t pts, int
     while (pos + (size_t)d->nal_len <= n) {
         size_t l = (size_t)read_uint(p + pos, (size_t)d->nal_len);
         pos += (size_t)d->nal_len;
-        if (!l || pos + l > n) break;
+        if (!l || l > n - pos) break;                        /* (not pos + l: size_t is 32 bits on the Vita) */
         int type = p[pos] & 0x1F;
         if (type == 5) idr = 1;
         if (type == 7 && l <= sizeof i->sps) {               /* in-band SPS (may change) */
@@ -565,11 +565,12 @@ static void on_block(MkvDemux *d, const uint8_t *p, size_t n, int simple)
             s += p[pos++];
             sizes[k] = s;
             total += s;
+            if (total > n) return;
         }
     } else if (lacing == 3) {                              /* EBML */
         uint64_t v;
         int ll = read_vint(p + pos, n - pos, &v, NULL);
-        if (!ll) return;
+        if (!ll || v > n) return;                           /* (each size within the block: no wrap-around below) */
         pos += (size_t)ll;
         sizes[0] = (size_t)v;
         total = sizes[0];
@@ -579,15 +580,16 @@ static void on_block(MkvDemux *d, const uint8_t *p, size_t n, int simple)
             pos += (size_t)ll;
             int64_t diff = (int64_t)v - (((int64_t)1 << (7 * ll - 1)) - 1);
             int64_t s = (int64_t)sizes[k - 1] + diff;
-            if (s < 0) return;
+            if (s < 0 || (uint64_t)s > n) return;
             sizes[k] = (size_t)s;
             total += sizes[k];
+            if (total > n) return;
         }
     } else {                                               /* fixed */
         if ((n - pos) % (size_t)count) return;
         for (int k = 0; k < count - 1; k++) { sizes[k] = (n - pos) / (size_t)count; total += sizes[k]; }
     }
-    if (pos + total > n) return;
+    if (pos > n || total > n - pos) return;
     sizes[count - 1] = n - pos - total;
     int64_t step = aud && d->info.aac_rate ? 1024LL * 90000 / d->info.aac_rate : 0;
     for (int k = 0; k < count; k++) {
