@@ -82,6 +82,12 @@ int  hls_has_variant_above(const HlsVariant *v, int n, int h_low, int max_h);
 /* Media playlist (text must stay alive while m is used). 0 = ok. */
 int  hls_parse_media(const char *text, HlsMedia *m);
 void hls_media_free(HlsMedia *m);
+/* A live playlist longer than the buffer it is read into (some channels list a whole day: 14400 segments,
+ * ~900 KB): drop its oldest segments so that at least `want` bytes are free, and move #EXT-X-MEDIA-SEQUENCE
+ * on by the number dropped, so what is left is the same playlist without its start. text is terminated at
+ * len; its last line may still be incomplete. Returns the new length (*dropped: segments left out), or len
+ * when nothing can go (no segment yet, too little to drop, a #EXT-X-KEY / #EXT-X-MAP among the dropped lines). */
+size_t hls_media_drop_oldest(char *text, size_t len, size_t want, int *dropped);
 /* ref (absolute, //host, /path or relative) against the playlist address. */
 void hls_resolve(const char *base, const char *ref, int ref_len, char *out, size_t cap);
 
