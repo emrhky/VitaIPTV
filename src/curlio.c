@@ -668,13 +668,13 @@ static int body_read(Body *b, uint8_t *buf, size_t len)
             b->left = strtoll(line, NULL, 16);
             if (b->left <= 0) { b->done = 1; return 0; }
         }
-        size_t want = (size_t)b->left < len ? (size_t)b->left : len;
+        size_t want = b->left < (long long)len ? (size_t)b->left : len;   /* (64-bit compare: size_t is 32 bits on the Vita) */
         int n = raw_read(b, buf, want);
         if (n > 0) b->left -= n;                            /* 0: the chunk's CRLF comes next */
         return n;
     }
     if (b->left == 0) { b->done = 1; return 0; }
-    size_t want = b->left > 0 && (size_t)b->left < len ? (size_t)b->left : len;
+    size_t want = b->left > 0 && b->left < (long long)len ? (size_t)b->left : len;   /* (as 64 bits, as above) */
     int n = raw_read(b, buf, want);
     if (n > 0 && b->left > 0) b->left -= n;
     if (n == 0) b->done = 1;
