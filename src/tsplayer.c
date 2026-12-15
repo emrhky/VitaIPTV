@@ -293,6 +293,7 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     int behind_n, hold_refused;
     uint32_t buf_bytes0;                /* bytes received when the wait began (did anything come?) */
     int seg_fail_row;                   /* HLS: segments failed one after the other */
+    int hls_trimmed;                    /* HLS: live playlists that were longer than HLS_TEXT_MAX */
     int big_queues;                     /* film on a slow line: queues for about a minute */
     int waits_done;                     /* waits that reached their goal (each next goal is twice as long) */
     uint64_t last_show_us;              /* when the last picture went on screen (UI thread) */
@@ -4434,6 +4435,20 @@ static void seg_feed(Tsp *t, const uint8_t *d, size_t n)
 
 typedef struct { Tsp *t; char *out; size_t cap; int total; } HgCtx;
 
+/* A live playlist longer than the buffer: its oldest segments make room, so the newest ones (the live end)
+ * are kept. (Cut at HLS_TEXT_MAX, a playlist listing a whole day kept only its first hours, the player
+ * started hours behind and the cut last line made a bad segment address.) VOD keeps its beginning as before. */
+static size_t hls_trim(Tsp *t, char *out, size_t len, size_t cap)
+{
+    if (t->vod || cap != HLS_TEXT_MAX) return len;         /* (only playlists: not keys or fMP4 init segments) */
+    out[len] = 0;
+    int n = 0;
+    size_t nl = hls_media_drop_oldest(out, len, cap / 2, &n);
+    if (n && !t->hls_trimmed++)
+        plog("tsp: HLS playlist longer than %u KB: its oldest segments are left out (%d at a time)", (unsigned)(cap / 1024), n);
+    return nl;
+}
+
 static int hg_data(void *ctx, const uint8_t *d, size_t n)
 {
     HgCtx *h = ctx;
@@ -4441,10 +4456,15 @@ static int hg_data(void *ctx, const uint8_t *d, size_t n)
     if (stopping(t)) return 1;
     if (h->out) {
         size_t room = h->cap - 1 - (size_t)h->total;
-        if (n > room) n = room;
+        if (n > room) {
+            h->total = (int)hls_trim(t, h->out, (size_t)h->total, h->cap);
+            room = h->cap - 1 - (size_t)h->total;
+        }
+        int lost = n > room;
+        if (lost) n = room;
         memcpy(h->out + h->total, d, n);
         h->total += (int)n;
-        return (size_t)h->total + 1 >= h->cap;
+        return lost;                                        /* (full and nothing more could go: enough) */
     }
     h->total += (int)n;
     t->st.bytes += (uint32_t)n;
@@ -4619,6 +4639,7 @@ system_http:
     total = 0;
     while (!stopping(t)) {
         if (out) {
+            if ((size_t)total + 1 >= cap) total = (int)hls_trim(t, out, (size_t)total, cap);
             if ((size_t)total + 1 >= cap) break;            /* playlist too long: use what we have */
             n = sceHttpReadData(req, out + total, (unsigned)(cap - 1 - (size_t)total));
         } else {

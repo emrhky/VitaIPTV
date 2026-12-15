@@ -457,3 +457,36 @@ void hls_media_free(HlsMedia *m)
     m->seg = NULL;
     m->nseg = 0;
 }
+
+size_t hls_media_drop_oldest(char *text, size_t len, size_t want, int *dropped)
+{
+    *dropped = 0;
+    char *first = strstr(text, "\n#EXTINF:");
+    if (!first) return len;
+    size_t head = (size_t)(first - text) + 1;               /* the segments start here */
+    size_t from = head + want + 64;                         /* (room for a longer sequence number line) */
+    if (from >= len) return len;
+    char *cut = strstr(text + from - 1, "\n#EXTINF:");
+    if (!cut) return len;
+    size_t c = (size_t)(cut - text) + 1;                    /* the first segment kept */
+    int n = 0;
+    for (char *q = text + head - 1; q && q < text + c - 1; q = strchr(q + 1, '\n')) {
+        if (!strncmp(q + 1, "#EXTINF:", 8)) n++;
+        else if (!strncasecmp(q + 1, "#EXT-X-KEY", 10) || !strncasecmp(q + 1, "#EXT-X-MAP", 10)) return len;
+    }
+    memmove(text + head, text + c, len - c + 1);
+    len -= c - head;
+    long long seq = 0;
+    char *ms = strstr(text, "#EXT-X-MEDIA-SEQUENCE:"), *me;
+    if (ms && ms < text + head) {
+        seq = atoll(ms + 22);
+        me = ms + strcspn(ms, "\n");
+        if (*me) me++;
+    } else ms = me = text + head;                           /* none: the first segment was 0 */
+    char line[64];
+    int ln = snprintf(line, sizeof line, "#EXT-X-MEDIA-SEQUENCE:%lld\n", seq + n);
+    memmove(ms + ln, me, (size_t)(text + len + 1 - me));
+    memcpy(ms, line, (size_t)ln);
+    *dropped = n;
+    return len - (size_t)(me - ms) + (size_t)ln;
+}

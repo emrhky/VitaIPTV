@@ -191,6 +191,11 @@ sh(f"ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=50 -f lav
    f"-c:a aac -f mpegts {T}/hls/timing50.ts")
 live = open(f"{T}/hls/index.m3u8").read().replace("#EXT-X-ENDLIST", "").replace("#EXT-X-PLAYLIST-TYPE:VOD\n", "")
 open(f"{T}/hls/live.m3u8", "w").write(live)
+# a live playlist that lists a whole day (~900 KB, more than the player's 512 KB buffer): 15000 old segments
+# that are not there any more, then the real ones; the player has to start at the end, not hours back
+i = live.index("#EXTINF")
+old = "".join(f"#EXTINF:6.00000,\narchive/master_1080_primary_20261013_{n:05d}.ts\n" for n in range(15000))
+open(f"{T}/hls/live_long.m3u8", "w").write(live[:i] + old + live[i:])
 VSRC = ("-f lavfi -i testsrc2=size=640x360:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 12 "
         "-c:v libx264 -bf 2 -g 25 -keyint_min 25 -sc_threshold 0 -pix_fmt yuv420p -c:a aac -ac 2")
 sh(f"ffmpeg -loglevel error -y {VSRC} {T}/film.mp4")

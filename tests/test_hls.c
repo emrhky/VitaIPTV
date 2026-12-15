@@ -145,6 +145,56 @@ int main(void)
         assert(hls_audio_muxed(ma, "mux", l, sizeof l, nm, sizeof nm) == 1 && !strcmp(l, "tr") && !strcmp(nm, "In"));
         assert(hls_audio_muxed(ma, "aac", l, sizeof l, nm, sizeof nm) == 0);
     }
+    /* a live playlist longer than the buffer (a day of 6 s segments, ~900 KB, read into 512 KB): read in pieces
+     * like the player, dropping the oldest segments, the newest ones are kept with their numbers */
+    {
+        enum { CAP = 512 * 1024, SEGS = 14400 };
+        static char big[1100 * 1024], buf[CAP];
+        for (int crlf = 0; crlf < 3; crlf++) {
+            const char *nl = crlf == 1 ? "\r\n" : "\n";
+            size_t bl = (size_t)sprintf(big, "#EXTM3U%s#EXT-X-VERSION:3%s#EXT-X-TARGETDURATION:7%s", nl, nl, nl);
+            if (crlf != 2) bl += (size_t)sprintf(big + bl, "#EXT-X-MEDIA-SEQUENCE:43277%s", nl);
+            long long s0 = crlf == 2 ? 0 : 43277;
+            for (int i = 0; i < SEGS; i++)
+                bl += (size_t)sprintf(big + bl, "#EXTINF:6.00000,%smaster_1080_primary_20261013_%lld.ts%s", nl, s0 + i, nl);
+            size_t len = 0;
+            int dropped_all = 0;
+            for (size_t at = 0; at < bl;) {
+                size_t n = bl - at < 16384 ? bl - at : 16384;
+                if (n > CAP - 1 - len) {
+                    buf[len] = 0;
+                    int d;
+                    len = hls_media_drop_oldest(buf, len, CAP / 2, &d);
+                    assert(d > 0);
+                    dropped_all += d;
+                }
+                assert(n <= CAP - 1 - len);
+                memcpy(buf + len, big + at, n);
+                len += n;
+                at += n;
+            }
+            buf[len] = 0;
+            HlsMedia lm;
+            assert(hls_parse_media(buf, &lm) == 0 && lm.target_ms == 7000);
+            assert(lm.first_seq == s0 + dropped_all && lm.nseg == SEGS - dropped_all && lm.nseg > 4000);
+            char want[64];
+            for (int i = 0; i < lm.nseg; i += lm.nseg - 1) {
+                snprintf(want, sizeof want, "master_1080_primary_20261013_%lld.ts", (long long)lm.seg[i].seq);
+                assert(lm.seg[i].uri_len == (int)strlen(want) && !strncmp(lm.seg[i].uri, want, strlen(want)));
+            }
+            assert(lm.seg[lm.nseg - 1].seq == s0 + SEGS - 1);
+            hls_media_free(&lm);
+        }
+        /* nothing to drop, or a key among the oldest: unchanged */
+        char small[256];
+        strcpy(small, "#EXTM3U\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n");
+        int d;
+        assert(hls_media_drop_oldest(small, strlen(small), 8, &d) == strlen(small) && d == 0);
+        char keyed[4096];
+        size_t kl = (size_t)sprintf(keyed, "#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n");
+        while (kl < 4000) kl += (size_t)sprintf(keyed + kl, "#EXTINF:4,\nx.ts\n");
+        assert(hls_media_drop_oldest(keyed, kl, 1000, &d) == kl && d == 0);
+    }
     puts("all hls tests passed");
     return 0;
 }

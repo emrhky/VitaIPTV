@@ -1946,8 +1946,8 @@ hls:
     {
         static char names[64][32], paths[64][512];
         int k = 0;
-        const char *pl[] = { "master.m3u8", "index.m3u8", "live.m3u8", "master2.m3u8", "master3.m3u8" };
-        for (int i = 0; i < 5; i++) { snprintf(names[k], 32, "%s", pl[i]); snprintf(paths[k], 512, "%s/%s", argv[16], pl[i]); k++; }
+        const char *pl[] = { "master.m3u8", "index.m3u8", "live.m3u8", "master2.m3u8", "master3.m3u8", "live_long.m3u8" };
+        for (int i = 0; i < 6; i++) { snprintf(names[k], 32, "%s", pl[i]); snprintf(paths[k], 512, "%s/%s", argv[16], pl[i]); k++; }
         for (int i = 0; i < 20 && k < 63; i++) {
             snprintf(names[k], 32, "seg%03d.ts", i); snprintf(paths[k], 512, "%s/seg%03d.ts", argv[16], i);
             FILE *f = fopen(paths[k], "rb"); if (!f) break; fclose(f); k++;
@@ -2001,6 +2001,10 @@ hls:
         show("hls live", &r);
         printf("               %d HTTP requests\n", mock_http_requests);
         assert(r.changes >= 40 && r.changes <= 110 && r.st.state != TSP_ERROR && mock_http_requests >= 5);
+        /* live, a playlist longer than the buffer (a day of old segments first): the newest ones still play */
+        r = play("http://example.invalid/tv/live_long.m3u8", 6);
+        show("hls live long", &r);
+        assert(r.changes >= 40 && r.st.state != TSP_ERROR && r.w == 1280);
         /* 0.4.0: the address in the list redirects to another server and path (Star TV); the playlist's short
          * names are relative to the address that answered. 0.3.0 asked the first server: HTTP 404. */
         {
