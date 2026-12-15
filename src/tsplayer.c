@@ -4949,7 +4949,8 @@ static void read_hls(Tsp *t, uint8_t *buf)
     int64_t v_ms = 0;                                        /* (0.6.0: picture fetched so far, to keep the sound with it) */
     int64_t next = -1;
     uint64_t last_new = now_us();
-    int fed = 0, seg_fails = 0;
+    uint64_t last_ok = last_new;                             /* the last segment that came */
+    int fed = 0, seg_fails = 0, fail_run = 0, fail_status = 0;   /* fail_run: segments failed in a row */
     for (;;) {
         HlsMedia m;
         if (hls_parse_media(text, &m) < 0) { set_error_kind(t, TSP_ERRK_FORMAT, "HLS playlist without segments"); goto out; }
@@ -5039,7 +5040,7 @@ static void read_hls(Tsp *t, uint8_t *buf)
             uint32_t gb0 = t->st.bytes;
             int status = 0, r = hls_get_seg(t, g, seg_url, buf, &status);
             if (r >= 0 && status < 400) hls_speed(t, now_us() - g0 - (t->push_wait_us - gw0), t->st.bytes - gb0, g->duration_ms);
-            if (r < 0 && !stopping(t) && wait_for_network(t)) { last_new = now_us(); r = hls_get_seg(t, g, seg_url, buf, &status); }
+            if (r < 0 && !stopping(t) && wait_for_network(t)) { last_new = last_ok = now_us(); r = hls_get_seg(t, g, seg_url, buf, &status); }
             if ((r < 0 || status >= 400) && !stopping(t)) {      /* once more, then skip it */
                 hls_wait(t, 300);
                 r = hls_get_seg(t, g, seg_url, buf, &status);
@@ -5048,6 +5049,8 @@ static void read_hls(Tsp *t, uint8_t *buf)
             if (r < 0 || status >= 400) {
                 char lp[96];
                 plog("tsp: HLS segment #%lld failed (0x%08X, status %d, %s)", (long long)g->seq, (unsigned)r, status, url_path_for_log(seg_url, lp, sizeof lp));
+                fail_run++;
+                fail_status = status;
                 /* two in a row: this variant does not come through (1080p segments answered HTTP 400 on the
                  * device while 720p played fine): the UI takes a smaller one */
                 if (++t->seg_fail_row >= 2 && !t->st.slow_network) {
@@ -5062,7 +5065,7 @@ static void read_hls(Tsp *t, uint8_t *buf)
                     else set_error_kind(t, TSP_ERRK_NET, "Connection failed (0x%08X)", (unsigned)r);
                     goto out;
                 }
-            } else { fed++; t->seg_fail_row = 0; }
+            } else { fed++; t->seg_fail_row = 0; fail_run = 0; last_ok = now_us(); }
             next = g->seq + 1;
             got_new = 1;
             last_new = now_us();
@@ -5076,12 +5079,19 @@ static void read_hls(Tsp *t, uint8_t *buf)
             set_error_kind(t, TSP_ERRK_NET, "Stream stopped (the HLS playlist is not updated)");
             goto out;
         }
+        /* the playlist goes on but its segments stopped coming (e.g. an expired CDN token: every segment 403):
+         * last_new moves on with each failed one, so this is the only way such a stream ends */
+        if (fed && fail_run >= 3 && now_us() - last_ok > (uint64_t)(3 * target + 15000) * 1000) {
+            if (fail_status >= 400) set_error_kind(t, TSP_ERRK_NET, "Stream stopped (its segments answer HTTP %d)", fail_status);
+            else set_error_kind(t, TSP_ERRK_NET, "Stream stopped (its segments do not come)");
+            goto out;
+        }
         int wait = got_new ? target / 2 : target / 3;
         if (wait < 1000) wait = 1000;
         if (wait > 5000) wait = 5000;
         hls_wait(t, wait);
         if (stopping(t)) goto out;
-        if (wait_for_network(t)) last_new = now_us();       /* back from standby: not a stopped stream */
+        if (wait_for_network(t)) last_new = last_ok = now_us();   /* back from standby: not a stopped stream */
         if (stopping(t)) goto out;
         if (hls_fetch_text(t, url, text, "playlist update", 0, base) < 0) goto out;
     }
