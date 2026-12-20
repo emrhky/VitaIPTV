@@ -620,7 +620,7 @@ void scr_about(const char *version)
     ui_text_center(481, y + 132, UI_TEXT, 1.45f, "Vita IPTV");
     ui_text_center(480, y + 160, UI_DIM, 1.05f, version);
     ui_text_center(480, y + 196, UI_TEXT, LIST_FS, T("IPTV player for the PS Vita: live TV, films, series, radio."));
-    ui_text_center(480, y + 222, UI_DIM, 1.05f, T("M3U and Xtream playlists \xC2\xB7 HLS, MPEG-TS, MKV, MP4, FLV \xC2\xB7 HTTPS"));
+    ui_text_center(480, y + 222, UI_DIM, 1.05f, T("M3U and Xtream playlists \xC2\xB7 HLS, MPEG-TS, MKV, MP4, AVI, FLV \xC2\xB7 HTTPS"));
     ui_text_center(480, y + 245, UI_DIM, 1.05f, T("H.264 hardware decoder up to 1080p."));
     vita2d_draw_rectangle(x + 40, y + 256, w - 80, 1, UI_LINE);
     ui_text_center(480, y + 286, UI_ACCENT, LIST_FS, "github.com/emrhky/VitaIPTV");

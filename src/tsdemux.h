@@ -79,6 +79,7 @@ TsDemux      *ts_create(const TsSink *sink);
 void          ts_destroy(TsDemux *d);
 void          ts_feed(TsDemux *d, const uint8_t *data, size_t len);
 void          ts_flush(TsDemux *d);                 /* end of stream: emit pending units */
+void          ts_reset_cc(TsDemux *d);              /* 1.2.4y: a new HLS segment: its counters start unknown */
 const TsInfo *ts_info(const TsDemux *d);
 
 const char   *ts_codec_name(TsCodec c);

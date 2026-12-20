@@ -610,8 +610,9 @@ static const char *json_skip_value(const char *p, const char *end)
         }
         return NULL;
     }
+    const char *q = p;
     while (p < end && *p != ',' && *p != '}' && *p != ']' && *p != ' ' && *p != '\n' && *p != '\r' && *p != '\t') p++;
-    return p;
+    return p > q ? p : p + 1;                                /* 1.2.4y: a stray '}' / ']': past it (it stood still: a hang) */
 }
 
 typedef struct {
@@ -948,7 +949,7 @@ size_t xtream_compact(const char *json, size_t len, int series, char **out)
 }
 
 /* get_series_info: "episodes" is an object of seasons ({"1": [...], "2": [...]}) or an array of them. */
-typedef struct { ChannelList *out; LiveCtx *c; int added; } EpCtx;
+typedef struct { ChannelList *out; LiveCtx *c; int added, depth; } EpCtx;
 
 static void add_episode(EpCtx *e, const XtObj *o)
 {
@@ -976,25 +977,31 @@ static void add_episode(EpCtx *e, const XtObj *o)
 /* p at '[': every object inside (one level of nested arrays too) is an episode. */
 static const char *episode_array(EpCtx *e, const char *p, const char *end)
 {
+    if (e->depth >= 4) return json_skip_value(p, end);       /* 1.2.4y: nested arrays not deeper than 4 (a broken */
+    e->depth++;                                              /* answer of "[[[[..." ran the stack out) */
+    const char *r = NULL;
     p++;
     for (;;) {
         p = skip_ws(p, end);
-        if (p >= end) return NULL;
-        if (*p == ']') return p + 1;
+        if (p >= end) { r = NULL; goto out; }
+        if (*p == ']') { r = p + 1; goto out; }
         if (*p == ',') { p++; continue; }
         if (*p == '{') {
             XtObj o;
             p = xt_object(p, end, &o);
-            if (!p) return NULL;
+            if (!p) { r = NULL; goto out; }
             add_episode(e, &o);
         } else if (*p == '[') {
             p = episode_array(e, p, end);
-            if (!p) return NULL;
+            if (!p) { r = NULL; goto out; }
         } else {
             p = json_skip_value(p, end);
-            if (!p) return NULL;
+            if (!p) { r = NULL; goto out; }
         }
     }
+out:
+    e->depth--;
+    return r;
 }
 
 int xtream_parse_episodes(const char *json, size_t len, const Source *s, ChannelList *out)

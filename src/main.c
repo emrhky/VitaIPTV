@@ -77,7 +77,7 @@ __attribute__((used)) static const unsigned char elf_layout_pad[8192] = { 1 };
 #define CACHE_DIR     DATA_DIR "/cache"                  /* 1.1: saved copies of the playlists (listcache.h) */
 #define MAX_RESUME    200
 #ifndef APP_VERSION                     /* set by CMakeLists.txt (the one place for the version) */
-#define APP_VERSION   "v1.5.1"
+#define APP_VERSION   "v1.x"                          /* (1.2.4y: not a real number; CMake sets it) */
 #endif
 #ifndef APP_BUILD                       /* the build time, also from CMakeLists.txt; else the compiler's */
 #define APP_BUILD     __DATE__ " " __TIME__
@@ -248,7 +248,7 @@ static void draw_busy(const char *title, const char *line)
 
 static void set_status(int err, const char *fmt, const char *a)
 {
-    snprintf(status, sizeof status, T(fmt), a ? T_msg(a) : "");
+    snprintf(status, sizeof status, T_msg(fmt), a ? T_msg(a) : "");   /* (1.2.4y: T_msg: "Failed: %s" is a pattern) */
     status_err = err;
     status_gen++;
 }
@@ -332,6 +332,7 @@ static void poll_cancel(void);
 static int net_stop_cb(void *ctx) { (void)ctx; poll_cancel(); return net_cancel; }
 
 static const char *http_ua;                 /* 1.5.1 (http_get: this User-Agent instead of the app's; NULL = the app's) */
+static const char *http_referer;            /* 1.2.4y (http_get: this Referer, a page inside another; NULL = none) */
 static char *http_final;                    /* 1.2.1 (http_get: the address that answered, after redirects; NULL = not asked) */
 static size_t http_final_cap;
 /* 1.2.4q: the lists and the account's requests over one kept connection (categories, then a category's films, then
@@ -344,6 +345,7 @@ static int http_get_curl(const char *url, const char *user, const char *pass, Me
 {
     CioRequest rq = { url, user, pass, 10, 20, mem_data, net_stop_cb, m };
     rq.ua = http_ua;                                         /* 1.5.1 (web pages: a browser's) */
+    rq.referer = http_referer;                               /* 1.2.4y */
     int reused = 0;
     rq.shared = 1;                                           /* 1.2.4r */
     rq.reused = &reused;
@@ -1634,12 +1636,16 @@ int main(void)
                 if (ax > 40) { d = (float)(ax - 40) / 87.0f; if (d > 1) d = 1; if (stick_x < 0) d = -d; }
                 if (held & SCE_CTRL_RIGHT) d = 1;
                 if (held & SCE_CTRL_LEFT) d = -1;
+                if (info_ovl) d = 0;                                 /* 1.2.4y: the details over it: not behind them */
                 unsigned now = now_ms();
                 if (d != 0 && can_jump) {
                     if (!film_scrub) {
                         film_scrub = 1; scrub_t0 = scrub_last = now;
                         /* 1.2.4w: still opening at a jump's point (no position yet: 0): from that point, not from 0 */
                         if (seek_target < 0) seek_target = fs && fs->state == TSP_PLAYING ? pos : film_start_ms;
+                        scrub_base = seek_target;                    /* 1.2.4y */
+                        scrub_dir = d > 0 ? 1 : -1;
+                        scrub_pad = (held & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT)) != 0;
                     }
                     float hold_s = (float)(now - scrub_t0) / 1000.0f;
                     float rate = d * d * (20.0f + 60.0f * hold_s);  /* film seconds per second: 20x, up to 600x */
@@ -1671,10 +1677,26 @@ int main(void)
                 } else if (film_scrub) {
                     film_scrub = 0;
                     if (seek_target >= 0) seek_due = now + 250;     /* let go: jump there */
+                    /* 1.2.4y: a short push of left / right (under 0.25 s): 10 s that way, as two touches on a side (it
+                     * moved 2-5 s and opened the film again); quick pushes add up, the jump 0.7 s after the last one */
+                    if (scrub_pad && can_jump && scrub_base >= 0 && now - scrub_t0 < 250) {
+                        if (step_base_ms < 0 || step_side_on != scrub_dir) { step_base_ms = scrub_base; step_side_on = scrub_dir; }
+                        seek_target = scrub_base + scrub_dir * 10000;
+                        if (dur > 0 && seek_target > dur - 3000) seek_target = dur - 3000;
+                        if (scrub_dir > 0 && seek_target < scrub_base) seek_target = scrub_base;
+                        int lim = dl_growing_limit_ms(cur_play_url(), dur);
+                        if (lim >= 0 && seek_target > lim) seek_target = lim;
+                        if (arch_on) { int al = (int)(now_unix() - arch_start - 20) * 1000; if (seek_target > al) seek_target = al; }
+                        if (seek_target < 0) seek_target = 0;
+                        step_mark_s = (seek_target - step_base_ms + (seek_target >= step_base_ms ? 500 : -500)) / 1000;
+                        if (!step_mark_s) step_mark_s = scrub_dir;
+                        step_mark_until = now + STEP_WAIT_MS + 600;
+                        seek_due = now + STEP_WAIT_MS;
+                    }
                 }
                 {   /* 1.2.3: the touch screen (Settings): a touch shows / hides the bar, two pause, the time line drags */
                     int bar = osd_until_us > now;
-                    int g = touch_gesture(bar, can_jump, dur);
+                    int g = info_ovl ? TG_NONE : touch_gesture(bar, can_jump, dur);   /* (1.2.4y: not behind the details) */
                     if (g == TG_BOX) { credits_go(); film = film_playing(); fs = play_mode == 2 ? tsp_status() : NULL; }   /* 1.2.4v */
                     else if (g == TG_TAP) osd_until_us = bar ? now : now + 4000;
                     else if (g == TG_DOUBLE && fs) { tsp_pause(!fs->paused); osd_until_us = now + 4000; }
@@ -1687,6 +1709,7 @@ int main(void)
                         }
                         seek_target += side * 10000;
                         if (dur > 0 && seek_target > dur - 3000) seek_target = dur - 3000;
+                        if (side > 0 && seek_target < step_base_ms) seek_target = step_base_ms;   /* (1.2.4y: near the end: not back) */
                         int lim = dl_growing_limit_ms(cur_play_url(), dur);   /* (a film being downloaded: not past what has come) */
                         if (lim >= 0 && seek_target > lim) seek_target = lim;
                         if (arch_on) { int al = (int)(now_unix() - arch_start - 20) * 1000; if (seek_target > al) seek_target = al; }

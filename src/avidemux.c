@@ -92,6 +92,7 @@ static void parse_hdrl(AviDemux *d, const uint8_t *p, size_t n)
                 size_t avail = s2 <= cn - q - 8 ? s2 : cn - q - 8;
                 if (!memcmp(c + q, "strh", 4)) { strh = c + q + 8; hn = avail; }
                 else if (!memcmp(c + q, "strf", 4)) { strf = c + q + 8; fn = avail; }
+                if (s2 >= cn - q - 8) break;                    /* (1.2.4y: the last one; 8 + a huge size wrapped to 0 on the Vita: a hang) */
                 q += 8 + (size_t)s2 + (s2 & 1);
             }
             if (strh && hn >= 48 && strf) {
@@ -145,6 +146,7 @@ static void parse_hdrl(AviDemux *d, const uint8_t *p, size_t n)
             }
             sn++;
         }
+        if (sz >= n - pos - 8) break;                        /* (1.2.4y: as above) */
         pos += 8 + (size_t)sz + (sz & 1);
     }
     i->program = 1;

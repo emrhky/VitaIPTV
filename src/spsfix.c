@@ -135,7 +135,7 @@ static int parse(const uint8_t *nal, size_t len, Parsed *ps)
     if (!rd_u(&b, 1)) { rd_u(&b, 1); ps->info.mb_h *= 2; }  /* frame_mbs_only (else map units are pairs), mb_adaptive */
     rd_u(&b, 1);                                            /* direct_8x8_inference */
     if (rd_u(&b, 1)) { rd_ue(&b); rd_ue(&b); rd_ue(&b); rd_ue(&b); }
-    if (b.err || refs > 16) return -1;
+    if (b.err || refs > 16 || ps->info.mb_w > 1024 || ps->info.mb_h > 1024) return -1;   /* (1.2.4y: broken sizes: no int overflow below) */
     ps->info.refs = (int)refs;
     ps->vui_flag_pos = b.pos;
     ps->info.vui = (int)rd_u(&b, 1);
@@ -143,7 +143,7 @@ static int parse(const uint8_t *nal, size_t len, Parsed *ps)
     if (!ps->info.vui) return 0;
     if (rd_u(&b, 1) && rd_u(&b, 8) == 255) rd_u(&b, 32);   /* aspect ratio */
     if (rd_u(&b, 1)) rd_u(&b, 1);                           /* overscan */
-    if (rd_u(&b, 1)) { rd_u(&b, 5); if (rd_u(&b, 1)) rd_u(&b, 24); }   /* video signal type */
+    if (rd_u(&b, 1)) { rd_u(&b, 4); if (rd_u(&b, 1)) rd_u(&b, 24); }   /* video signal type: format (3) + full range (1); 1.2.4y: 4 bits, not 5 */
     if (rd_u(&b, 1)) { rd_ue(&b); rd_ue(&b); }              /* chroma location */
     if (rd_u(&b, 1)) { rd_u(&b, 32); rd_u(&b, 32); rd_u(&b, 1); ps->info.timing = 1; }
     ps->hrd_pos = b.pos;

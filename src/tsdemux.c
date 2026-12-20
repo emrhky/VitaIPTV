@@ -795,6 +795,14 @@ void ts_feed(TsDemux *d, const uint8_t *data, size_t len)
     }
 }
 
+/* 1.2.4y: an HLS segment comes after a discontinuity, a skipped segment or from a packager that starts its counters
+ * again: a first packet whose counter happened to equal the last one before it (1 in 16) was taken for a repeat and
+ * left out, with it the start of a keyframe (the old picture's blocks of 1.2.4u). Its counters start unknown. */
+void ts_reset_cc(TsDemux *d)
+{
+    if (d) memset(d->cc, 0xFF, sizeof d->cc);
+}
+
 void ts_flush(TsDemux *d)
 {
     process_acc(d, 1);

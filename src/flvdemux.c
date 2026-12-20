@@ -56,12 +56,12 @@ static void emit_avc(FlvDemux *d, const uint8_t *p, size_t n, int64_t pts, int64
     TsInfo *i = &d->info;
     size_t o = 0, pos = 0;
     int idr = 0;
-    if (es_reserve(d, n * 2 + 64) < 0) return;
+    if (es_reserve(d, n * 3 + 64) < 0) return;            /* (1.2.4y: 1-byte lengths: 5 bytes out of 2, not 2x) */
     while (pos + (size_t)d->nal_len <= n) {
         size_t l = 0;
         for (int k = 0; k < d->nal_len; k++) l = (l << 8) | p[pos + (size_t)k];
         pos += (size_t)d->nal_len;
-        if (!l || pos + l > n) break;
+        if (!l || l > n - pos) break;                        /* (1.2.4y: not pos + l: size_t is 32 bits on the Vita) */
         int type = p[pos] & 0x1F;
         if (type == 5) idr = 1;
         if (type == 7 && l <= sizeof i->sps) {               /* in-band SPS (may change) */

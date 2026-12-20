@@ -293,6 +293,7 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     int behind_n, hold_refused;
     uint32_t buf_bytes0;                /* bytes received when the wait began (did anything come?) */
     int seg_fail_row;                   /* HLS: segments failed one after the other */
+    int hls_trimmed;                    /* HLS: live playlists that were longer than HLS_TEXT_MAX */
     int big_queues;                     /* film on a slow line: queues for about a minute */
     int waits_done;                     /* waits that reached their goal (each next goal is twice as long) */
     uint64_t last_show_us;              /* when the last picture went on screen (UI thread) */
@@ -3772,7 +3773,7 @@ static int audio_start_check(Tsp *t)
     if (t->st.decoded > 0 && fp >= 0) {
         sceKernelLockMutex(t->qlock, 1, NULL);
         Pkt *cfg = NULL;                                     /* 1.4.2: an Opus / Vorbis set-up first: kept, the old sound after it dropped */
-        if (t->aq.head && t->aq.head->flags >= 4 && t->aq.head->next) {
+        if (t->aq.head && (t->aq.head->flags == 4 || t->aq.head->flags == 5) && t->aq.head->next) {   /* (1.2.4y: 6 is DTS, no set-up) */
             cfg = t->aq.head;
             t->aq.head = cfg->next;
         }
@@ -4434,6 +4435,20 @@ static void seg_feed(Tsp *t, const uint8_t *d, size_t n)
 
 typedef struct { Tsp *t; char *out; size_t cap; int total; } HgCtx;
 
+/* A live playlist longer than the buffer: its oldest segments make room, so the newest ones (the live end)
+ * are kept. (Cut at HLS_TEXT_MAX, a playlist listing a whole day kept only its first hours, the player
+ * started hours behind and the cut last line made a bad segment address.) VOD keeps its beginning as before. */
+static size_t hls_trim(Tsp *t, char *out, size_t len, size_t cap)
+{
+    if (t->vod || cap != HLS_TEXT_MAX) return len;         /* (only playlists: not keys or fMP4 init segments) */
+    out[len] = 0;
+    int n = 0;
+    size_t nl = hls_media_drop_oldest(out, len, cap / 2, &n);
+    if (n && !t->hls_trimmed++)
+        plog("tsp: HLS playlist longer than %u KB: its oldest segments are left out (%d at a time)", (unsigned)(cap / 1024), n);
+    return nl;
+}
+
 static int hg_data(void *ctx, const uint8_t *d, size_t n)
 {
     HgCtx *h = ctx;
@@ -4441,10 +4456,15 @@ static int hg_data(void *ctx, const uint8_t *d, size_t n)
     if (stopping(t)) return 1;
     if (h->out) {
         size_t room = h->cap - 1 - (size_t)h->total;
-        if (n > room) n = room;
+        if (n > room) {
+            h->total = (int)hls_trim(t, h->out, (size_t)h->total, h->cap);
+            room = h->cap - 1 - (size_t)h->total;
+        }
+        int lost = n > room;
+        if (lost) n = room;
         memcpy(h->out + h->total, d, n);
         h->total += (int)n;
-        return (size_t)h->total + 1 >= h->cap;
+        return lost;                                        /* (full and nothing more could go: enough) */
     }
     h->total += (int)n;
     t->st.bytes += (uint32_t)n;
@@ -4619,6 +4639,7 @@ system_http:
     total = 0;
     while (!stopping(t)) {
         if (out) {
+            if ((size_t)total + 1 >= cap) total = (int)hls_trim(t, out, (size_t)total, cap);
             if ((size_t)total + 1 >= cap) break;            /* playlist too long: use what we have */
             n = sceHttpReadData(req, out + total, (unsigned)(cap - 1 - (size_t)total));
         } else {
@@ -4688,6 +4709,7 @@ static int hls_get_seg_once(Tsp *t, const HlsSegment *g, const char *url, uint8_
 static int hls_get_seg(Tsp *t, const HlsSegment *g, const char *url, uint8_t *buf, int *status)
 {
     t->flen = 0;
+    if (t->dmx && !t->mp4) ts_reset_cc(t->dmx);              /* 1.2.4y: each segment's counters on their own */
     int r = hls_get_seg_once(t, g, url, buf, status);
     if (t->frag && r > 0 && *status < 300 && !stopping(t) && t->mp4) mp4_frag_segment(t->mp4, t->fbuf, t->flen);   /* 1.2.2b */
     t->flen = 0;
@@ -4713,7 +4735,11 @@ static int hls_get_seg_once(Tsp *t, const HlsSegment *g, const char *url, uint8_
 static int hls_fetch_text(Tsp *t, const char *url, char *text, const char *what, int quiet, char *base)
 {
     int status = 0, n = -1;
-    for (int attempt = 0; attempt < 3 && !stopping(t); attempt++) {
+    /* 1.2.4y: a live playlist's update while it plays: 5 tries 2 s apart, a 403 / 404 too, and an account busy
+     * for a moment waited out (one failed update ended the stream: a provider answering 403 while the last
+     * connection closes, a CDN's playlist missing for a second) */
+    int upd = !strcmp(what, "playlist update");
+    for (int attempt = 0; attempt < (upd ? 5 : 3) && !stopping(t); attempt++) {
         n = hls_get_ex(t, url, text, HLS_TEXT_MAX, NULL, &status, base, base ? HLS_URL_MAX : 0);
         if (n > 0 && status < 400) return n;
         if (stopping(t)) return -1;
@@ -4725,9 +4751,9 @@ static int hls_fetch_text(Tsp *t, const char *url, char *text, const char *what,
          * account is busy rather than the film not there (on the device the first film after the app started, no
          * stream before it, said 403; the next try opened it) */
         int busy = busy_status(status) || (status == 403 && t->vod && !t->vod_stream);
-        if (busy && t->st.bytes == 0 && busy_wait(t, status, "HLS")) { attempt--; continue; }
-        if (status == 404 || status == 403 || status == 401 || status == 410) break;
-        hls_wait(t, 1000);
+        if (busy && (t->st.bytes == 0 || upd) && busy_wait(t, status, "HLS")) { attempt--; continue; }
+        if (!upd && (status == 404 || status == 403 || status == 401 || status == 410)) break;
+        hls_wait(t, upd ? 2000 : 1000);
     }
     if (stopping(t) || quiet) return -1;
     if (status >= 400) set_error_kind(t, TSP_ERRK_NET, "Server answered HTTP %d", status);
@@ -4949,7 +4975,8 @@ static void read_hls(Tsp *t, uint8_t *buf)
     int64_t v_ms = 0;                                        /* (0.6.0: picture fetched so far, to keep the sound with it) */
     int64_t next = -1;
     uint64_t last_new = now_us();
-    int fed = 0, seg_fails = 0;
+    uint64_t last_ok = last_new;                             /* the last segment that came */
+    int fed = 0, seg_fails = 0, fail_run = 0, fail_status = 0;   /* fail_run: segments failed in a row */
     for (;;) {
         HlsMedia m;
         if (hls_parse_media(text, &m) < 0) { set_error_kind(t, TSP_ERRK_FORMAT, "HLS playlist without segments"); goto out; }
@@ -5039,7 +5066,7 @@ static void read_hls(Tsp *t, uint8_t *buf)
             uint32_t gb0 = t->st.bytes;
             int status = 0, r = hls_get_seg(t, g, seg_url, buf, &status);
             if (r >= 0 && status < 400) hls_speed(t, now_us() - g0 - (t->push_wait_us - gw0), t->st.bytes - gb0, g->duration_ms);
-            if (r < 0 && !stopping(t) && wait_for_network(t)) { last_new = now_us(); r = hls_get_seg(t, g, seg_url, buf, &status); }
+            if (r < 0 && !stopping(t) && wait_for_network(t)) { last_new = last_ok = now_us(); r = hls_get_seg(t, g, seg_url, buf, &status); }
             if ((r < 0 || status >= 400) && !stopping(t)) {      /* once more, then skip it */
                 hls_wait(t, 300);
                 r = hls_get_seg(t, g, seg_url, buf, &status);
@@ -5048,6 +5075,8 @@ static void read_hls(Tsp *t, uint8_t *buf)
             if (r < 0 || status >= 400) {
                 char lp[96];
                 plog("tsp: HLS segment #%lld failed (0x%08X, status %d, %s)", (long long)g->seq, (unsigned)r, status, url_path_for_log(seg_url, lp, sizeof lp));
+                fail_run++;
+                fail_status = status;
                 /* two in a row: this variant does not come through (1080p segments answered HTTP 400 on the
                  * device while 720p played fine): the UI takes a smaller one */
                 if (++t->seg_fail_row >= 2 && !t->st.slow_network) {
@@ -5062,7 +5091,7 @@ static void read_hls(Tsp *t, uint8_t *buf)
                     else set_error_kind(t, TSP_ERRK_NET, "Connection failed (0x%08X)", (unsigned)r);
                     goto out;
                 }
-            } else { fed++; t->seg_fail_row = 0; }
+            } else { fed++; t->seg_fail_row = 0; fail_run = 0; last_ok = now_us(); }
             next = g->seq + 1;
             got_new = 1;
             last_new = now_us();
@@ -5076,12 +5105,19 @@ static void read_hls(Tsp *t, uint8_t *buf)
             set_error_kind(t, TSP_ERRK_NET, "Stream stopped (the HLS playlist is not updated)");
             goto out;
         }
+        /* the playlist goes on but its segments stopped coming (e.g. an expired CDN token: every segment 403):
+         * last_new moves on with each failed one, so this is the only way such a stream ends */
+        if (fed && fail_run >= 3 && now_us() - last_ok > (uint64_t)(3 * target + 15000) * 1000) {
+            if (fail_status >= 400) set_error_kind(t, TSP_ERRK_NET, "Stream stopped (its segments answer HTTP %d)", fail_status);
+            else set_error_kind(t, TSP_ERRK_NET, "Stream stopped (its segments do not come)");
+            goto out;
+        }
         int wait = got_new ? target / 2 : target / 3;
         if (wait < 1000) wait = 1000;
         if (wait > 5000) wait = 5000;
         hls_wait(t, wait);
         if (stopping(t)) goto out;
-        if (wait_for_network(t)) last_new = now_us();       /* back from standby: not a stopped stream */
+        if (wait_for_network(t)) last_new = last_ok = now_us();   /* back from standby: not a stopped stream */
         if (stopping(t)) goto out;
         if (hls_fetch_text(t, url, text, "playlist update", 0, base) < 0) goto out;
     }
@@ -6216,10 +6252,8 @@ vita2d_texture *tsp_frame(int *w, int *h)
         if (n < 0) { if (t->st.decoded) t->ui_none++; break; }
         int64_t sp = t->slots[n].pts;
         if (t->skip_floor >= 0 && sp >= 0 && pts_diff(sp, t->skip_floor) < 0) {   /* 1.2.4x: decoded before the jump */
-            t->slots[n].state = SLOT_FREE;
-            t->st.dropped++;
-            t->drop_old++;
-            continue;
+            t->slots[n].state = SLOT_FREE;                   /* (1.2.4y: not counted as dropped: three quick jumps put a */
+            continue;                                        /* 50 / 60 fps film to half its pictures for good) */
         }
         int64_t back = sp >= 0 && t->shown_pts >= 0 ? pts_diff(t->shown_pts, sp) : 0;
         if (back > 0 && back < 90000LL) {   /* (a bigger jump back is a new start) */
@@ -6378,7 +6412,8 @@ int tsp_skip_ahead(int target_ms)
         int d = abs(ms - target_ms) + (key ? 0 : 1500);      /* (an IDR / recovery point before a plain I picture) */
         if (d < best_d) { best = p; best_d = d; best_ms = ms; best_key = key; }
     }
-    int audio_ok = t->audio_off || (t->aq.tail && t->aq.tail->pts >= 0 && pts_diff(t->aq.tail->pts, best ? best->pts : 0) >= 0);
+    int audio_ok = t->audio_off || (!t->aq.head && !t->aclock_valid) ||   /* (1.2.4y: no sound playing: a silent film, */
+                   (t->aq.tail && t->aq.tail->pts >= 0 && pts_diff(t->aq.tail->pts, best ? best->pts : 0) >= 0);   /* or one not played) */
     if (!best || !audio_ok) {
         int have = t->vq.tail && t->vq.tail->pts >= 0 ? film_ms_at(t, t->vq.tail->pts) : cur;
         sceKernelUnlockMutex(t->qlock, 1);
@@ -6396,8 +6431,11 @@ int tsp_skip_ahead(int target_ms)
         nv++;
     }
     Pkt *cfg = NULL;                                         /* (an Opus / Vorbis set-up first: kept, as at the start) */
-    if (t->aq.head && t->aq.head->flags >= 4 && t->aq.head->next) { cfg = t->aq.head; t->aq.head = cfg->next; }
-    while (t->aq.head && t->aq.head->flags < 4 && t->aq.head->pts >= 0 && pts_diff(t->aq.head->pts, best->pts) < 0) {   /* the sound before it */
+    if (t->aq.head && (t->aq.head->flags == 4 || t->aq.head->flags == 5) && t->aq.head->next) {   /* (1.2.4y: 6 is DTS, no set-up) */
+        cfg = t->aq.head;
+        t->aq.head = cfg->next;
+    }
+    while (t->aq.head && t->aq.head->flags != 4 && t->aq.head->flags != 5 && t->aq.head->pts >= 0 && pts_diff(t->aq.head->pts, best->pts) < 0) {   /* the sound before it */
         Pkt *p = t->aq.head;
         t->aq.head = p->next;
         if (!t->aq.head) t->aq.tail = NULL;
@@ -6583,7 +6621,8 @@ int tsp_vod_pos(int *pos_ms, int *dur_ms)
     *dur_ms = t->st.dur_ms;
     int64_t p = -1, a;
     sceKernelLockMutex(t->lock, 1, NULL);
-    if (t->shown >= 0) p = t->shown_pts;
+    if (t->skip_floor >= 0) p = t->skip_floor;               /* 1.2.4y: a jump ahead in the queues: its point at once */
+    else if (t->shown >= 0) p = t->shown_pts;
     sceKernelUnlockMutex(t->lock, 1);
     if (p < 0 && t->st.audio_only && audio_now(t, now_us(), &a)) p = a;
     if (p < 0) { *pos_ms = t->vod_start_ms; return 1; }

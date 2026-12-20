@@ -97,8 +97,9 @@ static const char *js_skip(const char *p, const char *end)
         }
         return NULL;
     }
+    const char *q = p;
     while (p < end && *p != ',' && *p != '}' && *p != ']' && *p != ' ' && *p != '\n' && *p != '\r' && *p != '\t') p++;
-    return p;
+    return p > q ? p : p + 1;                                /* 1.2.4y: a stray '}' / ']': past it (a hang before) */
 }
 
 /* a value as text: a string as it is, a number / true as written, an array: its strings joined by a space */
@@ -480,7 +481,7 @@ int ia_pick_file(const char *json, size_t len, const char *id, char *url, size_t
             p = js_ws(p, end);
             if (!p || p >= end || *p == ']') break;
             if (*p == ',') { p++; continue; }
-            if (*p != '{') { p = js_skip(p, end); continue; }
+            if (*p != '{') { p = js_skip(p, end); if (!p) break; continue; }   /* (1.2.4y: cut off: stop) */
             IaFile f;
             memset(&f, 0, sizeof f);
             p = js_object(p, end, ia_file_member, &f);
@@ -554,7 +555,7 @@ int ia_list_videos(const char *json, size_t len, const char *id, IaVideo *out, i
         p = js_ws(p, end);
         if (!p || p >= end || *p == ']') break;
         if (*p == ',') { p++; continue; }
-        if (*p != '{') { p = js_skip(p, end); continue; }
+        if (*p != '{') { p = js_skip(p, end); if (!p) break; continue; }   /* (1.2.4y: cut off: stop) */
         IaFile f;
         memset(&f, 0, sizeof f);
         p = js_object(p, end, ia_file_member, &f);
@@ -788,6 +789,7 @@ static void add_video(WebScan *s, const char *base, const char *raw, size_t rl, 
     WebVideo *v = &s->v[s->n++];
     memcpy(v->url, abs, strlen(abs) + 1);                    /* (shorter than IPTV_URL_MAX: checked above) */
     v->kind = k;
+    v->page = s->cur_page;
     snprintf(v->title, sizeof v->title, "%s", title ? title : "");
 }
 
@@ -819,6 +821,59 @@ static int url_char(char c)
 {
     return c > ' ' && c != '"' && c != '\'' && c != '<' && c != '>' && c != '(' && c != ')' && c != ',' && c != '`' &&
            c != '{' && c != '}' && c != '[' && c != ']' && c != ';';
+}
+
+/* 1.2.4y: how deep a page is: 0 the page itself, 1 a frame in it, 2 a frame in that one */
+static int frame_depth(const WebScan *s, int page)
+{
+    int d = 0;
+    while (page > 0 && page <= s->nframes && d < WEB_MAX_FRAMES) { page = s->frame_from[page - 1]; d++; }
+    return d;
+}
+
+/* 1.2.4y: an address given to a JavaScript player in the page: file: "...", "src": "...", sources: ["..."], "hls":
+ * "...", videoUrl = "..." (JW Player, Video.js, Plyr, Clappr and the like set them up so). Only plainly written
+ * whole addresses that look like a video or a playlist (an extension, or /hls/, manifest, playlist, .m3u8 in the
+ * query): nothing hidden or put together by the script is worked out (encoded, packed or protected players are
+ * left alone: their reason goes to webcheck.txt). */
+static void scan_player_keys(WebScan *s, const char *html, const char *end, const char *base)
+{
+    static const char *const KEYS[] = { "file", "src", "source", "sources", "hls", "hlsurl", "hls_url", "videourl", "video_url",
+                                        "streamurl", "stream_url", "stream", "manifest", "manifesturl", "playlist", "contenturl", "mp4" };
+    for (const char *p = html; p < end; p++) {
+        if (!isalpha((unsigned char)*p) || (p > html && (isalnum((unsigned char)p[-1]) || p[-1] == '_' || p[-1] == '-'))) continue;
+        size_t kl = 0;
+        while (p + kl < end && (isalnum((unsigned char)p[kl]) || p[kl] == '_') && kl < 16) kl++;
+        int key = -1;
+        for (size_t i = 0; i < sizeof KEYS / sizeof KEYS[0] && key < 0; i++)
+            if (strlen(KEYS[i]) == kl && !strncasecmp(p, KEYS[i], kl)) key = (int)i;
+        if (key < 0) { p += kl ? kl - 1 : 0; continue; }
+        const char *q = p + kl;
+        if (q < end && (*q == '"' || *q == '\'')) q++;      /* "file": / 'file': */
+        while (q < end && (*q == ' ' || *q == '\t')) q++;
+        if (q >= end || (*q != ':' && *q != '=')) { p += kl - 1; continue; }
+        q++;
+        while (q < end && (*q == ' ' || *q == '\t' || *q == '[' || *q == '\n' || *q == '\r')) q++;
+        if (q >= end || (*q != '"' && *q != '\'')) { p += kl - 1; continue; }
+        char quote = *q++;
+        const char *ve = q;
+        while (ve < end && *ve != quote && *ve != '\n' && ve - q < IPTV_URL_MAX * 2 - 1) ve++;
+        if (ve >= end || *ve != quote) { p += kl - 1; continue; }
+        size_t vl = (size_t)(ve - q);
+        if (vl >= 8 && (!strncasecmp(q, "http", 4) || (q[0] == '/' && q[1] == '/') || !strncasecmp(q, "https:\\/\\/", 10) ||
+                        !strncasecmp(q, "http:\\/\\/", 9))) {
+            char u[IPTV_URL_MAX * 2];
+            memcpy(u, q, vl);
+            u[vl] = 0;
+            int hint = 0;
+            if (ci_str(u, ".m3u8") || ci_str(u, "/hls/") || ci_str(u, "manifest") || ci_str(u, "playlist") || key == 4 || key == 5 || key == 6) hint = WV_HLS;
+            else if (ci_str(u, ".mp4") || key == 16) hint = WV_FILE;
+            if (ci_str(u, ".jpg") || ci_str(u, ".jpeg") || ci_str(u, ".png") || ci_str(u, ".gif") || ci_str(u, ".webp") || ci_str(u, ".vtt") ||
+                ci_str(u, ".srt") || ci_str(u, ".js") || ci_str(u, ".css") || ci_str(u, ".html") || ci_str(u, ".php")) hint = 0;
+            if (hint) add_video(s, base, u, vl, hint, NULL);
+        }
+        p = ve;
+    }
 }
 
 void web_scan(const char *html, size_t len, const char *base, WebScan *s)
@@ -862,7 +917,10 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
                 web_resolve(base, a, full, sizeof full);
                 int dup = 0;
                 for (int i = 0; i < s->nframes; i++) if (!strcmp(s->frames[i], full)) dup = 1;
-                if (!dup && strlen(full) < IPTV_URL_MAX && !video_kind(full)) memcpy(s->frames[s->nframes++], full, strlen(full) + 1);
+                if (!dup && strlen(full) < IPTV_URL_MAX && !video_kind(full) && frame_depth(s, s->cur_page) < (s->max_depth > 0 ? s->max_depth : 1)) {
+                    s->frame_from[s->nframes] = s->cur_page;
+                    memcpy(s->frames[s->nframes++], full, strlen(full) + 1);
+                }
                 else if (video_kind(full)) add_video(s, base, full, strlen(full), 0, NULL);
             }
         } else if (tl == 4 && !strncasecmp(t, "meta", 4)) {
@@ -941,6 +999,7 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
             }
         }
     }
+    scan_player_keys(s, html, end, base);                    /* 1.2.4y */
     static const char *const DRM[] = { "widevine", "playready", "fairplay", "licenseurl", "license_url", "drmconfig", "\"drm\"" };
     for (size_t i = 0; i < sizeof DRM / sizeof DRM[0]; i++) if (ci_find(html, end, DRM[i])) s->drm = 1;
     if (ci_find(html, end, "jwplayer(") || ci_find(html, end, "videojs(") || ci_find(html, end, "new Hls(") ||

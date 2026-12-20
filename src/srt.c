@@ -82,11 +82,13 @@ int srt_parse(SrtList *l, const char *buf, size_t len)
     l->pool = malloc(n + 1);
     if (!l->cues || !l->pool) { free(t); srt_free(l); return -1; }
     size_t po = 0;
-    char *p = t;
+    char *p = t, *ahead = NULL;
     while (*p) {
         char *eol = strchr(p, '\n');
-        char *arrow = strstr(p, "-->");
-        if (!arrow || (eol && arrow > eol)) { p = eol ? eol + 1 : p + strlen(p); continue; }   /* (numbers, blanks) */
+        if (!ahead || ahead < p) ahead = strstr(p, "-->");    /* 1.2.4y: the next arrow found once, not once per line */
+        char *arrow = ahead;                                 /* (a file without one took 24 s for 8 MB on the PC) */
+        if (!arrow) break;                                   /* (no cue after this) */
+        if (eol && arrow > eol) { p = eol + 1; continue; }   /* (numbers, blanks) */
         const char *q = p;
         int a = parse_time(&q);
         q = arrow + 3;

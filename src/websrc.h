@@ -51,12 +51,13 @@ int  ia_list_videos(const char *json, size_t len, const char *id, IaVideo *out, 
 
 /* ---- web pages ---- */
 #define WEB_MAX_VIDEOS 300                  /* 1.2.1: 24 -> 300 (a folder's list of files: archive.org/download/ID/) */
-#define WEB_MAX_FRAMES 3
+#define WEB_MAX_FRAMES 8                    /* 1.2.4y: 3 -> 8 (two steps deep: a player page inside an embed page) */
 enum { WV_FILE = 1, WV_HLS, WV_DASH };
 typedef struct {
     char url[IPTV_URL_MAX];
     int kind;                               /* WV_* */
     char title[IPTV_NAME_MAX];              /* from the page (og:title / <title> / the video data), may be "" */
+    int page;                               /* 1.2.4y: found in the page itself (0) or in frames[page - 1] (its Referer) */
 } WebVideo;
 typedef struct {
     WebVideo v[WEB_MAX_VIDEOS];
@@ -66,6 +67,9 @@ typedef struct {
     char plot[480];                         /* og:description */
     char frames[WEB_MAX_FRAMES][IPTV_URL_MAX];   /* iframes to look into */
     int nframes;
+    int frame_from[WEB_MAX_FRAMES];         /* 1.2.4y: the page each was found in (0 = the page, k = frames[k - 1]) */
+    int cur_page;                           /* 1.2.4y: set by the caller before web_scan: the page being scanned */
+    int max_depth;                          /* 1.2.4y: frames inside frames this deep are looked into (0 = 1, as before) */
     int scripts;                            /* <script> tags */
     int js_player;                          /* a known JavaScript player is named (jwplayer, video.js, hls.js...) */
     int drm;                                /* DRM is named (widevine, playready, fairplay...) */

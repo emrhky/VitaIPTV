@@ -12,9 +12,7 @@ typedef struct { const char *en, *tr; } Pair;
 static const Pair FIXED[] = {
     /* 1.1: sound (Select > Audio) */
     { "Volume boost", "Ses yükseltme" },
-    { "Clear sound", "Ses netleştirme" },
     { "Clear speech (5.1)", "Konuşma netleştirme (5.1)" },
-    { "Same volume on every channel", "Kanallar arası ses eşitleme" },
     { "Sound field", "Ses alanı" }, { "Speakers", "Hoparlör" }, { "Headphones", "Kulaklık" }, { "Auto", "Otomatik" },   /* 1.3 */
     { "Sound delay", "Ses gecikmesi" },   /* 1.2.1 */
     { "Sound levelling", "Ses dengeleme" }, { "Between channels", "Kanallar arası" }, { "Night", "Gece" }, { "s", "sn" },   /* 1.2.2 */
@@ -63,8 +61,8 @@ static const Pair FIXED[] = {
     { "The video is HLS with fMP4 parts: the Vita player does not play it", "Video fMP4 parçalı HLS: Vita oynatıcısı oynatmıyor" },
     { "The video is encrypted (AES HLS): the Vita player does not play it", "Video şifreli (AES HLS): Vita oynatıcısı oynatmıyor" },
     { "The video is encrypted (DRM): the Vita cannot play it", "Video şifreli (DRM): Vita oynatamaz" },
-    { "This item has no MP4 (H.264) video up to 1080p: the Vita cannot play it", "Bu kayıtta 1080p'ye kadar MP4 (H.264) video yok: Vita oynatamaz" },
-    { "This item has no video file", "Bu kayıtta video dosyası yok" }, { "The file's address is too long", "Dosyanın adresi çok uzun" },
+    { "This item has no MP4 (H.264) video up to 1080p: the Vita cannot play it", "Bu içerikte 1080p'ye kadar MP4 (H.264) video yok: Vita oynatamaz" },
+    { "This item has no video file", "Bu içerikte video dosyası yok" }, { "The file's address is too long", "Dosyanın adresi çok uzun" },
     { "Black screen while it downloads", "İndirirken siyah ekran" },
     { "Waiting for the download  -  any button: back", "İndirme bekliyor  -  geri dönmek için bir tuşa basın" },
     { "Downloads ended  -  any button: back", "İndirmeler bitti  -  geri dönmek için bir tuşa basın" },
@@ -85,14 +83,14 @@ static const Pair FIXED[] = {
     { "The background: navy, black (OLED: everything black, best on the first Vita's screen), graphite or warm dark.",
       "Arka plan: lacivert, siyah (OLED: her yer simsiyah, ilk Vita'nın ekranında en iyisi), grafit ya da sıcak koyu." },
     /* 1.3.2: watching while it downloads; the Downloads keys; Videos on the Vita */
-    { "%d%% downloaded", "%%%d indi" }, { "Waiting for the download...", "İndirme bekleniyor..." },
-    { "The rest has not been downloaded yet", "Gerisi henüz inmedi" },
-    { "The download has not reached this part yet", "İndirme henüz bu kısma gelmedi" },
+    { "%d%% downloaded", "%%%d indirildi" }, { "Waiting for the download...", "İndirme bekleniyor..." },
+    { "The rest has not been downloaded yet", "Gerisi henüz indirilmedi" },
+    { "The download has not reached this part yet", "İndirme henüz bu kısma ulaşmadı" },
     { "This MP4 file can be played only when its download has ended", "Bu MP4 dosyası ancak indirmesi bitince oynatılabilir" },
     { "Stop all downloads", "Tüm indirmeleri durdur" }, { "Continue all downloads", "Tüm indirmeleri sürdür" },
     { "Downloads stopped", "İndirmeler durduruldu" }, { "Downloads go on", "İndirmeler sürüyor" }, { "Nothing to continue", "Sürdürülecek indirme yok" },
     { "This one can be watched when its download has ended", "Bu, indirmesi bitince izlenebilir" },
-    { "A little more of it must be downloaded first", "Önce biraz daha inmesi gerekiyor" },
+    { "A little more of it must be downloaded first", "Önce biraz daha indirilmesi gerekiyor" },
     { "Stopped: Square goes on where it stopped (the app must stay open)", "Durduruldu: Kare ile kaldığı yerden devam eder (uygulama açık kalmalı)" },
     { "Watch", "İzle" }, { "Stop", "Durdur" },
     { "Loading a list: the download waits", "Liste yükleniyor: indirme bekliyor" },
@@ -140,13 +138,12 @@ static const Pair FIXED[] = {
     { "Cannot write to the memory card", "Hafıza kartına yazılamıyor" },
     { "The memory card is full", "Hafıza kartı doldu" },
     { "The download's information cannot be read", "İndirmenin bilgi dosyası okunamadı" },
-    { "Stopped: X goes on where it stopped (the app must stay open)", "Durduruldu: X ile kaldığı yerden devam eder (uygulama açık kalmalı)" },
     { "Season %d, episode %d", "%d. sezon, %d. bölüm" },
     { "Delete this download?", "Bu indirme silinsin mi?" },
     { "Delete every downloaded episode of this series?", "Bu dizinin indirilen bütün bölümleri silinsin mi?" },
     /* 1.2.4: the order of the downloads, the watched ones */
     { "Waiting (%d)", "Sırada (%d)" }, { "Watched, %s", "İzlendi, %s" },
-    { "Download it next", "Sıradaki yap" }, { "Move it up one", "Bir öne al" }, { "Download it last", "En sona al" },
+    { "Download it next", "Sıradaki indirme yap" }, { "Move it up one", "Bir öne al" }, { "Download it last", "En sona al" },
     { "It downloads next", "Sıradaki indirme bu" }, { "It downloads last", "En sona alındı" }, { "Moved up", "Bir öne alındı" },
     { "It is not waiting any more", "Artık sırada değil" },
     { "Delete the watched episodes of this series", "Bu dizinin izlenen bölümlerini sil" },
@@ -169,7 +166,6 @@ static const Pair FIXED[] = {
     { "My List", "Listem" },
     { "Add to My List", "Listeme ekle" },
     { "Remove from My List", "Listemden çıkar" },
-    { "Already in My List", "Zaten Listemde" },
     { "Added to My List", "Listeme eklendi" },
     { "Removed from My List", "Listemden çıkarıldı" },
     { "My List is full", "Listem dolu" },
@@ -188,7 +184,7 @@ static const Pair FIXED[] = {
     { "The two PINs are not the same: not changed", "İki PIN aynı değil: değiştirilmedi" },
     { "The new PIN is used when you save", "Yeni PIN kaydedince geçerli olur" },
     { "The lock is removed when you save", "Kilit kaydedince kaldırılır" },
-    { "No programme guide", "Yayın akışı yok" },
+    { "No programme guide", "Yayın rehberi yok" },
     { "Size", "Boyut" },
     { "Place", "Yer" },
     { "Small", "Küçük" },
@@ -209,12 +205,12 @@ static const Pair FIXED[] = {
     { "Purple", "Mor" },
     { "Orange", "Turuncu" },
     /* 0.8.0: guide, catch-up, details, series, PIN, sleep timer, number zap, search */
-    { "Guide", "Reh." }, { "Programme guide", "Yayın rehberi" }, { "Schedule", "Yayın Akışı" }, { "Details", "Detay" }, { "Live", "Canlı" },
+    { "Guide", "Reh." }, { "Programme guide", "Yayın rehberi" }, { "Schedule", "Yayın akışı" }, { "Details", "Detay" }, { "Live", "Canlı" },
     { "Today", "Bugün" }, { "Tomorrow", "Yarın" }, { "Yesterday", "Dün" }, { "NOW", "ŞİMDİ" }, { "ARCHIVE", "ARŞİV" },
     { "Loading...", "Yükleniyor..." }, { "Loading the guide...", "Rehber yükleniyor..." },
     { "No programme information", "Program bilgisi yok" }, { "No programme information at this time", "Bu saat için program bilgisi yok" },
     { "No programme information for this day", "Bu gün için program bilgisi yok" },
-    { "No programme guide for this channel", "Bu kanalın yayın akışı yok" }, { "No programme guide for this list", "Bu listenin yayın akışı yok" },
+    { "No programme guide for this channel", "Bu kanalın yayın rehberi yok" }, { "No programme guide for this list", "Bu listenin yayın rehberi yok" },
     { "%s  \xC2\xB7  %s - %s  \xC2\xB7  %d min", "%s  \xC2\xB7  %s - %s  \xC2\xB7  %d dk" },
     { "%s %s - %s  \xC2\xB7  %d min", "%s %s - %s  \xC2\xB7  %d dk" }, { "%s  \xC2\xB7  playing", "%s  \xC2\xB7  oynatılıyor" },
     { "%d min left", "%d dk kaldı" }, { "%d h %d min", "%d sa %d dk" }, { "%d min", "%d dk" },
@@ -233,7 +229,7 @@ static const Pair FIXED[] = {
     { "Director:", "Yönetmen:" }, { "Cast:", "Oyuncular:" }, { "Season %d", "Sezon %d" }, { "Episodes", "Bölümler" },
     { "%d season", "%d sezon" }, { "%d seasons", "%d sezon" },
     { "Details and poster come from the provider; without them only the name shows.",
-      "Detaylar ve kapak sağlayıcıdan gelir; yoksa yalnız ad görünür." },
+      "Detaylar ve afiş sağlayıcıdan gelir; yoksa yalnız ad görünür." },
     { "Reorder favourites", "Favorileri sırala" }, { "Reorder My List", "Listemi sırala" },
     { "Reorder playlists", "Oynatma listelerini sırala" }, { "Quit Vita IPTV?", "Vita IPTV'den çıkılsın mı?" },
     { "X picks a playlist up, START saves the order", "X ile oynatma listesini tut, START ile sıralamayı kaydet" },
@@ -248,7 +244,6 @@ static const Pair FIXED[] = {
     { "Removes this playlist (asks first).", "Bu oynatma listesini siler (önce sorar)." }, { "Save the playlist?", "Oynatma listesi kaydedilsin mi?" },
     /* 1.1: the settings' help line */
     { "The language of the app. Automatic follows the console's language.", "Uygulamanın dili. Otomatik, konsolun diline uyar." },
-    { "The colours of the app (seen at once).", "Uygulamanın renkleri (hemen görünür)." },
     { "Channels with several picture sizes open at this one.", "Birden fazla görüntü boyutu olan kanallar bu boyutla açılır." },
     { "Hides adult categories and channels. Turning it off asks for the PIN when one is set.",
       "Yetişkin kategorilerini ve kanallarını gizler. PIN varsa kapatırken sorulur." },
@@ -258,13 +253,7 @@ static const Pair FIXED[] = {
       "4-6 haneli PIN: yetişkin kanallar açılırken ve kilit değiştirilirken sorulur." },
     { "For quiet channels; a limiter keeps it from distorting. Careful with loud sound on headphones.",
       "Sessiz kanallar için; sınırlayıcı sesin bozulmasını önler. Kulaklıkla yüksek seste dinlerken dikkatli olun." },
-    { "For the Vita's speakers: less of the deep bass they cannot play, clearer voices.",
-      "Vita hoparlörü için: çalamadığı boğuk bası azaltır, sesleri netleştirir." },
     { "5.1 films and channels: the voices louder in the stereo mix.", "5.1 film ve kanallarda konuşmaları stereo karışımda öne çıkarır." },
-    { "Quiet and loud channels come out about as loud as each other (the level follows over a few seconds).",
-      "Kısık ve yüksek sesli kanallar yaklaşık aynı seviyede duyulur (seviye birkaç saniyede ayarlanır)." },
-    { "Speakers: wider stereo. Headphones: more natural stereo, and 5.1 sound around you (virtual surround). Auto: headphones when they are plugged in.",
-      "Hoparlör: daha geniş stereo. Kulaklık: daha doğal stereo, 5.1 seste çevreleyen ses (sanal çevresel ses). Otomatik: kulaklık takılıysa kulaklık." },
     { "Between channels: quiet and loud channels about as loud as each other. Night: also loud scenes down and quiet speech up at once.",   /* 1.2.2 */
       "Kanallar arası: kısık ve yüksek sesli kanallar yaklaşık aynı seviyede duyulur. Gece: ayrıca gürültülü sahneleri anında kısar, kısık konuşmaları yükseltir." },
     { "Speakers: wider stereo, less of the deep bass they cannot play, clearer voices. Headphones: more natural stereo, and 5.1 sound around you. Auto: headphones when they are plugged in.",
@@ -302,7 +291,7 @@ static const Pair FIXED[] = {
     { "Fav.", "Fav." }, { "Res.", "Çöz." }, { "P. Channel", "Ö. Kanal" },
     { "When needed", "Gerektiğinde" }, { "Always", "Her zaman" },
     { "Recently Watched", "Son İzlenenler" }, { "Reorder", "Taşı" }, { "Order saved", "Sıralama kaydedildi" },
-    { "Order not changed", "Sıralama kaydedilmedi" },
+    { "Order not changed", "Sıralama değişmedi" },
     { "Up / down", "Yukarı / aşağı" },
     { "built", "derleme" },
     { "Now", "Şimdi" }, { "Next", "Sonra" },
@@ -315,10 +304,10 @@ static const Pair FIXED[] = {
     { "Next episode in %d s", "Sonraki bölüm %d sn içinde" }, { "X: now   O: cancel", "X: hemen   O: iptal" },
     { "Next episode", "Sonraki bölüm" },                                    /* 1.2.4v: the credits' box */
     { "+%d s", "+%d sn" }, { "-%d s", "-%d sn" },                          /* 1.2.4x: the mark of the touches on a side */
-    { "Clear watched episodes", "İzlenme Kayıtlarını Temizle" }, { "Clear watched episodes?", "İzlenme kayıtları temizlensin mi?" },
+    { "Clear watched episodes", "İzlenen Bölümleri Temizle" }, { "Clear watched episodes?", "İzlenen bölümler temizlensin mi?" },
     { "The ticks of watched episodes are removed. Where films stopped is kept.",
       "İzlenen bölümlerin işaretleri silinir. Filmlerin kaldığı yerler korunur." },
-    { "Watched episodes cleared", "İzlenme kayıtları temizlendi" },
+    { "Watched episodes cleared", "İzlenen bölümler temizlendi" },
     /* 0.5.0 */
     { "Through the Server", "Sunucu Üzerinden" }, { "Direct (without the server)", "Doğrudan (sunucusuz)" },
     { "Clear Recently Watched", "Son İzlenenleri Temizle" }, { "Clear recently watched?", "Son izlenenler temizlensin mi?" },
@@ -332,8 +321,8 @@ static const Pair FIXED[] = {
     { "Size not known yet", "Boyut henüz belli değil" }, { "Stream", "Yayın" }, { "Delete playlist", "Oynatma listesini sil" },
     { "Hide channels named 4K / UHD", "Adında 4K/UHD geçen kanalları gizle" }, { "Close", "Kapat" },
     { "IPTV player for the PS Vita: live TV, films, series, radio.", "PS Vita için IPTV oynatıcı: canlı TV, film, dizi, radyo." },
-    { "M3U and Xtream playlists \xC2\xB7 HLS, MPEG-TS, MKV, MP4, FLV \xC2\xB7 HTTPS",
-      "M3U ve Xtream listeleri \xC2\xB7 HLS, MPEG-TS, MKV, MP4, FLV \xC2\xB7 HTTPS" },
+    { "M3U and Xtream playlists \xC2\xB7 HLS, MPEG-TS, MKV, MP4, AVI, FLV \xC2\xB7 HTTPS",
+      "M3U ve Xtream listeleri \xC2\xB7 HLS, MPEG-TS, MKV, MP4, AVI, FLV \xC2\xB7 HTTPS" },
     { "H.264 hardware decoder up to 1080p.", "H.264 donanım çözücüyle 1080p'ye kadar." },
     { "MIT License \xC2\xB7 third-party notices in the VPK", "MIT Lisansı \xC2\xB7 üçüncü taraf bildirimleri VPK içinde" },
     { "No internet connection. Connect to Wi-Fi in Settings > Network.",
@@ -342,14 +331,14 @@ static const Pair FIXED[] = {
     { "Open", "Aç" }, { "Add", "Ekle" }, { "Edit", "Düzenle" }, { "Delete", "Sil" }, { "Menu", "Menü" },
     { "Play", "Oynat" }, { "Search", "Ara" }, { "Group", "Grup" }, { "Page", "Sayfa" }, { "Back", "Geri" },
     { "New search", "Yeni arama" }, { "Clear", "Temizle" }, { "Channel", "Kanal" }, { "Info", "Bilgi" },
-    { "Server", "Sunucu" }, { "Analyze", "Analiz" }, { "Station", "İstasyon" }, { "Again", "Tekrar" },
+    { "Server", "Sunucu" }, { "Analyze", "Analiz" }, { "Again", "Tekrar" },
     { "Move", "Gezin" }, { "Edit / choose", "Düzenle / seç" }, { "Cancel", "İptal" },
     { "Yes", "Evet" }, { "No", "Hayır" }, { "Category", "Kategori" }, 
     { "Channels", "Kanallar" },
     /* playlists and channels */
     { "Playlists", "Oynatma listeleri" }, { "%d playlists", "%d liste" },
-    { "No playlists yet: press Square to add one", "Henüz liste yok: eklemek için Kare'ye basın" },
-    { "Press Square to add your first playlist.", "İlk listenizi eklemek için Kare'ye basın." },
+    { "No playlists yet: press Square to add one you are allowed to use", "Henüz liste yok: kullanma hakkınız olan bir listeyi eklemek için Kare'ye basın" },
+    { "Press Square to add a playlist you are allowed to use.", "Kullanma hakkınız olan bir listeyi eklemek için Kare'ye basın." },   /* 1.2.4y */
     { "All", "Tümü" }, { "%d channels", "%d kanal" }, { "%d found", "%d sonuç" }, { "Search: \"%s\"", "Arama: \"%s\"" },
     { "Nothing found", "Sonuç yok" }, { "No channels", "Kanal yok" }, { "Search channels", "Kanal ara" },
     { "Loading channels...", "Kanallar yükleniyor..." }, { "Loading channel list...", "Kanal listesi yükleniyor..." },
@@ -373,32 +362,31 @@ static const Pair FIXED[] = {
     { "Pause", "Dur" }, { "10 s", "10 sn" }, { "5 min", "5 dk" }, { "The end", "Bitti" },
     { "This server does not allow jumping in the file", "Bu sunucu dosyada ileri/geri atlamaya izin vermiyor" },
     { "Jumping is not possible in this file", "Bu dosyada ileri/geri atlanamıyor" },
-    { "AVI file: not supported (MKV, MP4, TS and FLV are)", "AVI dosyası: desteklenmiyor (MKV, MP4, TS ve FLV destekleniyor)" },
     { "Unknown file type", "Bilinmeyen dosya türü" },
     /* 1.2.3 */
     { "Download the next episode", "Sonraki bölümü indir" }, { "1 episode", "1 bölüm" }, { "2 episodes", "2 bölüm" },
     { "When 40 percent of an episode is watched, the next ones are downloaded. An account with one connection downloads after you stop watching.",
       "Bölümün yüzde 40'ı izlenince sonraki bölümler indirilir. Tek bağlantılı hesapta indirme, izlemeyi bırakınca başlar." },
-    { "Touch screen in the player", "Oynatıcıda dokunmatik" },
-    { "Log file", "Kayıt dosyası (log)" },                      /* 1.2.4n */
+    { "Touch screen in the player", "Oynatıcıda dokunmatik ekran" },
+    { "Log file", "Günlük dosyası (log)" },                      /* 1.2.4n */
     { "Everything", "Her şey" },
     { "Errors only", "Yalnız hatalar" },
     { "ux0:data/VitaIPTV/log.txt: only errors (the default), or everything the app does, for finding a problem.",
       "ux0:data/VitaIPTV/log.txt: yalnız hatalar (varsayılan) ya da bir sorunu bulmak için uygulamanın yaptığı her şey." },
-    { "In the player: a touch shows or hides the bar, drag the time line to jump, two touches pause.",
-      "Oynatıcıda: dokununca çubuk açılır/kapanır, zaman çizgisini sürükleyerek sarılır, iki dokunuş duraklatır." },
+    { "In the player: a touch shows or hides the bar, drag the time line to jump; in a film two touches on the left / right third go 10 s back / ahead, in the middle they pause.",
+      "Oynatıcıda: dokununca çubuk açılır/kapanır, zaman çizgisi sürüklenerek sarılır; filmde sol/sağ üçte birde iki dokunuş 10 sn geri/ileri gider, ortada duraklatır." },
     { "Storage", "Depolama" }, { "What the app keeps on the memory card, and clearing it.", "Uygulamanın hafıza kartında tuttukları ve temizliği." },
     { "Next episode queued: it downloads when you stop watching", "Sonraki bölüm sıraya alındı: izlemeyi bırakınca iner" },
     { "Downloading the next episode", "Sonraki bölüm indiriliyor" },
-    { "Saved copies of the playlists", "Oynatma listesi kopyaları" }, { "Saved copies of the guides", "Program rehberi kopyaları" },
-    { "Unfinished downloads", "Yarım kalan indirmeler" }, { "Logs", "Günlükler" }, { "Archive and search records", "Archive ve arama kayıtları" },
+    { "Saved copies of the playlists", "Oynatma listesi kopyaları" }, { "Saved copies of the guides", "Yayın rehberi kopyaları" },
+    { "Unfinished downloads", "Yarım kalan indirmeler" }, { "Logs", "Günlükler" }, { "Archive and search records", "Arşiv ve arama kayıtları" },
     { "Clear all of these", "Hepsini temizle" }, { "Finished downloads", "Tamamlanan indirmeler" },
     { "They let the lists open at once. Cleared: each list loads from the server the next time.",
       "Listelerin hemen açılmasını sağlar. Temizlenirse her liste bir sonraki açılışta sunucudan yüklenir." },
-    { "The programme guides. Cleared: they load again when the guide opens.", "Program rehberleri. Temizlenirse rehber açılınca yeniden yüklenir." },
+    { "The programme guides. Cleared: they load again when the guide opens.", "Yayın rehberleri. Temizlenirse rehber açılınca yeniden yüklenir." },
     { "Downloads that did not finish (stopped or failed). Cleared: they are deleted.", "Bitmemiş (durdurulmuş ya da hata vermiş) indirmeler. Temizlenirse silinir." },
     { "The previous run's log (log_prev.txt). This run's log stays.", "Önceki açılışın günlüğü (log_prev.txt). Bu açılışın günlüğü kalır." },
-    { "The archive's chosen files, the last searches, the last web page check.", "Archive'de seçilen dosyalar, son aramalar, son web sayfası denetimi." },
+    { "The archive's chosen files, the last searches, the last web page check.", "Arşivde seçilen dosyalar, son aramalar, son web sayfası denetimi." },
     { "Clears every row above. Favorites, where films stopped, settings and finished downloads stay.",
       "Üstteki satırların hepsini temizler. Favoriler, filmlerin kaldığı yer, ayarlar ve tamamlanan indirmeler kalır." },
     { "Shown only: delete them in Downloads.", "Yalnız gösterilir: İndirilenler'den silinir." },
@@ -410,7 +398,7 @@ static const Pair FIXED[] = {
     { "AVI file without its film (movi)", "AVI dosyasında film yok (movi)" }, { "AVI file without video or sound", "AVI dosyasında görüntü ya da ses yok" },
     { "HLS in parts of one file (byte ranges): not supported", "Tek dosyanın parçalarından oluşan HLS (byte range): desteklenmiyor" },
     { "HLS fMP4: its init segment could not be got", "HLS fMP4: başlangıç parçası alınamadı" },
-    { "HLS fMP4: the init segment has no moov", "HLS fMP4: başlangıç parçası bozuk" },
+    { "HLS fMP4: the init segment has no moov", "HLS fMP4: başlangıç parçasında moov yok" },
     { "The server does not give this now (HTTP 405): the account is busy or it is not available",
       "Sunucu bunu şu an vermiyor (HTTP 405): hesap meşgul ya da içerik kapalı" },   /* 1.2.2 */
     { "The server sent a web page instead of the film (see log.txt)", "Sunucu film yerine bir web sayfası gönderdi (log.txt'ye bakın)" },   /* 1.2.1 */
@@ -445,14 +433,12 @@ static const Pair FIXED[] = {
     { "Xtream needs a username and a password", "Xtream için kullanıcı adı ve şifre gerekli" },
     { "Too many sources", "Çok fazla liste" }, { "Could not write %s", "%s yazılamadı" },
     { "This entry is a file in ux0:data/VitaIPTV (delete or rename it there)",
-      "Bu kayıt ux0:data/VitaIPTV içindeki bir dosya (orada silin veya yeniden adlandırın)" },
-    { "The keyboard could not be opened (see log.txt)", "Klavye açılamadı (log.txt)" },
+      "Bu liste ux0:data/VitaIPTV içindeki bir dosya (orada silin veya yeniden adlandırın)" },
+    { "The keyboard could not be opened (see log.txt)", "Klavye açılamadı (log.txt'ye bakın)" },
     /* settings */
-    { "Transcoding server", "Dönüştürme sunucusu" }, { "Use automatically", "Otomatik kullan" },
+    { "Transcoding server", "Dönüştürme sunucusu" },
     { "On", "Açık" }, { "Off", "Kapalı" }, { "Test server", "Sunucuyu dene" },
     { "Transcoding server (e.g. http://192.168.1.20:8090)", "Dönüştürme sunucusu (ör. http://192.168.1.20:8090)" },
-    { "Server: plays HEVC, 1080i, AC-3 and other formats (tools/vita_iptv_proxy.py)",
-      "Sunucu: HEVC, 1080i, AC-3 ve diğer biçimleri oynatır (tools/vita_iptv_proxy.py)" },
     { "Enter the server address first", "Önce sunucu adresini girin" }, { "Bad server address", "Geçersiz sunucu adresi" },
     { "Testing the server...", "Sunucu deneniyor..." }, { "Server is running", "Sunucu çalışıyor" },
     { "No answer from the server: %s", "Sunucudan yanıt yok: %s" }, { "unexpected reply", "beklenmeyen yanıt" },
@@ -462,9 +448,7 @@ static const Pair FIXED[] = {
     { "Connecting...", "Bağlanıyor..." }, { "Waiting for the stream", "Yayın bekleniyor" },
     { "Starting video...", "Görüntü başlatılıyor..." }, { "Waiting for a keyframe", "Anahtar kare bekleniyor" },
     { "Stream ended", "Yayın bitti" }, { "Cannot play this channel", "Bu kanal oynatılamıyor" }, { "Cannot start", "Başlatılamadı" },
-    { "Cannot play this file", "Bu dosya oynatılamıyor" }, { "No video after 20 s", "20 sn içinde görüntü gelmedi" },
-    { "See ux0:data/VitaIPTV/log.txt", "Ayrıntı: ux0:data/VitaIPTV/log.txt" },
-    { "Preferred resolution", "Tercih edilen çözünürlük" }, { "Automatic", "Otomatik" }, { "Lowest", "Düşük" },
+    { "Preferred resolution", "Tercih edilen çözünürlük" }, { "Automatic", "Otomatik" }, { "Lowest", "En düşük" },
     { "Resolution", "Çözünürlük" }, { "No picture in %s: switched to %s", "%s kalitesinde görüntü yok, %s seçildi" },
     { "%s could not be reached: switched to %s", "%s kalitesine bağlanılamadı, %s seçildi" }, 
     { "Tip: a transcoding server on your PC can play this channel (channel list: Select > Settings, see README)",
@@ -474,11 +458,8 @@ static const Pair FIXED[] = {
       "Dönüştürme sunucusu üzerinden oynatıldı. Sunucu çalışıyor mu? (kanal listesi: Select > Ayarlar > Sunucuyu dene)" },
     { "No sound: press Square to play through the server", "Ses yok: sunucu üzerinden oynatmak için Kare'ye basın" },
     { "via server", "sunucu üzerinden" }, { "  via server", "  sunucu üzerinden" },
-    { "Video %dx%d%s   shown %u   dropped %u   late %u   damaged %u   errors %u   %u KB",
-      "Görüntü %dx%d%s   gösterilen %u   atlanan %u   geç %u   hasarlı %u   hata %u   %u KB" },
     
     { "%d%%   (network %u KB/s, the film needs %u KB/s)", "%d%%   (bağlantı %u KB/s, filmin ihtiyacı %u KB/s)" },
-    { "Audio %s %s %s   A/V %+d ms", "Ses %s %s %s   A/V %+d ms" }, { "Audio %s %s %s", "Ses %s %s %s" },
     /* the info table (Triangle) */
     { "Video", "Görüntü" }, { "Frame rate", "Kare hızı" }, { "Shown", "Gösterilen" }, { "Dropped", "Atlanan" },
     { "Audio", "Ses" }, { "Waits", "Beklemeler" }, { "Damaged / errors", "Hasarlı / hata" }, { "Network", "Bağlantı" },
@@ -509,14 +490,25 @@ static const Pair FIXED[] = {
     { "Empty answer", "Boş yanıt" }, { "List is too large (over 24 MB)", "Liste çok büyük (24 MB üstü)" },
     { "URL too long", "Adres çok uzun" },
     { "No live channels returned (check host, username, password)", "Canlı kanal gelmedi (sunucu, kullanıcı adı ve şifreyi kontrol edin)" },
+    /* 1.2.4y: the connection errors' reasons (curlio), the account's states */
+    { "This channel's archive address could not be made", "Bu kanalın arşiv adresi oluşturulamadı" },
+    { "Could not connect to the server", "Sunucuya bağlanılamadı" }, { "Could not connect to the server (no answer)", "Sunucuya bağlanılamadı (yanıt yok)" },
+    { "TLS handshake timed out", "TLS el sıkışması zaman aşımına uğradı" }, { "Too many redirects", "Çok fazla yönlendirme" },
+    { "Could not send the request", "İstek gönderilemedi" }, { "Request too long", "İstek çok uzun" },
+    { "IPv6 address: the Vita has no IPv6", "IPv6 adresi: Vita IPv6 desteklemiyor" }, { "HTTPS support is not built in", "HTTPS desteği bu sürümde yok" },
+    { "Connection lost", "Bağlantı koptu" }, { "No data for too long", "Uzun süredir veri gelmiyor" },
+    { "Connection lost (the answer was cut short)", "Bağlantı koptu (yanıt yarıda kesildi)" },
+    { "Expired", "Süresi dolmuş" }, { "Banned", "Engellenmiş" }, { "Disabled", "Devre dışı" },
 };
 
 /* messages with numbers: %d %u %s %08X in the English text, %s placeholders (same order) in the Turkish one */
 static const Pair PATTERNS[] = {
+    { "Could not resolve %s", "%s adresi çözülemedi" }, { "Could not connect to the server (%d)", "Sunucuya bağlanılamadı (%s)" },   /* 1.2.4y */
+    { "The server closed the connection without an answer (%d)", "Sunucu yanıt vermeden bağlantıyı kapattı (%s)" },
+    { "Bad answer from the server (%u bytes)", "Sunucudan geçersiz yanıt (%s bayt)" }, { "Bad answer from the server: %s", "Sunucudan geçersiz yanıt: %s" },
     /* (0.5.0: was among the fixed texts, so the message with its number in it stayed English) */
     { "The Vita decoder gives no picture for this stream (%u errors). The transcoding server can play it",
       "Vita çözücüsü bu yayından görüntü vermiyor (%s hata). Dönüştürme sunucusuyla izlenebilir" },
-    { "%dx%d is above the Vita decoder limit (720p)", "%sx%s, Vita çözücüsünün sınırının (720p) üstünde" },
     { "%dx%d is above the Vita decoder limit (1080p)", "%sx%s, Vita çözücüsünün sınırının (1080p) üstünde" },
     { "%dx%d is above 720p", "%sx%s, 720p üstünde" },
     { "1080p decoder could not start (0x%08X), see log.txt", "1080p çözücü başlatılamadı (0x%s), log.txt'ye bakın" },
@@ -525,7 +517,6 @@ static const Pair PATTERNS[] = {
     { "Server answered HTTP %d", "Sunucu HTTP %s yanıtı verdi" },
     { "The server does not give this one (HTTP %d)", "Sunucu bu içeriği vermiyor (HTTP %s)" },   /* 1.4.1 */
     { "The key of the encrypted stream could not be got (HTTP %d)", "Şifreli yayının anahtarı alınamadı (HTTP %s)" },   /* 1.2.2 */
-    { "The first %d of %d films (the most watched)", "%s / %s film (en çok izlenenler)" },   /* 1.5 */
     { "%d of %d films (%s)", "%s / %s film (%s)" },   /* 1.5.1 */
     { "%d videos (%d left out: no MP4 the Vita plays)", "%s video (%s tanesi dışarıda: Vita'nın oynattığı MP4 yok)" },   /* 1.2.1 */
     { "%d videos", "%s video" },
@@ -580,7 +571,6 @@ static const Pair PATTERNS[] = {
     { "AAC Main audio: the Vita cannot play it (0x%08X)", "AAC Main ses: Vita bunu çalamıyor (0x%s)" },
     { "AAC SSR audio: not supported", "AAC SSR ses: desteklenmiyor" },
     { "The film changed on the server: open it again", "Film sunucuda değişmiş: yeniden açın" },
-    { "Player error 0x%08X (see ux0:data/VitaIPTV/log.txt)", "Oynatıcı hatası 0x%s (ux0:data/VitaIPTV/log.txt)" },
     { "No channels found in %s", "%s içinde kanal bulunamadı" },
     { "failed (0x%08X)", "yüklenemedi (0x%s)" },
     { "Failed: %s", "Başarısız: %s" },
@@ -606,7 +596,12 @@ static int match(const char *pat, const char *s, char caps[4][96], int *nc)
             const char *start = s;
             if (conv == 'd' || conv == 'u') { if (*s == '-') s++; while (isdigit((unsigned char)*s)) s++; }
             else if (conv == 'X' || conv == 'x') { while (isxdigit((unsigned char)*s)) s++; }
-            else { char stop = *pat; while (*s && *s != stop) s++; }
+            else {                                           /* 1.2.4y: the pattern's last character after it: up to */
+                char stop = *pat;                            /* the text's end ("... (Could not ... (no answer))") */
+                size_t L = strlen(s);
+                if (stop && !pat[1] && L && s[L - 1] == stop) s += L - 1;
+                else while (*s && *s != stop) s++;
+            }
             if (s == start || *nc >= 4) return 0;
             size_t n = (size_t)(s - start);
             if (n >= sizeof caps[0]) n = sizeof caps[0] - 1;
@@ -638,7 +633,8 @@ const char *T_msg(const char *en)
         for (const char *t = PATTERNS[i].tr; *t && o + 1 < sizeof bufs[0]; t++) {
             if (t[0] == '%' && t[1] == 's') {
                 const char *c = ci < nc ? caps[ci++] : "";
-                const char *inner = T(c);                    /* captured words may have a translation too */
+                const char *inner = T_msg(c);                /* captured words may have a translation too (1.2.4y: a
+                                                              * reason of the patterns too: it is shorter, so it ends) */
                 while (*inner && o + 1 < sizeof bufs[0]) out[o++] = *inner++;
                 t++;
             } else out[o++] = *t;

@@ -84,7 +84,6 @@ static volatile int g_rcvbuf;            /* the receive buffer the last connecti
 static volatile int g_connect_ms;        /* how long the last connect took (about one round trip) */
 static volatile int g_connect_tries;     /* 1.5.1: the sockets it took (more than one: the first stayed silent) */
 static volatile int g_dns_stale;         /* 1.2.4r: connections made to an earlier address (the lookup failed) */
-int cio_dns_stale(void) { return g_dns_stale; }
 static char g_rcv_note[160];             /* 0.6.0: the receive buffer the system gave ("512 KB", or what was refused) */
 static volatile int g_rcv_new;           /* ... not logged yet */
 int cio_last_rcvbuf(void) { return g_rcvbuf; }
@@ -668,13 +667,13 @@ static int body_read(Body *b, uint8_t *buf, size_t len)
             b->left = strtoll(line, NULL, 16);
             if (b->left <= 0) { b->done = 1; return 0; }
         }
-        size_t want = (size_t)b->left < len ? (size_t)b->left : len;
+        size_t want = b->left < (long long)len ? (size_t)b->left : len;   /* (64-bit compare: size_t is 32 bits on the Vita) */
         int n = raw_read(b, buf, want);
         if (n > 0) b->left -= n;                            /* 0: the chunk's CRLF comes next */
         return n;
     }
     if (b->left == 0) { b->done = 1; return 0; }
-    size_t want = b->left > 0 && (size_t)b->left < len ? (size_t)b->left : len;
+    size_t want = b->left > 0 && b->left < (long long)len ? (size_t)b->left : len;   /* (as 64 bits, as above) */
     int n = raw_read(b, buf, want);
     if (n > 0 && b->left > 0) b->left -= n;
     if (n == 0) b->done = 1;
@@ -982,7 +981,15 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
         int ended = 0;
         for (;;) {
             int n = body_read(&b, buf, 16384);
-            if (n == 0) { ended = b.done || (!b.chunked && b.left == 0); break; }
+            if (n == 0) {
+                ended = b.done || (!b.chunked && b.left == 0);
+                if ((b.chunked && !b.done) || (!b.chunked && b.left > 0)) {   /* 1.2.4y: closed before its end: an error */
+                    ret = -1009;                             /* (it was a success: a list cut short was kept as whole) */
+                    snprintf(err, errsz, "Connection lost (the answer was cut short)");
+                    ended = 0;
+                }
+                break;
+            }
             if (n < 0) {
                 if (n == -2) ret = -2;
                 else { ret = n; snprintf(err, errsz, n == -1006 ? "No data for too long" : "Connection lost"); }
@@ -1040,7 +1047,6 @@ void cio_keep_free(CioKeep *k) { (void)k; }
 int cio_keep_reused(const CioKeep *k) { (void)k; return 0; }
 const char *cio_keep_why(const CioKeep *k) { (void)k; return ""; }
 void cio_keep_close(CioKeep *k) { (void)k; }
-int cio_dns_stale(void) { return 0; }
 void cio_pool_idle(void) {}
 void cio_pool_close(void) {}
 void cio_pool_keep(int on) { (void)on; }

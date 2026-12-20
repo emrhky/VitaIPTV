@@ -216,7 +216,18 @@ int dl_info_read(DlItem *it, const char *dir)
     char p[DL_DIR_MAX + 16];
     snprintf(p, sizeof p, "%s/info.txt", dir);
     FILE *f = fopen(p, "r");
-    if (!f) return -1;
+    if (!f) {                                                /* 1.2.4y: the power went between the old one's removal and */
+        snprintf(p, sizeof p, "%s/info.txt.tmp", dir);       /* the new one's rename: the new one, complete, is there */
+        f = fopen(p, "r");
+        if (!f) return -1;
+        fclose(f);
+        char q[DL_DIR_MAX + 16];
+        snprintf(q, sizeof q, "%s/info.txt", dir);
+        rename(p, q);
+        f = fopen(q, "r");
+        if (!f) f = fopen(p, "r");
+        if (!f) return -1;
+    }
     char line[DL_URL_MAX + 64];                             /* (on the stack: the list and the download thread both read) */
     int any = 0;
     while (fgets(line, sizeof line, f)) {
