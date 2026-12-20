@@ -512,6 +512,29 @@ int main(void)
         Source sw[2];
         assert(sources_parse(outs, sw, 2) == 2 && !strcmp(sw[0].user, sv[0].user) && !strcmp(sw[0].pass, sv[0].pass) && !sw[1].user[0]);
     }
+    {   /* 1.2.4z: the web pages' cookie mark in a link; split as before (the mark is not a header) */
+        char u[IPTV_URL_MAX], ua[256], ref[256];
+        const char *w = "https://v.site/a.m3u8|User-Agent=Moz&Referer=https%3A%2F%2Fsite%2Fp&Cookies=web";
+        assert(url_wants_jar(w));
+        assert(url_split_headers(w, u, sizeof u, ua, sizeof ua, ref, sizeof ref) == 1 && !strcmp(u, "https://v.site/a.m3u8") &&
+               !strcmp(ua, "Moz") && !strcmp(ref, "https://site/p"));
+        assert(url_wants_jar("https://v.site/a.mp4|Cookies=web"));
+        assert(!url_wants_jar("https://v.site/a.mp4?Cookies=web"));
+        assert(!url_wants_jar("https://v.site/a.mp4|Cookies=webx"));
+        assert(!url_wants_jar("https://v.site/a.mp4|Referer=x"));
+        /* a refreshed list checked before it is saved: whole Xtream arrays of objects, M3U with links */
+        const char *ok = " [{\"name\":\"A\",\"x\":[1,{\"y\":\"]\"}]},\n{\"name\":\"B\"}]\r\n";
+        assert(iptv_list_check(ok, strlen(ok), 1) == 2);
+        assert(iptv_list_check("[]", 2, 1) == 0);
+        const char *bad[] = { "[{\"a\":1},{\"b\":2}", "[{\"a\":1},]", "[{\"a\":1}]}", "{\"user_info\":{}}", "<html>", "[1,2]",
+                              "[{\"a\":\"x}]", "", NULL };
+        for (int k = 0; bad[k]; k++) assert(iptv_list_check(bad[k], strlen(bad[k]), 1) == -1);
+        const char *m3u = "#EXTM3U\n#EXTINF:-1,One\nhttp://h/1.ts\n#EXTVLCOPT:http-referrer=x\n#EXTINF:-1,Two\n#EXTVLCOPT:x=y\nhttp://h/2.ts\r\n";
+        assert(iptv_list_check(m3u, strlen(m3u), 0) == 2);
+        assert(iptv_list_check("#EXTM3U\n#EXTINF:-1,Gone\n\0", 25, 0) == 0);   /* (a NUL after it: not a link) */
+        assert(iptv_list_check("http://a/1.ts\nhttp://a/2.ts", 27, 0) == 2);
+        puts("cookie mark and list check ok");
+    }
     puts("all host tests passed");
     return 0;
 }

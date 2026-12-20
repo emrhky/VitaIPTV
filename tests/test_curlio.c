@@ -300,6 +300,89 @@ race:
             }
             cio_pool_close();
         }
+        {   /* 1.2.4z: the web pages' cookies: set by a redirect, sent to the same site only; none without a jar */
+            CioJar *j = cio_web_jar();
+            cio_jar_clear(j);
+            snprintf(ku, sizeof ku, "https://127.0.0.1:%d/needck", port);
+            memset(&ca, 0, sizeof ca);
+            r = cio_get(&rs, &status, err, sizeof err);
+            printf("cookie needed, no jar: status %d '%s'\n", status, err);
+            assert(r == 0 && status == 403 && !err[0]);      /* (a plain 403: no robot test said) */
+            rs.jar = j;
+            snprintf(ku, sizeof ku, "https://127.0.0.1:%d/setck", port);
+            memset(&ca, 0, sizeof ca);
+            r = cio_get(&rs, &status, err, sizeof err);
+            printf("cookie set on a redirect, then sent: status %d '%s', %d kept\n", status, ca.buf, cio_jar_count(j));
+            assert(r == 0 && status == 200 && !strcmp(ca.buf, "ok") && cio_jar_count(j) == 2);
+            snprintf(ku, sizeof ku, "https://localhost:%d/needck", port);   /* (another host: not sent) */
+            memset(&ca, 0, sizeof ca);
+            r = cio_get(&rs, &status, err, sizeof err);
+            assert(r == 0 && status == 403);
+            snprintf(ku, sizeof ku, "https://127.0.0.1:%d/delck", port);    /* (Max-Age=0: removed) */
+            memset(&ca, 0, sizeof ca);
+            r = cio_get(&rs, &status, err, sizeof err);
+            assert(r == 0 && status == 200 && cio_jar_count(j) == 1);
+            snprintf(ku, sizeof ku, "https://127.0.0.1:%d/needck", port);
+            memset(&ca, 0, sizeof ca);
+            r = cio_get(&rs, &status, err, sizeof err);
+            assert(r == 0 && status == 403);
+            rs.jar = NULL;
+            /* the rules alone */
+            char h[256];
+            cio_jar_clear(j);
+            cio_jar_set(j, "www.site.com", "/a/b/page.html", "a=1");                     /* host only, path /a/b */
+            cio_jar_set(j, "www.site.com", "/", "b=2; Domain=.site.com; Path=/");        /* the site and its hosts */
+            cio_jar_set(j, "www.site.com", "/", "c=3; Domain=other.com; Path=/");        /* another site's: refused */
+            cio_jar_set(j, "www.site.com", "/", "d=4; Domain=com; Path=/");              /* a whole ".com": refused */
+            cio_jar_set(j, "www.site.com", "/", "e=5; Path=/; Secure; HttpOnly");        /* https only */
+            cio_jar_set(j, "www.site.com", "/", "  f = 6 ;Path=/v");
+            assert(cio_jar_count(j) == 4);
+            cio_jar_header(j, 1, "www.site.com", "/a/b/x.m3u8?t=1", h, sizeof h);
+            printf("jar: www https /a/b: '%s'\n", h);
+            assert(strstr(h, "a=1") && strstr(h, "b=2") && strstr(h, "e=5") && !strstr(h, "f=6") && !strstr(h, "c=3"));
+            cio_jar_header(j, 0, "cdn.site.com", "/a/b/x", h, sizeof h);
+            printf("jar: cdn http: '%s'\n", h);
+            assert(!strcmp(h, "b=2"));
+            cio_jar_header(j, 1, "www.site.com", "/v/1.ts", h, sizeof h);
+            assert(strstr(h, "f=6") && !strstr(h, "a=1"));
+            cio_jar_header(j, 1, "www.site.com", "/vv", h, sizeof h);     /* (/v is not a prefix of /vv as a path) */
+            assert(!strstr(h, "f=6"));
+            cio_jar_header(j, 1, "notsite.com", "/", h, sizeof h);
+            assert(!h[0]);
+            cio_jar_set(j, "WWW.Site.com", "/a/b/c", "a=7");                             /* replaced, not added */
+            cio_jar_set(j, "www.site.com", "/", "b=x; Domain=site.com; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+            assert(cio_jar_count(j) == 3);
+            cio_jar_header(j, 1, "www.site.com", "/a/b/x", h, sizeof h);
+            assert(strstr(h, "a=7") && !strstr(h, "b="));
+            for (int i = 0; i < 60; i++) { char v[32]; snprintf(v, sizeof v, "n%d=%d; Path=/", i, i); cio_jar_set(j, "x.org", "/", v); }
+            assert(cio_jar_count(j) == 48);                  /* (full: the oldest made room) */
+            cio_jar_header(j, 1, "x.org", "/", h, 8);        /* (too small: what fits, -1) */
+            assert(strlen(h) < 8);
+            cio_jar_clear(j);
+            assert(cio_jar_count(j) == 0);
+            puts("jar rules ok");
+        }
+        {   /* 1.2.4z: a robot test page: said so (CIO_CHECK_MSG, the status kept), not asked again; a plain 403 page not */
+            const char *rp[4] = { "/robot", "/robot503", "/cfm", "/plain403" };
+            for (int k = 0; k < 4; k++) {
+                snprintf(ku, sizeof ku, "https://127.0.0.1:%d%s", port, rp[k]);
+                memset(&ca, 0, sizeof ca);
+                r = cio_get(&rs, &status, err, sizeof err);
+                printf("%s: r=%d status %d '%s'\n", rp[k], r, status, err);
+                assert(r == 0 && status >= 400);
+                assert(k < 3 ? !strcmp(err, CIO_CHECK_MSG) : !err[0]);
+            }
+            snprintf(ku, sizeof ku, "https://127.0.0.1:%d/robots_asked", port);   /* (the shared 403's second try: not for it) */
+            memset(&ca, 0, sizeof ca);
+            r = cio_get(&rs, &status, err, sizeof err);
+            printf("robot test asked: %s times\n", ca.buf);
+            assert(r == 0 && status == 200 && !strcmp(ca.buf, "1"));
+            const char *page = "<html><form><div class=\"g-recaptcha\"></div></form><video src=a.mp4></html>";
+            assert(!cio_check_page(page, strlen(page)));   /* (an ordinary page with a comment form's box) */
+            const char *chk = "<html><head><title>Just a moment...</title></head></html>";
+            assert(cio_check_page(chk, strlen(chk)));
+            cio_pool_close();
+        }
         snprintf(ku, sizeof ku, "https://localhost:%d/small", port);   /* (a name: looked up, then kept) */
         memset(&ca, 0, sizeof ca);
         r = cio_get(&rs, &status, err, sizeof err);
