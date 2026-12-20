@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.2.4y (test)
+- **Fixes from a review of the whole code before 1.3:**
+  - An Xtream answer with a stray `}` or `]` froze the whole app for good (its list parser stood still on it), and
+    the background refresh could save such an answer over the good copy, so the list froze again at each start.
+    The same in the archive.org parser. Now they read on past it; deeply nested arrays are limited.
+  - A jump ahead in a film with DTS sound kept the old sound: the sound stayed 10 s behind the picture.
+  - The H.264 header reader read 5 bits where the standard has 4 (the video signal type): the rest of a BT.709
+    tagged header was misread, and the "second try" could then change a header that needed nothing.
+  - HLS: the first packet of a segment could be taken for a repeat of the last one (1 in 16 after a
+    discontinuity, a skipped segment, or a packager counting each segment on its own) and with it the start of a
+    keyframe: the old picture's blocks of 1.2.4u. Each segment's counters now start unknown.
+  - fMP4 / CMAF live streams counting from 1970 at 90 kHz or more: an overflow put the picture hours away from
+    the sound.
+  - HLS live: a playlist update that fails is tried 5 times, 2 s apart (one failure ended the stream), and an
+    account busy for a moment is waited out.
+  - An answer cut short (closed before its length, or in a chunk) counted as complete: a cut list could be saved.
+  - Broken MKV / FLV / MP4 / AVI files: size checks that wrapped around on the Vita's 32-bit addresses, a buffer
+    too small for 1-byte NAL lengths, an AVI header that never ended. A text without "-->" took seconds as SRT.
+  - Deleting a video in *Videos on the Vita* also deleted other videos' subtitles whose names begin the same
+    ("Alien.Directors.Cut.srt" with "Alien.mkv"): only its own ones now ("Alien.srt", "Alien.tr.srt"...).
+  - The "Next episode" box stayed over another channel or film opened while it showed (X then marked the new one
+    watched and started the old next episode); an episode opened again later had no box any more.
+  - Downloads, next episodes from the server: a cancelled list load made every later lookup say "Cancelled"; with
+    two series of the same name the wrong one could be taken and saved; the whole account's series list was read
+    into memory beside the playing film (35-45 MB). Now only the series of that name are read, the one holding
+    the playing episode is taken, and a download still coming is not written to. `info.txt` survives a power cut
+    between its removal and its rename. Up to 128 downloads of a series are looked at (48).
+  - Jumps ahead in the queues: the position shows the new point at once; a film without sound jumps too; the
+    pictures left out no longer count as dropped (three quick jumps could halve a 50 / 60 fps film for good).
+- **A short push of Left / Right jumps 10 s** back / ahead, like two touches on a side (it moved 2-5 s and opened
+  the film again); quick pushes add up.
+- **Web pages:** the pages shown inside a page are looked into two steps deep (a player page inside an embed
+  page), each asked with the page it is in as its Referer, and its videos played with that page as their Referer;
+  addresses given plainly to a JavaScript player (`file:`, `src:`, `sources:`, `hls:` ...) are found even without an
+  extension. Hidden or protected addresses are not worked out.
+- **From ShadowKingPSV (pull requests):** downloads over 4 GB ended early; MKV lacing sizes that wrapped around; a
+  live HLS stream whose segments stop coming (an expired CDN token) froze for good, now it ends with the reason;
+  live playlists longer than 512 KB (a whole day) started hours behind live.
+- Turkish: the connection errors' reasons, the account's states and "Failed: ..." are translated, about 25 texts
+  reworded (one word for the programme guide: "yayın rehberi"; "afiş" for posters), the help texts brought up to
+  date. The playlists screen says to add only what you are allowed to use.
+- Removed: an old copy of the sources under `tests/`, unused functions and 21 unused texts.
+
+## 1.2.4x (test)
+- **Two touches on a side: 10 s back or ahead.** In a film, two quick touches on the right third of the screen go
+  10 s ahead, on the left third 10 s back; every further touch on that side adds 10 s. A light half circle with
+  two arrows and the seconds shows at that side; the jump is made 0.7 s after the last touch. The middle of the
+  screen still pauses and plays; live channels too.
+- **Jumps ahead from the queues:** a jump ahead that lands within what the player has already read (about 30 s from
+  the memory card) no longer opens the film again; the D-pad and the time line moving ahead use it too.
+- **Downloads while a film plays from the memory card** run below the player and the screen, and write to the
+  card in pieces of 256 KB instead of 1 MB.
+- The next episodes of a downloaded series: the account's 403 answers are asked again (4 times, 2.5 s apart).
+
 ## 1.2.4w (test)
 - **Credits: more reliable "Next episode" box.** It needs 8 s of the credits' look now (5 s let a fade to black
   through: in the log the box came at 56:34 of a 62-minute episode). The picture is sampled at four times as many
@@ -31,7 +85,7 @@
   decoding size keeps the old parser when a new one cannot be made (it went on without one).
 
 ## 1.2.4u (test)
-- **Blocks of the earlier picture over the new one (Squid Game S02E03 9:18, about ten times an episode) fixed: our TS
+- **Blocks of the earlier picture over the new one (at the same moments of an episode, about ten times in it) fixed: our TS
   reader dropped a keyframe.** The provider's HLS segmenter ends each segment with stuffing packets of the video PID
   (adaptation field only, no payload byte, but counted). The reader skipped them before checking the continuity
   counter; with 15 of them it came round to the same value, the next segment's first packet (the start of its

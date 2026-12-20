@@ -12,8 +12,8 @@ listen to radio from your own M3U playlists or Xtream accounts, decoded by the V
 This app was developed with the help of AI (Anthropic's Claude), and tested on a real PS Vita.
 
 > Vita IPTV is only a player. It does not include, sell or point to any channels or playlists.
-> Use it with playlists and services you are allowed to watch, and download only what you have the right to keep;
-> you are responsible for what you play and download with it.
+> **Only add playlists and links you own or are allowed to use**, and download only what you have the right to
+> keep; you are responsible for what you play and download with it.
 
 ## Features
 
@@ -21,18 +21,21 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   and playlist files copied to the memory card.
 - **Add playlists inside the app** with the on-screen keyboard. Pasting an Xtream `get.php?username=...&password=...`
   link fills in the server, user and password by itself.
-- **Streams:** MPEG-TS over HTTP, **HLS (.m3u8)** live and on-demand, **HTTP-FLV**, MKV, MP4.
+- **Streams:** MPEG-TS over HTTP, **HLS (.m3u8)** live and on-demand, **HTTP-FLV**, MKV, MP4, AVI, MPEG-PS / VCD.
 - **Films and series (Xtream):** opening an Xtream playlist asks for *Live TV*, *Films* or *Series*. Films and
   episodes (MKV, MP4 and TS files) can be paused and jumped through, and the app remembers where you stopped
   (*Continue from 41:10* the next time).
 - **Series:** watched episodes get a tick, and opening a series selects the episode left half-watched (or the one
   after the last finished one). When an episode ends, *Next episode in 5 s* shows in the corner (X: now, O: stay).
+  Near the end of an episode, when the picture turns to its credits, a small *Next episode* box shows at the bottom
+  right for 15 s (X or a touch on it: the next episode now, O: away for this episode); never after the last episode
+  of the last season. Episodes played from the Downloads go on with the next downloaded one the same way.
 - **Film and series details:** choosing a film shows its poster, year, length, rating, genre and story beside the
   list; **Triangle** opens the full details (cast, director, *Continue* / *From the start* / *Favourite*). A series
   opens on its own screen with the seasons as tabs. **Square** searches every film or series of the account.
 - **Subtitles (MKV, MP4):** SRT and ASS / SSA text subtitles of MKV films and `mov_text` subtitles of MP4 films,
   chosen in **Select > Subtitles**, with a sync setting (0.1 s steps) and their size, colour, place and background.
-  Picture subtitles (PGS, VobSub) and subtitles in TS files are not shown.
+  PGS picture subtitles in MKV are shown; VobSub (DVD) pictures and subtitles inside TS files are not.
 - **HTTPS** with a built-in TLS stack (mbedTLS, TLS 1.2 / 1.3), so modern https playlists, short links
   (tinyurl and the like) and https/HLS channels work. The Vita's own TLS is too old for most sites today.
 - **Video:** H.264 up to 1920x1080 through the hardware decoder (details below), audio/video sync to the
@@ -44,9 +47,10 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
 - **1080p:** 1080p channels and films play through the same hardware decoder.
 - **50 / 60 fps:** 720p at 50 / 60 fps plays every picture; 1080p at 50 / 60 fps a steady 25 / 30 pictures a
   second (every second picture, evenly spaced).
-- **Sound (Select > Audio):** volume boost (+3 / +6 / +9 dB, with a limiter), "clear sound" for the Vita's small
-  speakers, "clear speech" for 5.1 films (the centre channel louder in the stereo mix), the same volume on every
-  channel, and the sound field: wider stereo on the speakers, or crossfeed and virtual surround (5.1) on headphones.
+- **Sound (Select > Audio):** volume boost (+3 / +6 / +9 dB, with a limiter), sound levelling (between channels, or
+  night: quiet and loud parts closer), "clear speech" for 5.1 films (the centre channel louder in the stereo mix),
+  and the sound field: speakers (wider stereo, less of the bass they cannot play), or crossfeed and virtual
+  surround (5.1) on headphones; automatic by what is plugged in.
 - **Picture size (HLS channels with several qualities):** they open at about 540p (the Vita's own screen size) if
   the channel offers it, else at 720p, or at the size chosen in the settings. **Select** lists the channel's
   sizes (tab *Picture*); **Square** goes to the next size up, from the biggest to the smallest.
@@ -92,13 +96,17 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
 - **Settings** (**Select** on the playlists or the channels; the line at the bottom says what the chosen one does):
   language (English / Turkish, follows the console by default), colour (blue, green, purple, orange, teal, pink), background (navy, black for OLED, graphite, warm dark), preferred
   resolution (automatic, 1080p, 720p, 540p, 480p, lowest), hide adult channels, hide channels named 4K / UHD (the
-  Vita cannot play 4K), parental lock (PIN), volume boost, clear sound, clear speech (5.1), the transcoding server
+  Vita cannot play 4K), parental lock (PIN), volume boost, sound levelling, clear speech (5.1), sound field, the transcoding server
   (off / when needed / always; its address and a test while it is on), download the next episode (off / 1 / 2:
-  when 40 percent of an episode is watched), the touch screen in the player (off by default; not on a Vita TV),
+  when 40 percent of an episode is watched, also of one played from the Downloads), the touch screen in the player
+  (off by default; not on a Vita TV), the log file (errors only / everything),
   storage (what the app keeps on the memory card, each part cleared on its own or all at once), clear recently
   watched, clear watched episodes, About. O with something changed asks whether to save.
 - **Touch screen in the player** (when turned on): a touch shows or hides the bar, dragging the time line jumps
-  (where it is let go), two touches pause. Lists and menus stay on the buttons.
+  (where it is let go), two touches in the middle pause. In a film, two touches on the right / left third of the
+  screen jump 10 s ahead / back (each further touch on that side adds 10 s; the jump is made when the touches
+  stop, a mark shows it); a short push of Left / Right does the same. A jump ahead within what the player has
+  already read goes on at once, without opening the film again. Lists and menus stay on the buttons.
 - **Playlists' order:** **Select** > *Reorder playlists* on the playlists screen (as for the favourites); My List
   stays on top while it has channels. **O** there asks "Quit Vita IPTV?".
 - **Player top bar:** the channel or film, the time of day in the middle, the picture size on the right.
@@ -131,9 +139,10 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   archive*), **Select > Order** sorts it (most watched, newest, year, title). Old, free films: silent films,
   classics, documentaries.
 - **Web page:** a playlist of the type *Web page* lists the videos written in a page (`<video>`, the page's video
-  data, `.mp4` / `.m3u8` addresses in it, links to video files, one step into the pages shown inside it).
-  JavaScript does not run on the Vita: a site that makes its video only then gives nothing, and the app says why
-  (also: DRM, DASH, H.265, WebM / Ogg). A page to try it with:
+  data, `.mp4` / `.m3u8` addresses in it, addresses given plainly to a JavaScript player such as JW Player or
+  Video.js, links to video files, and the pages shown inside it, two steps deep, each asked with the page it is in
+  as its Referer). JavaScript does not run on the Vita: a site that makes its video only then, or hides or protects
+  its address, gives nothing, and the app says why (also: DRM, DASH, H.265, WebM / Ogg). A page to try it with:
   `https://www.w3schools.com/html/html5_video.asp`. `ux0:data/VitaIPTV/webcheck.txt` lists what the last page gave. **Only for pages whose videos
   you may watch this way.**
 - **Search:** Square shows the last five searches first (and *New search...*).
@@ -247,8 +256,8 @@ the same Wi-Fi network as the Vita (Windows, macOS, Linux, Raspberry Pi) with Py
 python3 vita_iptv_proxy.py            # prints the address to enter on the Vita, e.g. http://192.168.1.20:8090
 ```
 
-On the Vita: **Select** > *Settings* > *Transcoding Server* = that address, *Test Server*, *Save*. *Use
-Automatically*: *When Needed* sends the channels the Vita cannot play through the server, *Always* every channel.
+On the Vita: **Select** > *Settings* > *Transcoding server*: *When needed* sends the channels the Vita cannot play
+through the server, *Always* every channel; then *Server address* = that address, *Test server*, *Save*.
 While watching, **Select** > *Through the Server* / *Direct* switches the stream you are on.
 
 **On an Android phone (Termux):**
