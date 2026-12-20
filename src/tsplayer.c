@@ -186,6 +186,8 @@ typedef struct {
 struct Tsp {                            /* (1.3.1: named, declared above) */
     char url[512];
     char hdr_ua[512], hdr_ref[512];     /* from link|User-Agent=...&Referer=... (M3U #EXTVLCOPT): "" = default */
+    CioJar *jar;                        /* 1.2.4z: a web page's video (link|...&Cookies=web): its cookies; NULL none */
+    volatile int robot;                 /* 1.2.4z: the site answered with a robot test (only said, never answered) */
     volatile int cancel;
     SceUID thread, vthread, athread, lock, qlock;
     volatile int reader_done;
@@ -284,6 +286,8 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     volatile int vq_have_pts;
     volatile uint64_t push_wait_us;     /* the reader waited for room in a queue */
     int seg_slow[3], seg_n;             /* HLS: the last segments came slower than they play */
+    uint32_t seg_b[3], seg_ms[3];       /* 1.2.4z: ... their sizes and play times */
+    uint64_t seg_us[3];                 /* ... and how long each took to come */
     uint32_t catchup_skips;
     /* live: the picture is behind the sound (it came late): the sound waits until the picture reaches it
      * (set by the UI thread, obeyed by the audio thread; the video runs on its own clock meanwhile) */
@@ -4174,8 +4178,18 @@ static int busy_wait(Tsp *t, int status, const char *what)
     return !stopping(t);
 }
 
+/* 1.2.4z: an error answer that was the site's robot test (curlio says so in err): kept, logged once */
+static int note_robot(Tsp *t, int status, const char *err)
+{
+    if (status < 400 || !err || strcmp(err, CIO_CHECK_MSG)) return 0;
+    if (!t->robot) plog("tsp: %s (HTTP %d)", err, status);
+    t->robot = 1;
+    return 1;
+}
+
 static int http_refused(Tsp *t, int status)
 {
+    if (t->robot) { set_error_kind(t, TSP_ERRK_NET, "%s", CIO_CHECK_MSG); return 0; }   /* 1.2.4z (no waiting: it stays) */
     int busy = busy_status(status);
     if (busy && t->st.bytes == 0 && busy_wait(t, status, "stream")) return 1;   /* (1.2: 1.5 and 3 s; 1.2.2: 45 s after a stream) */
     /* 1.0: reconnecting a stream that played: a one-connection account is refused while the server still
@@ -4242,10 +4256,11 @@ static int https_session(Tsp *t, uint32_t *got)
 {
     HsCtx h = { t, 0 };
     CioRequest rq = { t->url, NULL, NULL, 10, (int)(RECV_TIMEOUT_US / 1000000), hs_data, hs_stop, &h };
-    rq.ua = t->hdr_ua; rq.referer = t->hdr_ref;
+    rq.ua = t->hdr_ua; rq.referer = t->hdr_ref; rq.jar = t->jar;
     int status = 0;
     char err[96];
     int r = cio_get(&rq, &status, err, sizeof err);
+    note_robot(t, status, err);                              /* 1.2.4z */
     *got = h.got;
     plog("tsp: %s status %d, %u KB%s%s", strncasecmp(t->url, "https:", 6) ? "HTTP (own socket)" : "HTTPS", status,
          (unsigned)(h.got / 1024), r < 0 && r != -2 ? ", " : "", r < 0 && r != -2 ? err : "");
@@ -4482,13 +4497,23 @@ static int hg_stop(void *ctx) { return stopping(((HgCtx *)ctx)->t); }
 static void hls_speed(Tsp *t, uint64_t net_us, uint32_t bytes, int dur_ms)
 {
     if (dur_ms <= 0 || bytes < 16384 || net_us == 0) return;
-    t->st.need_kbs = (unsigned)((uint64_t)bytes * 1000 / (uint64_t)dur_ms / 1024);
+    t->st.need_kbs = (unsigned)((uint64_t)bytes * 1000 / (uint64_t)dur_ms / 1024);   /* (one segment's, as before) */
     t->st.seg_kbs = (unsigned)((uint64_t)bytes * 1000000 / net_us / 1024);
-    int slow = net_us > (uint64_t)dur_ms * 1000;
-    t->seg_slow[t->seg_n++ % 3] = slow;
-    if (t->seg_n >= 3 && t->seg_slow[0] + t->seg_slow[1] + t->seg_slow[2] >= 2 && !t->st.slow_network) {
+    int slow = net_us > (uint64_t)dur_ms * 1000, k = t->seg_n++ % 3;
+    t->seg_slow[k] = slow;
+    t->seg_b[k] = bytes;
+    t->seg_ms[k] = (uint32_t)dur_ms;
+    t->seg_us[k] = net_us;
+    /* 1.2.4z: what the stream needs and what came, over the last three together (one segment's figure said "needs
+     * 108 KB/s" beside "came at 596 KB/s" for a stream whose two other segments were the slow ones) */
+    int w = t->seg_n < 3 ? t->seg_n : 3;
+    uint64_t sb = 0, sms = 0, sus = 0;
+    for (int i = 0; i < w; i++) { sb += t->seg_b[i]; sms += t->seg_ms[i]; sus += t->seg_us[i]; }
+    unsigned need = (unsigned)(sb * 1000 / sms / 1024), came = (unsigned)(sb * 1000000 / sus / 1024);
+    /* two of the three slower than they play, and the three together too (one slow start beside fast ones: not) */
+    if (t->seg_n >= 3 && t->seg_slow[0] + t->seg_slow[1] + t->seg_slow[2] >= 2 && sus > sms * 1000 && !t->st.slow_network) {
         t->st.slow_network = 1;
-        plog("tsp: HLS segments come slower than they play (last: %u KB/s, the stream needs %u KB/s)", t->st.seg_kbs, t->st.need_kbs);
+        plog("tsp: HLS segments come slower than they play (the last 3: %u KB/s, they play at %u KB/s)", came, need);
     }
 }
 
@@ -4594,10 +4619,11 @@ static int hls_get_once(Tsp *t, const char *url, char *out, size_t cap, uint8_t 
     if (via_cio(t, url)) {
         HgCtx h = { t, out, cap, 0 };
         CioRequest rq = { url, NULL, NULL, 10, 15, hg_data, hg_stop, &h };
-        rq.ua = t->hdr_ua; rq.referer = t->hdr_ref;
+        rq.ua = t->hdr_ua; rq.referer = t->hdr_ref; rq.jar = t->jar;
         if (out && loc) { rq.final_url = loc; rq.final_cap = lcap; }
         char err[96];
         int r = cio_get(&rq, status, err, sizeof err);
+        note_robot(t, *status, err);                         /* 1.2.4z */
         if (out) out[h.total] = 0;
         if (r < 0 && r != -2 && !h.total && cio_http_failed(t, url, *status, err)) goto system_http;
         if (r < 0 && r != -2 && !h.total) { plog("tsp: HTTPS %s", err); snprintf(t->net_err, sizeof t->net_err, "%s", err); return r; }
@@ -4750,13 +4776,15 @@ static int hls_fetch_text(Tsp *t, const char *url, char *text, const char *what,
         /* 1.2.4t: also a 403 for a film's playlist when the film's address itself answered (it sent us on to it): the
          * account is busy rather than the film not there (on the device the first film after the app started, no
          * stream before it, said 403; the next try opened it) */
+        if (t->robot && status >= 400) break;                /* 1.2.4z: a robot test: asking again does not help */
         int busy = busy_status(status) || (status == 403 && t->vod && !t->vod_stream);
         if (busy && (t->st.bytes == 0 || upd) && busy_wait(t, status, "HLS")) { attempt--; continue; }
         if (!upd && (status == 404 || status == 403 || status == 401 || status == 410)) break;
         hls_wait(t, upd ? 2000 : 1000);
     }
     if (stopping(t) || quiet) return -1;
-    if (status >= 400) set_error_kind(t, TSP_ERRK_NET, "Server answered HTTP %d", status);
+    if (status >= 400 && t->robot) set_error_kind(t, TSP_ERRK_NET, "%s", CIO_CHECK_MSG);   /* 1.2.4z */
+    else if (status >= 400) set_error_kind(t, TSP_ERRK_NET, "Server answered HTTP %d", status);
     else if (n < 0 && !strncasecmp(url, "https:", 6) && !cio_available())
         set_error_kind(t, TSP_ERRK_NET, "HTTPS failed (0x%08X): this site needs newer TLS than the Vita has", (unsigned)n);
     else set_error_kind(t, TSP_ERRK_NET, "Connection failed (0x%08X)", (unsigned)n);
@@ -5085,7 +5113,8 @@ static void read_hls(Tsp *t, uint8_t *buf)
                 }
                 if (!fed && ++seg_fails >= 3) {
                     hls_media_free(&m);
-                    if (status >= 400) set_error_kind(t, TSP_ERRK_NET, "Server answered HTTP %d", status);
+                    if (status >= 400 && t->robot) set_error_kind(t, TSP_ERRK_NET, "%s", CIO_CHECK_MSG);   /* 1.2.4z */
+                    else if (status >= 400) set_error_kind(t, TSP_ERRK_NET, "Server answered HTTP %d", status);
                     else if (!strncasecmp(seg_url, "https:", 6))
                         set_error_kind(t, TSP_ERRK_NET, "HTTPS failed (0x%08X): this site needs newer TLS than the Vita has", (unsigned)r);
                     else set_error_kind(t, TSP_ERRK_NET, "Connection failed (0x%08X)", (unsigned)r);
@@ -5108,7 +5137,8 @@ static void read_hls(Tsp *t, uint8_t *buf)
         /* the playlist goes on but its segments stopped coming (e.g. an expired CDN token: every segment 403):
          * last_new moves on with each failed one, so this is the only way such a stream ends */
         if (fed && fail_run >= 3 && now_us() - last_ok > (uint64_t)(3 * target + 15000) * 1000) {
-            if (fail_status >= 400) set_error_kind(t, TSP_ERRK_NET, "Stream stopped (its segments answer HTTP %d)", fail_status);
+            if (fail_status >= 400 && t->robot) set_error_kind(t, TSP_ERRK_NET, "%s", CIO_CHECK_MSG);   /* 1.2.4z */
+            else if (fail_status >= 400) set_error_kind(t, TSP_ERRK_NET, "Stream stopped (its segments answer HTTP %d)", fail_status);
             else set_error_kind(t, TSP_ERRK_NET, "Stream stopped (its segments do not come)");
             goto out;
         }
@@ -5385,7 +5415,7 @@ static int vod_get(Tsp *t, uint64_t off, uint64_t end, VodData fn, void *ctx, in
         uint64_t tot = 0;
         CioRequest rq = { t->url, NULL, NULL, 10, (int)(RECV_TIMEOUT_US / 1000000), vg_data, vg_stop, &g,
                           1, off, end ? end - 1 : 0, &tot };
-        rq.ua = t->hdr_ua; rq.referer = t->hdr_ref;
+        rq.ua = t->hdr_ua; rq.referer = t->hdr_ref; rq.jar = t->jar;
         /* 1.2.4r: over the connections the last request left open (the film's address and the server it sends on
          * to): a film opens with several requests (its start, its index, the place to start from), each a new
          * connection before (on the device 6.2 s to the first picture of an MKV started half-way) */
@@ -5394,6 +5424,7 @@ static int vod_get(Tsp *t, uint64_t off, uint64_t end, VodData fn, void *ctx, in
         rq.keep = kp;
         char err[96];
         int r = cio_get(&rq, status, err, sizeof err);
+        note_robot(t, *status, err);                         /* 1.2.4z */
         if (cio_keep_reused(kp) && !t->vod_kept_logged++) plog("tsp: VOD: the next request over the kept connection");
         /* 1.2.4t: a bounded request (header, index) whose connection could not be kept: why, once */
         if (end && cio_keep_why(kp)[0] && *status < 400 && !t->vod_nokeep_logged++)
@@ -5590,6 +5621,7 @@ static void read_vod(Tsp *t, uint8_t *buf)
     if (n <= 0) {
         free(io.win);
         if (t->vod_file) set_error_kind(t, TSP_ERRK_FORMAT, n == 0 ? "The file is empty" : "Cannot open the file");   /* 1.3 */
+        else if (vod_status >= 400 && t->robot) set_error_kind(t, TSP_ERRK_NET, "%s", CIO_CHECK_MSG);   /* 1.2.4z */
         else if (vod_status == 405)                          /* 1.2.2: one message */
             set_error_kind(t, TSP_ERRK_NET, "The server does not give this now (HTTP 405): the account is busy or it is not available");
         else if (busy_status(vod_status))
@@ -6502,6 +6534,7 @@ static int tsp_start_ex(const char *url, int vod, int start_ms, int stream_offse
     Tsp *t = calloc(1, sizeof *t);
     if (!t) return -1;
     snprintf(t->url, sizeof t->url, "%s", url);
+    if (url_wants_jar(t->url)) t->jar = cio_web_jar();     /* 1.2.4z */
     if (url_split_headers(t->url, t->url, sizeof t->url, t->hdr_ua, sizeof t->hdr_ua, t->hdr_ref, sizeof t->hdr_ref))
         plog("tsp: link headers:%s%s%s%s", t->hdr_ua[0] ? " User-Agent " : "", t->hdr_ua, t->hdr_ref[0] ? " Referer " : "", t->hdr_ref);
     t->vod = vod;

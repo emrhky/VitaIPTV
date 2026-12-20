@@ -498,6 +498,8 @@ static const Pair FIXED[] = {
     { "IPv6 address: the Vita has no IPv6", "IPv6 adresi: Vita IPv6 desteklemiyor" }, { "HTTPS support is not built in", "HTTPS desteği bu sürümde yok" },
     { "Connection lost", "Bağlantı koptu" }, { "No data for too long", "Uzun süredir veri gelmiyor" },
     { "Connection lost (the answer was cut short)", "Bağlantı koptu (yanıt yarıda kesildi)" },
+    { "Ends at %s", "Bitiş %s" },   /* 1.2.4z */
+    { "The site wants a browser check first (a robot test): the Vita cannot do it", "Site önce tarayıcı doğrulaması istiyor (robot testi): Vita bunu yapamaz" },   /* 1.2.4z */
     { "Expired", "Süresi dolmuş" }, { "Banned", "Engellenmiş" }, { "Disabled", "Devre dışı" },
 };
 

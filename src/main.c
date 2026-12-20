@@ -333,6 +333,7 @@ static int net_stop_cb(void *ctx) { (void)ctx; poll_cancel(); return net_cancel;
 
 static const char *http_ua;                 /* 1.5.1 (http_get: this User-Agent instead of the app's; NULL = the app's) */
 static const char *http_referer;            /* 1.2.4y (http_get: this Referer, a page inside another; NULL = none) */
+static CioJar *http_jar;                    /* 1.2.4z (http_get: send and keep these cookies; NULL = none) */
 static char *http_final;                    /* 1.2.1 (http_get: the address that answered, after redirects; NULL = not asked) */
 static size_t http_final_cap;
 /* 1.2.4q: the lists and the account's requests over one kept connection (categories, then a category's films, then
@@ -346,6 +347,7 @@ static int http_get_curl(const char *url, const char *user, const char *pass, Me
     CioRequest rq = { url, user, pass, 10, 20, mem_data, net_stop_cb, m };
     rq.ua = http_ua;                                         /* 1.5.1 (web pages: a browser's) */
     rq.referer = http_referer;                               /* 1.2.4y */
+    rq.jar = http_jar;                                       /* 1.2.4z */
     int reused = 0;
     rq.shared = 1;                                           /* 1.2.4r */
     rq.reused = &reused;
@@ -370,6 +372,11 @@ static int http_get_curl(const char *url, const char *user, const char *pass, Me
     if (r < 0 && !hstatus && !m->buf && !strncasecmp(url, "http:", 5)) {      /* (0.6.0: plain http: the system HTTP tries) */
         snprintf(err, errsz, "Connection failed (%s)", e);
         return 1;
+    }
+    if (hstatus >= 400 && e[0]) {                            /* 1.2.4z: a robot test */
+        plog("http: %s", e);
+        snprintf(err, errsz, "%s", e);
+        return -1;
     }
     if (hstatus >= 400) { snprintf(err, errsz, "Server answered HTTP %d", hstatus); return -1; }
     if (m->overflow) { snprintf(err, errsz, "List is too large (over 24 MB)"); return -1; }
@@ -1699,7 +1706,7 @@ int main(void)
                     int g = info_ovl ? TG_NONE : touch_gesture(bar, can_jump, dur);   /* (1.2.4y: not behind the details) */
                     if (g == TG_BOX) { credits_go(); film = film_playing(); fs = play_mode == 2 ? tsp_status() : NULL; }   /* 1.2.4v */
                     else if (g == TG_TAP) osd_until_us = bar ? now : now + 4000;
-                    else if (g == TG_DOUBLE && fs) { tsp_pause(!fs->paused); osd_until_us = now + 4000; }
+                    else if (g == TG_DOUBLE && fs) { pause_after_jump = 0; tsp_pause(!fs->paused); osd_until_us = now + 4000; }
                     else if (g == TG_STEP) {                         /* 1.2.4x: two touches on a side: 10 s that way, more with each touch */
                         int side = touch_step_side;
                         if (seek_target < 0 || step_base_ms < 0 || step_side_on != side) {
@@ -1742,10 +1749,21 @@ int main(void)
                     plog("player: jump to %d s", target / 1000);
                     if (!arch_on) remember_position(cur_channel()->url, target, dur);
                     film_start_ms = target;
+                    int was_paused = fs && fs->paused;
                     play_channel_ex(play_vis, via_proxy);
+                    pause_after_jump = was_paused;                    /* 1.2.4z: it stays paused */
                     fs = tsp_status();
                 }
                 jumped:;
+                if (pause_after_jump) {                              /* 1.2.4z: the landing picture shown, then paused */
+                    if (!film || !fs || fs->state == TSP_ERROR) pause_after_jump = 0;
+                    else if (fs->state == TSP_PLAYING && fs->shown > 0) {
+                        if (!fs->paused) tsp_pause(1);
+                        pause_after_jump = 0;
+                        osd_until_us = now + 4000;
+                        plog("player: paused again after the jump");
+                    }
+                }
                 /* previous / next channel, or film / episode in the list */
                 int zap = return_state == ST_CHANNELS && nvis > 1;
                 int next = (p & SCE_CTRL_DOWN) ? 1 : (p & SCE_CTRL_UP) ? -1 : 0;
@@ -1777,7 +1795,7 @@ int main(void)
                     film = film_playing();
                     fs = play_mode == 2 ? tsp_status() : NULL;
                 }
-                if ((p & SCE_CTRL_CROSS) && fs) tsp_pause(!fs->paused);
+                if ((p & SCE_CTRL_CROSS) && fs) { pause_after_jump = 0; tsp_pause(!fs->paused); }
                 if ((p & SCE_CTRL_START) && return_state != ST_SOURCES) {   /* 0.5.0: favourite (1.1: not a single stream's playlist) */
                     int r = -1;
                     if (section == SEC_LIVE && !in_episodes) r = fav_toggle_channel(vis[play_vis]);

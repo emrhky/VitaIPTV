@@ -645,6 +645,8 @@ static void get_poster(const DlItem *it)
 }
 
 /* 1.3.1: a subtitle file beside the video on the server ("…/123.mkv" -> "…/123.srt"), if there is one */
+static CioJar *g_dl_jar;                /* 1.2.4z: the download's cookies (a web page's video), only on its thread */
+
 static void get_srt(const DlItem *it, const char *url, const char *ua, const char *ref)
 {
     char p[DL_DIR_MAX + 16], su[DL_URL_MAX];
@@ -661,7 +663,7 @@ static void get_srt(const DlItem *it, const char *url, const char *ua, const cha
     MemBuf m = { malloc(4 * 1024 * 1024), 0, 4 * 1024 * 1024 };
     if (!m.b) return;
     CioRequest rq = { su, NULL, NULL, 10, 15, mem_cb, job_stop, &m };
-    rq.ua = ua; rq.referer = ref;
+    rq.ua = ua; rq.referer = ref; rq.jar = g_dl_jar;
     int st = 0;
     char e[96];
     int r = cio_get(&rq, &st, e, sizeof e);
@@ -711,7 +713,7 @@ static int fetch_mem(const char *u, const char *ua, const char *ref, SegBuf *sb,
     sb->n = 0;
     sb->over = 0;
     CioRequest rq = { u, NULL, NULL, 15, 30, seg_cb, job_stop, sb, 0, 0, 0, NULL };
-    rq.ua = ua; rq.referer = ref;
+    rq.ua = ua; rq.referer = ref; rq.jar = g_dl_jar;
     if (fin) { fin[0] = 0; rq.final_url = fin; rq.final_cap = fcap; }
     *st = 0;
     e[0] = 0;
@@ -763,7 +765,8 @@ static const char *hls_run(DlItem *it, const char *dir, const char *url, const c
             free(tb.b); memset(&tb, 0, sizeof tb); snprintf(base, sizeof base, "%s", url);
         }
         if (fr != 0 || st >= 400 || !tb.n) {
-            if (st >= 400) snprintf(eb, sizeof eb, "The server does not give this one (HTTP %d)", st);
+            if (st >= 400 && !strcmp(e, CIO_CHECK_MSG)) snprintf(eb, sizeof eb, "%s", CIO_CHECK_MSG);   /* 1.2.4z */
+            else if (st >= 400) snprintf(eb, sizeof eb, "The server does not give this one (HTTP %d)", st);
             else snprintf(eb, sizeof eb, "Connection lost (%s)", e[0] ? e : "no answer");
             err = eb;
             goto out;
@@ -790,7 +793,8 @@ static const char *hls_run(DlItem *it, const char *dir, const char *url, const c
         }
         if (fr != 0 || st >= 400 || !mb.n) {
             free(mb.b);
-            if (st >= 400) snprintf(eb, sizeof eb, "The server does not give this one (HTTP %d)", st);
+            if (st >= 400 && !strcmp(e, CIO_CHECK_MSG)) snprintf(eb, sizeof eb, "%s", CIO_CHECK_MSG);   /* 1.2.4z */
+            else if (st >= 400) snprintf(eb, sizeof eb, "The server does not give this one (HTTP %d)", st);
             else snprintf(eb, sizeof eb, "Connection lost (%s)", e[0] ? e : "no answer");
             err = eb;
             goto out;
@@ -855,6 +859,11 @@ static const char *hls_run(DlItem *it, const char *dir, const char *url, const c
                 while (net_down() && !g_stop_cur && !g_quit) sceKernelDelayThread(250000);
                 lock(); g_cur_st.netwait = 0; unlock();
                 continue;
+            }
+            if (st >= 400 && !strcmp(e, CIO_CHECK_MSG)) {   /* 1.2.4z: a robot test: asking again does not help */
+                snprintf(eb, sizeof eb, "%s", CIO_CHECK_MSG);
+                err = eb;
+                break;
             }
             if (++tries > 6) {
                 if (st >= 400 && gone_http(st)) snprintf(eb, sizeof eb, "The server does not give this one (HTTP %d)", st);
@@ -952,6 +961,7 @@ static void run_one(const char *dir)
     char vpath[DL_DIR_MAX + 32];
     snprintf(vpath, sizeof vpath, "%s/%s", dir, it->video);
     char url[DL_URL_MAX], ua[256], ref[512];
+    g_dl_jar = url_wants_jar(it->url) ? cio_web_jar() : NULL;   /* 1.2.4z: a web page's video: its cookies */
     url_split_headers(it->url, url, sizeof url, ua, sizeof ua, ref, sizeof ref);
     if (f_size(vpath) <= 0) get_srt(it, url, ua, ref);      /* 1.3.1 (once, before the film) */
     int status = 0, fails = 0, busy = 0, empty = 0, acct_waits = 0;
@@ -987,7 +997,7 @@ static void run_one(const char *dir)
         uint64_t tot = 0;
         j.tot = &tot; j.it = it; j.free_at_start = fr;
         CioRequest rq = { url, NULL, NULL, 15, 30, job_data, job_stop, &j, 1, j.from, 0, &tot };
-        rq.ua = ua; rq.referer = ref;
+        rq.ua = ua; rq.referer = ref; rq.jar = g_dl_jar;
         char fin[DL_URL_MAX];
         rq.final_url = fin; rq.final_cap = sizeof fin; fin[0] = 0;
         char e[96] = "";
@@ -1025,6 +1035,11 @@ static void run_one(const char *dir)
             for (int k = 0; k < 300 && !g_stop_cur && !g_quit; k++) sceKernelDelayThread(100000);   /* (30 s) */
             lock(); g_cur_st.netwait = 0; unlock();
             continue;
+        }
+        if (status >= 400 && !strcmp(e, CIO_CHECK_MSG)) {     /* 1.2.4z: a robot test: said, not asked again */
+            plog("dl: %s (HTTP %d)", e, status);
+            err = CIO_CHECK_MSG;
+            break;
         }
         if (status >= 400) {
             int after_stream = g_stream_end_ms && now_ms_dl() - g_stream_end_ms < 120000;   /* 1.4.1: up to a minute then */

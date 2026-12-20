@@ -61,6 +61,21 @@ static inline int url_split_headers(const char *in, char *url, size_t urlsz, cha
     return 1;
 }
 
+/* 1.2.4z: "Cookies=web" in a link: its requests send and keep the web pages' cookies (curlio's cio_web_jar()) */
+#define URLHDR_JAR "Cookies"
+static inline int url_wants_jar(const char *in)
+{
+    const char *bar = strchr(in, '|');
+    if (!bar) return 0;
+    for (const char *p = bar + 1; *p; ) {
+        if (!strncasecmp(p, URLHDR_JAR "=web", 11) && (p[11] == 0 || p[11] == '&')) return 1;
+        const char *amp = strchr(p, '&');
+        if (!amp) break;
+        p = amp + 1;
+    }
+    return 0;
+}
+
 static inline size_t urlhdr_encode(const char *s, char *out, size_t outsz)
 {
     static const char hex[] = "0123456789ABCDEF";

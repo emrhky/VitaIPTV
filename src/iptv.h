@@ -111,6 +111,10 @@ int  iptv_is_local_path(const char *url);
 int  m3u_parse(const char *text, size_t len, ChannelList *out);
 extern int iptv_headers_dropped;     /* links whose User-Agent/Referer did not fit (they play without them) */
 
+/* 1.2.4z: entries in a list's answer without building it: an Xtream JSON array of objects (json 1), whole; or the
+ * links of an M3U (json 0). -1: not whole (cut or broken) */
+int  iptv_list_check(const char *buf, size_t len, int json);
+
 /* True if the text is an HLS media/master playlist (a single stream, not a channel list). */
 int  m3u_is_hls(const char *text);
 

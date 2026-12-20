@@ -615,6 +615,55 @@ static const char *json_skip_value(const char *p, const char *end)
     return p > q ? p : p + 1;                                /* 1.2.4y: a stray '}' / ']': past it (it stood still: a hang) */
 }
 
+/* 1.2.4z: a refreshed list checked before it is saved over the good copy, without building it (memory: a channel
+ * may be playing): an Xtream answer must be an array of objects, whole to its last ']'; an M3U must have links */
+int iptv_list_check(const char *buf, size_t len, int json)
+{
+    if (!buf) return -1;
+    const char *p = buf, *end = buf + len;
+    while (p < end && ((unsigned char)*p == 0xEF || (unsigned char)*p == 0xBB || (unsigned char)*p == 0xBF)) p++;
+    if (!json) {                                             /* lines: "#EXTINF..." then a link */
+        int n = 0, inf = 0;
+        while (p < end) {
+            const char *nl = memchr(p, '\n', (size_t)(end - p));
+            const char *le = nl ? nl : end;
+            const char *a = skip_ws(p, le);
+            size_t l = (size_t)(le - a);
+            while (l && (a[l - 1] == '\r' || a[l - 1] == ' ' || a[l - 1] == '\t')) l--;
+            if (l >= 7 && !strncasecmp(a, "#EXTINF", 7)) inf = 1;
+            else if (l && (unsigned char)*a > ' ' && *a != '#') {
+                int link = inf;
+                for (size_t i = 0; !link && i + 3 <= l; i++) link = a[i] == ':' && a[i + 1] == '/' && a[i + 2] == '/';
+                if (link) n++;
+                inf = 0;
+            }
+            p = nl ? nl + 1 : end;
+        }
+        return n;
+    }
+    p = skip_ws(p, end);
+    if (p >= end || *p != '[') return -1;
+    p = skip_ws(p + 1, end);
+    int n = 0;
+    if (p < end && *p == ']') return skip_ws(p + 1, end) == end ? 0 : -1;
+    while (p < end) {
+        if (*p != '{') return -1;
+        const char *q = json_skip_value(p, end);
+        if (!q || q[-1] != '}') return -1;
+        n++;
+        p = skip_ws(q, end);
+        if (p >= end) return -1;                             /* (cut before its ']') */
+        if (*p == ',') { p = skip_ws(p + 1, end); continue; }
+        if (*p == ']') {
+            p = skip_ws(p + 1, end);
+            while (p < end && !*p) p++;
+            return p == end ? n : -1;
+        }
+        return -1;
+    }
+    return -1;
+}
+
 typedef struct {
     char name[IPTV_NAME_MAX];
     char cname[IPTV_GROUP_MAX];

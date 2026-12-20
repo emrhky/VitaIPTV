@@ -92,6 +92,7 @@ typedef struct {
     ProbeResult res;
     char url[512];
     char ua[512], ref[512];             /* headers from link|User-Agent=...&Referer=... */
+    CioJar *jar;                        /* 1.2.4z: a web page's video: its cookies */
     char speed[120];                    /* HLS: download speed against what the stream needs */
     volatile int cancel;
     int refs;                           /* UI + thread */
@@ -224,6 +225,7 @@ static int pget(ProbeCtx *c, const char *url, long long from, long long to, PDat
         PgCtx g = { c, fn, ctx };
         CioRequest rq = { url, NULL, NULL, 10, 5, pg_data, pg_stop, &g, from >= 0, from >= 0 ? (uint64_t)from : 0,
                           to >= 0 ? (uint64_t)to : 0, NULL, c->ua, c->ref, NULL, 0 };
+        rq.jar = c->jar;                                     /* 1.2.4z */
         int r = cio_get(&rq, status, err, errsz);
         return r == -2 ? 0 : r;
     }
@@ -494,6 +496,7 @@ int probe_start(const char *url)
     ProbeCtx *c = calloc(1, sizeof *c);
     if (!c) return -1;
     snprintf(c->url, sizeof c->url, "%s", url);
+    if (url_wants_jar(c->url)) c->jar = cio_web_jar();     /* 1.2.4z */
     url_split_headers(c->url, c->url, sizeof c->url, c->ua, sizeof c->ua, c->ref, sizeof c->ref);
     c->res.state = PROBE_RUNNING;
     c->refs = 2;

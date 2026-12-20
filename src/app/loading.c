@@ -448,8 +448,10 @@ static void web_with_headers(const char *video, const char *page, char *out, siz
     int n = snprintf(out, cap, "%s|User-Agent=%s&Referer=%s", video, enc_ua, enc_ref);
     if (n < 0 || (size_t)n >= cap) {                         /* (too long: the Referer only, then nothing) */
         n = snprintf(out, cap, "%s|Referer=%s", video, enc_ref);
-        if (n < 0 || (size_t)n >= cap) snprintf(out, cap, "%s", video);
+        if (n < 0 || (size_t)n >= cap) n = snprintf(out, cap, "%s", video);
     }
+    /* 1.2.4z: the page's cookies go with it (kept in memory: only the mark travels in the link; without room, none) */
+    if (n > 0 && (size_t)n + 13 < cap) snprintf(out + n, cap - (size_t)n, "%s" URLHDR_JAR "=web", strchr(out, '|') ? "&" : "|");
 }
 
 /* a web page: its videos (and those of the pages inside it); what was found and why not goes to webcheck.txt */
@@ -472,6 +474,7 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
     }
     set_stage("Reading the page...");
     http_ua = WEB_UA;                                        /* 1.5.1 */
+    http_jar = cio_web_jar();                                /* 1.2.4z: the site's cookies, as a browser */
     Mem m = {0};
     char herr[160] = "", base[IPTV_URL_MAX] = "";
     http_final = base;                                       /* 1.2.1: links are relative to the address that answered */
@@ -488,6 +491,7 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
     }
     sc->max_depth = 2;                                       /* 1.2.4y: a player page inside an embed page too */
     if (rc == 0) web_scan(m.buf, m.len, base, sc);
+    int robot = rc == 0 ? cio_check_page(m.buf, m.len) : !strcmp(herr, CIO_CHECK_MSG);   /* 1.2.4z */
     if (rf) fprintf(rf, "answer: %s, %u KB; title '%s'; scripts %d, JavaScript player %d, DRM named %d; %d videos, %d inner pages\n",
                     rc == 0 ? "ok" : herr, (unsigned)(m.len >> 10), sc->title, sc->scripts, sc->js_player, sc->drm, sc->n, sc->nframes);
     free(m.buf);
@@ -509,6 +513,7 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
         if (!fbase[0]) snprintf(fbase, sizeof fbase, "%s", fu);
         sc->cur_page = k + 1;
         if (frc == 0) web_scan(fm.buf, fm.len, fbase, sc);
+        if (frc == 0 ? cio_check_page(fm.buf, fm.len) : !strcmp(fe, CIO_CHECK_MSG)) robot = 1;   /* 1.2.4z */
         sc->cur_page = 0;
         if (rf) fprintf(rf, "inner page %s%s: %s, %d videos, %d pages inside\n", fu, from ? " (inside an inner page)" : "",
                         fe[0] ? fe : "ok", sc->n - before, sc->nframes - fbefore);
@@ -553,7 +558,8 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
         if (channel_list_add(out, &c, "pd", vals, 420) == 0) added++;
     }
     if (!added) {
-        snprintf(err, errsz, "%s", web_reason(sc, rc == 0 ? "" : herr, all_bits));
+        if (robot) snprintf(err, errsz, "%s", CIO_CHECK_MSG);   /* 1.2.4z: said plainly, never answered */
+        else snprintf(err, errsz, "%s", web_reason(sc, rc == 0 ? "" : herr, all_bits));
         if (rf) fprintf(rf, "result: nothing to play: %s\n", err);
     } else {
         if (left) snprintf(note, notesz, "%d videos left out (the Vita cannot play them: see webcheck.txt)", left);
@@ -561,6 +567,7 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
     }
     if (rf) fclose(rf);
     http_ua = NULL;
+    http_jar = NULL;
     plog("web: %s: %d videos (%d left out)%s%s", s->url, added, left, added ? "" : ": ", added ? "" : err);
     free(sc);
     return added ? 0 : -1;
@@ -1021,6 +1028,12 @@ static void ref_run(void)
             while (ce && (mc.buf[ce - 1] == ' ' || mc.buf[ce - 1] == '\r' || mc.buf[ce - 1] == '\n' || mc.buf[ce - 1] == '\t' || !mc.buf[ce - 1])) ce--;
             if (!ce || (mc.buf[ce - 1] != ']' && mc.buf[ce - 1] != '}')) { snprintf(rjob.err, sizeof rjob.err, "The server's answer is not a channel list"); goto done; }
         }
+        int cnt = iptv_list_check(ms.buf, ms.len, 1);       /* 1.2.4z: read through before it is saved */
+        if (cnt <= 0) {
+            plog("list: the refreshed answer is %s: the saved copy is kept", cnt < 0 ? "not whole" : "empty");
+            snprintf(rjob.err, sizeof rjob.err, "The server's answer is not a channel list");
+            goto done;
+        }
         CachePart parts[2] = { { "cats", mcb, mc.len }, { "live", ms.buf, ms.len } };
         long off = rjob.have_off ? rjob.srv_off : 0;
         int known = rjob.have_off ? rjob.srv_known : 0;
@@ -1029,6 +1042,11 @@ static void ref_run(void)
         if (ref_get(s->url, s->user, s->pass, &mc) != 0) goto done;
         if (listcache_hash(mc.buf, mc.len) == rjob.h0) { rjob.ok = 1; goto done; }
         if (m3u_is_hls(mc.buf) || (!strstr(mc.buf, "#EXTM3U") && !strstr(mc.buf, "#EXTINF"))) {
+            snprintf(rjob.err, sizeof rjob.err, "The server's answer is not a channel list");
+            goto done;
+        }
+        if (iptv_list_check(mc.buf, mc.len, 0) <= 0) {     /* 1.2.4z: links in it, before it is saved */
+            plog("list: the refreshed answer has no links: the saved copy is kept");
             snprintf(rjob.err, sizeof rjob.err, "The server's answer is not a channel list");
             goto done;
         }

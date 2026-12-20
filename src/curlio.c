@@ -11,6 +11,222 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#else
+#include <sched.h>
+#endif
+
+/* ---- 1.2.4z: a robot test page (a site's "check your browser first"): only told, never answered ---- */
+static int ci_has(const char *b, size_t n, const char *t)
+{
+    size_t k = strlen(t);
+    for (size_t i = 0; i + k <= n; i++) if (!strncasecmp(b + i, t, k)) return 1;
+    return 0;
+}
+
+/* a whole page that is only the test (these never stand on an ordinary page) */
+int cio_check_page(const char *b, size_t n)
+{
+    static const char *const marks[] = {
+        "challenges.cloudflare.com/cdn-cgi", "/cdn-cgi/challenge-platform", "cf_chl_", "cf-chl-",
+        "<title>Just a moment", "<title>Attention Required", "Checking your browser", "Verify you are human",
+        "ddos-guard", "sgcaptcha", "captcha-delivery.com", "/_Incapsula_Resource", NULL
+    };
+    if (!b) return 0;
+    for (int i = 0; marks[i]; i++) if (ci_has(b, n, marks[i])) return 1;
+    return 0;
+}
+
+/* an error answer's page (403/429/503): a robot test box there too (on an ordinary page it may be a comment form's) */
+static __attribute__((unused)) int check_error_page(const char *b, size_t n)
+{
+    static const char *const marks[] = { "cf-turnstile", "challenges.cloudflare.com", "g-recaptcha", "h-captcha",
+                                         "hcaptcha.com", "awswaf", "captcha", NULL };
+    if (cio_check_page(b, n)) return 1;
+    for (int i = 0; marks[i]; i++) if (ci_has(b, n, marks[i])) return 1;
+    return 0;
+}
+
+/* ---- 1.2.4z: the web pages' cookies, as a browser keeps them: memory only (never written to the card), only for
+ * requests that ask for them (CioRequest.jar: the web page type and the videos found in it), each cookie only to
+ * its own site (its host, or its Domain and the hosts under it), its path, and https only when it says Secure ---- */
+#define JAR_MAX 48
+typedef struct {
+    char name[64], value[1024], domain[128], path[128];
+    int host_only, secure;
+    unsigned age;                                            /* (the oldest goes first when it is full) */
+} Cookie;
+struct CioJar {
+    Cookie c[JAR_MAX];
+    int n;
+    unsigned clock;
+    volatile int lock;
+};
+
+static void jar_lock(CioJar *j)
+{
+    while (__sync_lock_test_and_set(&j->lock, 1)) {
+#ifdef __vita__
+        sceKernelDelayThread(500);
+#else
+        sched_yield();
+#endif
+    }
+}
+static void jar_unlock(CioJar *j) { __sync_lock_release(&j->lock); }
+
+static CioJar g_web_jar;
+CioJar *cio_web_jar(void) { return &g_web_jar; }
+void cio_jar_clear(CioJar *j) { if (!j) return; jar_lock(j); j->n = 0; jar_unlock(j); }
+int cio_jar_count(CioJar *j) { if (!j) return 0; jar_lock(j); int n = j->n; jar_unlock(j); return n; }
+
+static void lower_copy(char *out, size_t cap, const char *s, size_t n)
+{
+    if (n >= cap) n = cap - 1;
+    for (size_t i = 0; i < n; i++) out[i] = (char)tolower((unsigned char)s[i]);
+    out[n] = 0;
+}
+
+static int is_ip(const char *h)
+{
+    for (; *h; h++) if (!isdigit((unsigned char)*h) && *h != '.') return 0;
+    return 1;
+}
+
+/* host is d, or under it ("cdn.site.com" under "site.com") */
+static int domain_match(const char *host, const char *d)
+{
+    size_t hl = strlen(host), dl = strlen(d);
+    if (!dl || dl > hl) return 0;
+    if (hl == dl) return !strcmp(host, d);
+    return !is_ip(host) && host[hl - dl - 1] == '.' && !strcmp(host + hl - dl, d);
+}
+
+static int path_match(const char *rpath, const char *cpath)
+{
+    size_t n = strlen(cpath);
+    if (strncmp(rpath, cpath, n)) return 0;
+    return rpath[n] == 0 || cpath[n - 1] == '/' || rpath[n] == '/' || rpath[n] == '?';
+}
+
+/* one "Set-Cookie:" value, from a request to host/path */
+void cio_jar_set(CioJar *j, const char *host_in, const char *rpath, const char *v)
+{
+    if (!j || !host_in || !v) return;
+    char host[128], name[64], value[1024], domain[128] = "", path[128] = "";
+    int secure = 0, del = 0;
+    lower_copy(host, sizeof host, host_in, strlen(host_in));
+    const char *semi = strchr(v, ';');
+    size_t nv = semi ? (size_t)(semi - v) : strlen(v);
+    const char *eq = memchr(v, '=', nv);
+    if (!eq) return;
+    const char *ns = v, *ne = eq;
+    while (ns < ne && (*ns == ' ' || *ns == '\t')) ns++;
+    while (ne > ns && (ne[-1] == ' ' || ne[-1] == '\t')) ne--;
+    if (ne == ns || (size_t)(ne - ns) >= sizeof name) return;
+    memcpy(name, ns, (size_t)(ne - ns));
+    name[ne - ns] = 0;
+    const char *vs = eq + 1, *ve = v + nv;
+    while (vs < ve && (*vs == ' ' || *vs == '\t')) vs++;
+    while (ve > vs && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+    if ((size_t)(ve - vs) >= sizeof value) return;            /* (too big for us: not kept, rather than cut) */
+    memcpy(value, vs, (size_t)(ve - vs));
+    value[ve - vs] = 0;
+    for (const char *a = semi; a && *a; ) {
+        a++;
+        const char *next = strchr(a, ';');
+        size_t al = next ? (size_t)(next - a) : strlen(a);
+        while (al && (*a == ' ' || *a == '\t')) { a++; al--; }
+        const char *aeq = memchr(a, '=', al);
+        size_t kn = aeq ? (size_t)(aeq - a) : al;
+        while (kn && (a[kn - 1] == ' ' || a[kn - 1] == '\t')) kn--;
+        const char *av = aeq ? aeq + 1 : a + al;
+        size_t avn = aeq ? al - (size_t)(av - a) : 0;
+        while (avn && (*av == ' ' || *av == '\t')) { av++; avn--; }
+        while (avn && (av[avn - 1] == ' ' || av[avn - 1] == '\t' || av[avn - 1] == '\r')) avn--;
+        if (kn == 6 && !strncasecmp(a, "Domain", 6) && avn) {
+            if (*av == '.') { av++; avn--; }
+            lower_copy(domain, sizeof domain, av, avn);
+        } else if (kn == 4 && !strncasecmp(a, "Path", 4) && avn && *av == '/' && avn < sizeof path) {
+            memcpy(path, av, avn);
+            path[avn] = 0;
+        } else if (kn == 6 && !strncasecmp(a, "Secure", 6)) secure = 1;
+        else if (kn == 7 && !strncasecmp(a, "Max-Age", 7) && avn) {
+            if (*av == '-' || *av == '0') del = 1;          /* (0 or less: remove it) */
+        } else if (kn == 7 && !strncasecmp(a, "Expires", 7) && avn) {
+            for (size_t i = 0; i + 4 <= avn; i++)           /* (a date in the past, as sites remove one: the year) */
+                if (isdigit((unsigned char)av[i]) && isdigit((unsigned char)av[i + 1]) && isdigit((unsigned char)av[i + 2]) &&
+                    isdigit((unsigned char)av[i + 3]) && (i + 4 == avn || !isdigit((unsigned char)av[i + 4]))) {
+                    if (atoi(av + i) < 2020) del = 1;
+                    break;
+                }
+        }
+        a = next;
+    }
+    int host_only = !domain[0];
+    if (host_only) snprintf(domain, sizeof domain, "%s", host);
+    else if (!strchr(domain, '.') || !domain_match(host, domain)) return;   /* (another site's, or a whole ".com": refused) */
+    if (!path[0]) {                                           /* (the request's folder) */
+        const char *q = rpath && rpath[0] == '/' ? rpath : "/";
+        size_t l = strcspn(q, "?#");
+        while (l > 1 && q[l - 1] != '/') l--;
+        if (l > 1) l--;                                       /* ("/a/b" -> "/a"; "/a" -> "/") */
+        if (l >= sizeof path) l = sizeof path - 1;
+        memcpy(path, q, l);
+        path[l] = 0;
+    }
+    jar_lock(j);
+    int at = -1;
+    for (int i = 0; i < j->n; i++)
+        if (!strcmp(j->c[i].name, name) && !strcmp(j->c[i].domain, domain) && !strcmp(j->c[i].path, path)) { at = i; break; }
+    if (del) {
+        if (at >= 0) { j->c[at] = j->c[j->n - 1]; j->n--; }
+        jar_unlock(j);
+        return;
+    }
+    if (at < 0) {
+        if (j->n < JAR_MAX) at = j->n++;
+        else {                                                /* (full: the one set longest ago makes room) */
+            at = 0;
+            for (int i = 1; i < j->n; i++) if (j->c[i].age < j->c[at].age) at = i;
+        }
+    }
+    Cookie *c = &j->c[at];
+    snprintf(c->name, sizeof c->name, "%s", name);
+    snprintf(c->value, sizeof c->value, "%s", value);
+    snprintf(c->domain, sizeof c->domain, "%s", domain);
+    snprintf(c->path, sizeof c->path, "%s", path);
+    c->host_only = host_only;
+    c->secure = secure;
+    c->age = ++j->clock;
+    jar_unlock(j);
+}
+
+/* the "Cookie:" value for a request ("" none); 0, or -1 when they do not all fit in out */
+int cio_jar_header(CioJar *j, int tls, const char *host_in, const char *rpath, char *out, size_t cap)
+{
+    if (cap) out[0] = 0;
+    if (!j || !host_in || cap < 2) return 0;
+    char host[128];
+    lower_copy(host, sizeof host, host_in, strlen(host_in));
+    const char *p = rpath && rpath[0] == '/' ? rpath : "/";
+    size_t o = 0;
+    int r = 0;
+    jar_lock(j);
+    for (int i = 0; i < j->n; i++) {
+        const Cookie *c = &j->c[i];
+        if (c->secure && !tls) continue;
+        if (c->host_only ? strcmp(host, c->domain) : !domain_match(host, c->domain)) continue;
+        if (!path_match(p, c->path)) continue;
+        size_t need = strlen(c->name) + 1 + strlen(c->value) + (o ? 2 : 0);
+        if (o + need + 1 > cap) { r = -1; continue; }
+        o += (size_t)snprintf(out + o, cap - o, "%s%s=%s", o ? "; " : "", c->name, c->value);
+    }
+    jar_unlock(j);
+    return r;
+}
 
 #ifdef HAVE_TLS
 #include <errno.h>
@@ -682,6 +898,35 @@ static int body_read(Body *b, uint8_t *buf, size_t len)
 
 int cio_available(void) { return 1; }
 
+/* 1.2.4z: an error answer (403/429/503) that is a robot test: the header Cloudflare sets, or a test page (its first
+ * 64 KB read; the connection is closed after an error answer anyway) */
+static int check_answer(Conn *cp, const char *hdrs, uint8_t *pend, size_t npend)
+{
+    char val[256];
+    if (header(hdrs, "cf-mitigated", val, sizeof val) && strstr(val, "challenge")) return 1;
+    if (header(hdrs, "Content-Type", val, sizeof val) && !strstr(val, "html")) return 0;
+    Body b;
+    memset(&b, 0, sizeof b);
+    b.c = cp;
+    b.pend = pend;
+    b.npend = npend;
+    b.left = -1;
+    if (header(hdrs, "Transfer-Encoding", val, sizeof val) && strstr(val, "chunked")) b.chunked = 1;
+    else if (header(hdrs, "Content-Length", val, sizeof val)) b.left = atoll(val);
+    size_t cap = 65536, n = 0;
+    char *page = malloc(cap + 1);
+    if (!page) return 0;
+    while (n < cap) {
+        int r = body_read(&b, (uint8_t *)page + n, cap - n);
+        if (r <= 0) break;
+        n += (size_t)r;
+    }
+    page[n] = 0;
+    int is = check_error_page(page, n);
+    free(page);
+    return is;
+}
+
 void cio_init(void)
 {
     psa_crypto_init();                  /* TLS 1.3 uses PSA */
@@ -887,6 +1132,11 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
         rq_add(req, sizeof req, &k, "\r\nUser-Agent: %s\r\nAccept: */*\r\nConnection: %s\r\n",
                       rq->ua && rq->ua[0] ? rq->ua : NET_UA, kp || pk >= 0 ? "keep-alive" : "close");
         if (rq->referer && rq->referer[0]) rq_add(req, sizeof req, &k, "Referer: %s\r\n", rq->referer);
+        if (rq->jar) {                                       /* 1.2.4z: the site's own cookies (memory only) */
+            char ck[2048];
+            cio_jar_header(rq->jar, tls, host, path, ck, sizeof ck);
+            if (ck[0]) rq_add(req, sizeof req, &k, "Cookie: %s\r\n", ck);
+        }
         if (rq->user && rq->user[0] && redirect == 0) {
             snprintf(auth, sizeof auth, "%s:%s", rq->user, rq->pass ? rq->pass : "");
             b64(auth, enc, sizeof enc);
@@ -940,6 +1190,20 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
             break;
         }
         *status = code;
+        if (rq->jar) {                                       /* 1.2.4z: what the site sets (redirects too, as a browser) */
+            for (const char *l = strstr((char *)hb, "\r\n"); l; l = strstr(l + 2, "\r\n")) {
+                const char *s = l + 2;
+                if (strncasecmp(s, "Set-Cookie:", 11)) continue;
+                s += 11;
+                while (*s == ' ' || *s == '\t') s++;
+                size_t vl = strcspn(s, "\r\n");
+                char cv[1536];
+                if (vl >= sizeof cv) continue;
+                memcpy(cv, s, vl);
+                cv[vl] = 0;
+                cio_jar_set(rq->jar, host, path, cv);
+            }
+        }
         if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && header((char *)hb, "Location", val, sizeof val)) {
             char next[HLS_URL_MAX];
             hls_resolve(url, val, -1, next, sizeof next);
@@ -948,6 +1212,14 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
             continue;
         }
         if (rq->final_url && rq->final_cap) snprintf(rq->final_url, rq->final_cap, "%s", url);
+        if ((code == 403 || code == 429 || code == 503) && check_answer(cp, (char *)hb, (uint8_t *)eoh + 4,
+                                                                      hl - (size_t)((uint8_t *)eoh + 4 - hb))) {
+            /* 1.2.4z: the site's robot test: said plainly (not tried again, never answered) */
+            DROP_CP();
+            snprintf(err, errsz, "%s", CIO_CHECK_MSG);
+            ret = 0;
+            break;
+        }
         if (code == 403 && rq->shared && !tried403 && !stopped(rq)) {   /* 1.2.4r: once more on a new connection */
             DROP_CP();
             tried403 = 1;

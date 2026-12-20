@@ -23,6 +23,20 @@ void     cio_pool_close(void);
 void     cio_pool_keep(int on);              /* 0: none kept open after a request (while a video plays) */
 int      cio_pool_open(void);                /* 1.2.4r: connections made to an earlier address (its lookup failed) */
 
+/* 1.2.4z: cookies as a browser keeps them, in memory only (never on the card) and only for the requests given one
+ * (CioRequest.jar): each goes only to its own site and path, and to https only when it says Secure */
+typedef struct CioJar CioJar;
+CioJar *cio_web_jar(void);              /* the web page type's: its pages, their inner pages and the videos found */
+void cio_jar_clear(CioJar *j);
+int  cio_jar_count(CioJar *j);
+void cio_jar_set(CioJar *j, const char *host, const char *path, const char *set_cookie);   /* one Set-Cookie value */
+int  cio_jar_header(CioJar *j, int tls, const char *host, const char *path, char *out, size_t cap);   /* -1: not all fit */
+
+/* 1.2.4z: a site's robot test ("check your browser first"). cio_get answers an error status (403/429/503) that is
+ * one with err = CIO_CHECK_MSG (the status kept); the app only says so, it never tries to pass it */
+#define CIO_CHECK_MSG "The site wants a browser check first (a robot test): the Vita cannot do it"
+int  cio_check_page(const char *page, size_t n);     /* the page is such a test */
+
 /* called with every piece of the body; return non-zero to stop the transfer */
 typedef int (*CioData)(void *ctx, const uint8_t *data, size_t len);
 /* polled while waiting; return non-zero to abort (e.g. the player is stopping) */
@@ -45,6 +59,7 @@ typedef struct {
     CioKeep *keep;                      /* 1.2.4p: NULL = one connection a request ("Connection: close") as before */
     int shared;                         /* 1.2.4r: the server's one connection, shared by the app's threads (not keep) */
     int *reused;                        /* 1.2.4r: out, may be NULL: it went over an open connection */
+    CioJar *jar;                        /* 1.2.4z: NULL = no cookies (as before); else sent and kept */
 } CioRequest;
 
 int  cio_available(void);

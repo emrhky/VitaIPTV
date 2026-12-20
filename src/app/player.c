@@ -968,9 +968,12 @@ static void credits_check(int pos, int dur, int paused)
 /* 1.2.4y: a new opening (another channel, a film, a jump): the next-episode box goes (X on a box left from the
  * last episode started the old next one and took the new film as watched); leaving the player: the mark of the
  * touches and the episode's credits state too (opened again later, its box comes again) */
+static int pause_after_jump;                /* 1.2.4z: a jump made while paused: paused again at its first picture */
+
 static void player_marks_reset(int leaving)
 {
     credits_box_hide();
+    pause_after_jump = 0;                                    /* (another opening: never paused by an old jump) */
     if (!leaving) return;                                    /* (a jump's reopening keeps its mark on the screen) */
     step_mark_until = 0;
     step_base_ms = -1;
@@ -1284,6 +1287,14 @@ static void draw_tsp_screen(int osd)
                 snprintf(nr, sizeof nr, T("Next: %s (%s)"), guide_str(&guide, gp[k + 1].title), c2);
                 sp.time_note_r = nr;
             }
+        } else if (dur > 0 && pos < dur) {                   /* 1.2.4z: when it ends, if watched on from here */
+            static char en[48];
+            char c[16];
+            int at = seek_target >= 0 ? seek_target : pos;
+            if (at > dur) at = dur;
+            clock_of(now_unix() + (dur - at + 999) / 1000, c, sizeof c);
+            snprintf(en, sizeof en, T("Ends at %s"), c);
+            sp.time_note_r = en;
         }
     }
     if (now_ms() < film_note_until) { sp.stats1 = film_note; osd = 1; }   /* a short note (live TV too) */
