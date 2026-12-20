@@ -486,23 +486,32 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
                                                               * inside the folder (the user's aaa-archive) */
         if (last && !strchr(last, '.') && !strchr(last, '?') && strlen(base) + 1 < sizeof base) strcat(base, "/");
     }
+    sc->max_depth = 2;                                       /* 1.2.4y: a player page inside an embed page too */
     if (rc == 0) web_scan(m.buf, m.len, base, sc);
     if (rf) fprintf(rf, "answer: %s, %u KB; title '%s'; scripts %d, JavaScript player %d, DRM named %d; %d videos, %d inner pages\n",
                     rc == 0 ? "ok" : herr, (unsigned)(m.len >> 10), sc->title, sc->scripts, sc->js_player, sc->drm, sc->n, sc->nframes);
     free(m.buf);
-    for (int k = 0; rc == 0 && k < sc->nframes && !net_cancel; k++) {   /* one step into the pages shown inside it */
+    /* the pages shown inside it (1.2.4y: and those inside them: two steps), each asked as a browser does, with
+     * the page it is in as its Referer (embedded players answered 403 without it) */
+    for (int k = 0; rc == 0 && k < sc->nframes && !net_cancel; k++) {
         char fu[IPTV_URL_MAX], fe[160] = "";
         snprintf(fu, sizeof fu, "%s", sc->frames[k]);
+        int from = sc->frame_from[k];
         Mem fm = {0};
-        int before = sc->n;
+        int before = sc->n, fbefore = sc->nframes;
         char fbase[IPTV_URL_MAX] = "";
         http_final = fbase;
         http_final_cap = sizeof fbase;
+        http_referer = from ? sc->frames[from - 1] : base;
         int frc = http_get(fu, NULL, NULL, &fm, fe, sizeof fe);
         http_final = NULL;
+        http_referer = NULL;
         if (!fbase[0]) snprintf(fbase, sizeof fbase, "%s", fu);
+        sc->cur_page = k + 1;
         if (frc == 0) web_scan(fm.buf, fm.len, fbase, sc);
-        if (rf) fprintf(rf, "inner page %s: %s, %d videos\n", fu, fe[0] ? fe : "ok", sc->n - before);
+        sc->cur_page = 0;
+        if (rf) fprintf(rf, "inner page %s%s: %s, %d videos, %d pages inside\n", fu, from ? " (inside an inner page)" : "",
+                        fe[0] ? fe : "ok", sc->n - before, sc->nframes - fbefore);
         free(fm.buf);
     }
     int vbits[WEB_MAX_VIDEOS] = {0}, all_bits = 0, checked = 0;
@@ -511,7 +520,10 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
         checked++;
         Mem hm = {0};
         char he[160] = "";
-        if (http_get(sc->v[k].url, NULL, NULL, &hm, he, sizeof he) == 0) { vbits[k] = web_hls_check(hm.buf, hm.len); all_bits |= vbits[k]; }
+        http_referer = sc->v[k].page ? sc->frames[sc->v[k].page - 1] : s->url;   /* (1.2.4y: as it will be asked) */
+        int hrc = http_get(sc->v[k].url, NULL, NULL, &hm, he, sizeof he);
+        http_referer = NULL;
+        if (hrc == 0) { vbits[k] = web_hls_check(hm.buf, hm.len); all_bits |= vbits[k]; }
         else if (rf) fprintf(rf, "playlist %s: %s\n", sc->v[k].url, he);
         free(hm.buf);
     }
@@ -534,7 +546,8 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
         if (playable > 1 && !v->title[0]) snprintf(c.name, sizeof c.name, "%.80s (%d)", t, added + 1);
         else snprintf(c.name, sizeof c.name, "%s", t);
         snprintf(c.group, sizeof c.group, "%s", s->name);
-        web_with_headers(v->url, s->url, c.url, sizeof c.url);   /* 1.5.1: as a browser, from the page */
+        web_with_headers(v->url, v->page ? sc->frames[v->page - 1] : s->url, c.url, sizeof c.url);   /* 1.5.1: as a browser, from the page
+                                                             * (1.2.4y: the inner page it was found in) */
         c.kind = v->kind == WV_FILE ? CH_FILM : CH_LIVE;     /* (HLS plays as a stream: no jumps) */
         const char *vals[2] = { sc->poster, sc->plot };
         if (channel_list_add(out, &c, "pd", vals, 420) == 0) added++;
@@ -997,7 +1010,17 @@ static void ref_run(void)
         const char *mcb = mc.buf ? mc.buf : "";
         if (listcache_hash(mcb, mc.len) == rjob.h0 && listcache_hash(ms.buf, ms.len) == rjob.h1) { rjob.ok = 1; goto done; }
         const char *p = skip_ws(ms.buf, ms.len, &left);
-        if (!left || *p != '[') { snprintf(rjob.err, sizeof rjob.err, "The server's answer is not a channel list"); goto done; }
+        size_t e = ms.len;                                   /* 1.2.4y: and it ends as a list does (a cut or broken */
+        while (e && (ms.buf[e - 1] == ' ' || ms.buf[e - 1] == '\r' || ms.buf[e - 1] == '\n' || ms.buf[e - 1] == '\t' || !ms.buf[e - 1])) e--;
+        if (!left || *p != '[' || !e || ms.buf[e - 1] != ']') {   /* answer is not saved over the good copy) */
+            snprintf(rjob.err, sizeof rjob.err, "The server's answer is not a channel list");
+            goto done;
+        }
+        if (mc.buf) {
+            size_t ce = mc.len;
+            while (ce && (mc.buf[ce - 1] == ' ' || mc.buf[ce - 1] == '\r' || mc.buf[ce - 1] == '\n' || mc.buf[ce - 1] == '\t' || !mc.buf[ce - 1])) ce--;
+            if (!ce || (mc.buf[ce - 1] != ']' && mc.buf[ce - 1] != '}')) { snprintf(rjob.err, sizeof rjob.err, "The server's answer is not a channel list"); goto done; }
+        }
         CachePart parts[2] = { { "cats", mcb, mc.len }, { "live", ms.buf, ms.len } };
         long off = rjob.have_off ? rjob.srv_off : 0;
         int known = rjob.have_off ? rjob.srv_known : 0;

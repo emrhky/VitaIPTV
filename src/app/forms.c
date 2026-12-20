@@ -660,7 +660,7 @@ static void draw_form(void)
             "5.1 films and channels: the voices louder in the stereo mix.",
             "Speakers: wider stereo, less of the deep bass they cannot play, clearer voices. Headphones: more natural stereo, and 5.1 sound around you. Auto: headphones when they are plugged in.",
             "When 40 percent of an episode is watched, the next ones are downloaded. An account with one connection downloads after you stop watching.",
-            "In the player: a touch shows or hides the bar, drag the time line to jump, two touches pause.",
+            "In the player: a touch shows or hides the bar, drag the time line to jump; in a film two touches on the left / right third go 10 s back / ahead, in the middle they pause.",
             "Plays what the Vita cannot (HEVC, 1080i, AC-3...) through tools/vita_iptv_proxy.py on a PC.",
             "The server's address, e.g. http://192.168.1.20:8090",
             "Checks that the server answers.",

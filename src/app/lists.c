@@ -222,7 +222,6 @@ static void vod_open_list(int recent)
         last_n[recent ? 1 : 0][films ? 1 : 0] = chans.count;
     }
 }
-static void vod_open_favorites(void) { vod_open_list(0); }
 
 /* after a film / series favourite or a watched one changed (not while one plays): the rows, their counts, the
  * stars; an open Favorites / Recently Watched is made again on the same row */
@@ -684,7 +683,7 @@ static void load_sources(void)
                   "# .m3u files copied into ux0:data/VitaIPTV/ also appear automatically.\n", f);
             fclose(f);
         }
-        set_status_keep("Press Square to add your first playlist.");
+        set_status_keep("Press Square to add a playlist you are allowed to use.");
         nsources = 0;
         add_local_files();
         mylist_source_sync();                                /* 1.1 */
@@ -697,7 +696,7 @@ static void load_sources(void)
     load_order();                                            /* 1.1 */
     add_local_files();
     mylist_source_sync();                                    /* 1.1 */
-    if (src_real_count() == 0) set_status_keep("Press Square to add your first playlist.");
+    if (src_real_count() == 0) set_status_keep("Press Square to add a playlist you are allowed to use.");
     else status[0] = 0;
     sort_sources();
     sel = scroll = 0;

@@ -103,7 +103,7 @@ static void draw_sources(void)
     const UiHint *h = src_sorting ? (src_held >= 0 ? HMH : HMV) : H;
     int nh = src_sorting ? (src_held >= 0 ? NH(HMH) : NH(HMV)) : NH(H);
     ScrList l = { "Vita IPTV", T(src_sorting ? "Reorder playlists" : "Playlists"), right, nsources, sel, &scroll, src_row, NULL,
-                  T("No playlists yet: press Square to add one"), h, nh, status, status_err };
+                  T("No playlists yet: press Square to add one you are allowed to use"), h, nh, status, status_err };
     l.status = foot_line(&l.status_err);                     /* 1.5.2: the download when there is no note */
     scr_list(&l);
     if (src_ask) scr_confirm(T("Save the new order?"), NULL);

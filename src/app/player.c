@@ -415,9 +415,11 @@ static void ext_subs_load(const char *url, int film)
     tsp_set_ext_subs(next_subs ? ext_subs : NULL, next_subs);
 }
 
+static void player_marks_reset(int leaving);
 static void play_channel_ex(int vi, int use_proxy)
 {
     net_keeps_close();                                       /* 1.2.4q */
+    player_marks_reset(0);                                   /* 1.2.4y: no box / mark of the last one over this one */
     play_vis = vi;
     got_frame = 0;
     play_hot = 0;
@@ -709,6 +711,7 @@ static int film_playing(void) { return play_mode == 2 && nvis && (cur_channel()-
 
 static int film_scrub;               /* a stick is held sideways: the jump point moves */
 static unsigned scrub_t0, scrub_last;
+static int scrub_base = -1, scrub_dir, scrub_pad;   /* 1.2.4y: where a push began, its way, by the D-pad (a short one: 10 s) */
 static int probe_return_ms;          /* a film goes on here after the stream analysis */
 
 static int film_length(void)
@@ -962,6 +965,18 @@ static void credits_check(int pos, int dur, int paused)
     cr_box_ci = nci;
     cr_box_until = now + CR_BOX_MS;
 }
+/* 1.2.4y: a new opening (another channel, a film, a jump): the next-episode box goes (X on a box left from the
+ * last episode started the old next one and took the new film as watched); leaving the player: the mark of the
+ * touches and the episode's credits state too (opened again later, its box comes again) */
+static void player_marks_reset(int leaving)
+{
+    credits_box_hide();
+    if (!leaving) return;                                    /* (a jump's reopening keeps its mark on the screen) */
+    step_mark_until = 0;
+    step_base_ms = -1;
+    cr_url[0] = 0;
+}
+
 static void credits_go(void)
 {
     if (cr_box_ci < 0 || cr_box_ci >= chans.count) { credits_box_hide(); return; }

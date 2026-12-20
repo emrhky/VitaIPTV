@@ -885,6 +885,7 @@ static int dl_queue_items(const int *cis, int n)
 }
 
 /* 1.2.4u: the next episodes queued in the background (see dl_auto_next) */
+#define AJ_HAVE 128                      /* 1.2.4y: the downloads of a series looked at (48 before: later episodes again) */
 static struct {
     volatile int state;                      /* 0 idle, 1 running, 2 done (dl_aj_done takes it) */
     SceUID th;
@@ -898,19 +899,39 @@ static struct {
     char series[128], series_id[24], cur_dir[DL_DIR_MAX], poster[512];
     int nhave;
     DlItem cur;                              /* (the playing one: its series' details for the next ones) */
-    char have[48][DL_URL_MAX];               /* (the series' episodes in Downloads already: not again) */
-    char have_dir[48][DL_DIR_MAX];           /* 1.2.4w: ... their folders (the id found by name: into all of them) */
+    char have[AJ_HAVE][DL_URL_MAX];          /* (the series' episodes in Downloads already: not again) */
+    char have_dir[AJ_HAVE][DL_DIR_MAX];      /* 1.2.4w: ... their folders (the id found by name: into all of them) */
 } g_aj;
 
 /* 1.2.4v: mode 1 in the background: the series' id (the old downloads have none: by its name in the account's
  * series), its episodes, the next ones after season / episode that are not in Downloads */
 /* 1.2.4x: the account's API from the background: a 403 is asked again 4 times, 2.5 s apart (the provider of the
  * 1.2.4w log answered 403 now and then, the list loader got 200 at its fifth try; this gave up at the first) */
+/* 1.2.4y: its own request, not http_get's: that one stops on the list loader's O (net_cancel, which stayed set
+ * after a cancelled load: every lookup said "Cancelled"), read the buttons from this thread and used the main
+ * thread's User-Agent / redirect slots */
+static int dl_aj_stop(void *ctx) { (void)ctx; return 0; }
+static int dl_aj_get1(const char *url, Mem *m, char *err, size_t errsz)
+{
+    if (!cio_available()) return http_get(url, NULL, NULL, m, err, errsz);
+    CioRequest rq = { url, NULL, NULL, 10, 20, mem_data, dl_aj_stop, m };
+    rq.shared = 1;                                           /* (the server's one kept connection, as the lists) */
+    int st = 0;
+    char e[96];
+    int r = cio_get(&rq, &st, e, sizeof e);
+    plog("http: GET %.5s -> status %d, %u KB (next episode)", url, st, (unsigned)(m->len / 1024));
+    if (st >= 400) { snprintf(err, errsz, "Server answered HTTP %d", st); return -1; }
+    if (m->overflow) { snprintf(err, errsz, "List is too large (over 24 MB)"); return -1; }
+    if (r < 0) { snprintf(err, errsz, "Connection failed (%s)", e); return -1; }
+    if (!m->buf) { snprintf(err, errsz, "Empty answer"); return -1; }
+    return 0;
+}
+
 static int dl_aj_get(const char *url, Mem *m, char *err, size_t errsz)
 {
     for (int k = 0;; k++) {
         memset(m, 0, sizeof *m);
-        if (http_get(url, NULL, NULL, m, err, errsz) == 0) {
+        if (dl_aj_get1(url, m, err, errsz) == 0) {
             if (k) plog("dl: next episode: the server answered at try %d", k + 1);
             return 0;
         }
@@ -921,33 +942,53 @@ static int dl_aj_get(const char *url, Mem *m, char *err, size_t errsz)
     }
 }
 
+static int dl_aj_episodes(const char *id, ChannelList *el, char *err, size_t errsz)
+{
+    char act[64], url[1024];
+    Mem m = { 0 };
+    snprintf(act, sizeof act, "get_series_info&series_id=%s", id);
+    if (xtream_api_url(&g_aj.src, act, url, sizeof url)) { snprintf(err, errsz, "the address"); return -1; }
+    if (dl_aj_get(url, &m, err, errsz)) return -1;
+    xtream_parse_episodes(m.buf, m.len, &g_aj.src, el);
+    free(m.buf);
+    return 0;
+}
+
 static void dl_aj_lookup(void)
 {
     char url[1024], err[96] = "the address";
     Mem m = { 0 };
+    ChannelList el; channel_list_init(&el);
     if (!g_aj.series_id[0]) {
+        /* 1.2.4y: only the series of that name are taken from the answer (the whole account's list parsed was 35-45 MB
+         * beside a playing film), and with more than one of that name the one whose episodes hold the playing one */
         if (xtream_api_url(&g_aj.src, "get_series", url, sizeof url) || dl_aj_get(url, &m, err, sizeof err)) {
             plog("dl: next episode: the account's series did not come (%s)", err); g_aj.err = 1; return;
         }
+        char folded[160];
+        iptv_fold(g_aj.series, folded, sizeof folded);
         ChannelList sl; channel_list_init(&sl);
-        xtream_parse_series(m.buf, m.len, &g_aj.src, NULL, 0, &sl);
+        xtream_parse_vod_match(m.buf, m.len, &g_aj.src, NULL, 0, &sl, 1, folded, 40);
         free(m.buf); memset(&m, 0, sizeof m);
-        for (int i = 0; i < sl.count && !g_aj.series_id[0]; i++)
-            if (!strcasecmp(sl.items[i].name, g_aj.series) && strlen(sl.items[i].url) < sizeof g_aj.series_id)
-                snprintf(g_aj.series_id, sizeof g_aj.series_id, "%s", sl.items[i].url);
-        plog("dl: next episode: \"%s\" %s among %d series of the account", g_aj.series, g_aj.series_id[0] ? "found" : "not found", sl.count);
+        char ids[4][24];
+        int nid = 0;
+        for (int i = 0; i < sl.count && nid < 4; i++)
+            if (!strcasecmp(sl.items[i].name, g_aj.series) && sl.items[i].url[0] && strlen(sl.items[i].url) < sizeof ids[0])
+                snprintf(ids[nid++], sizeof ids[0], "%s", sl.items[i].url);
         channel_list_free(&sl);
-        if (!g_aj.series_id[0]) { g_aj.err = 2; return; }
+        plog("dl: next episode: \"%s\": %d series of that name in the account", g_aj.series, nid);
+        for (int k = 0; k < nid && !g_aj.series_id[0]; k++) {
+            if (dl_aj_episodes(ids[k], &el, err, sizeof err)) { plog("dl: next episode: the series' episodes did not come (%s)", err); continue; }
+            int has = nid == 1;                              /* (one of that name: it; more: the one with the playing episode) */
+            for (int i = 0; i < el.count && !has; i++) has = !strcmp(el.items[i].url, g_aj.cur.url);
+            if (has) snprintf(g_aj.series_id, sizeof g_aj.series_id, "%s", ids[k]);
+            else { channel_list_free(&el); channel_list_init(&el); }
+        }
+        if (!g_aj.series_id[0]) { plog("dl: next episode: the series was not found by its name"); g_aj.err = 2; channel_list_free(&el); return; }
         g_aj.found_id = 1;
+    } else if (dl_aj_episodes(g_aj.series_id, &el, err, sizeof err)) {
+        plog("dl: next episode: the series' episodes did not come (%s)", err); g_aj.err = 1; channel_list_free(&el); return;
     }
-    char act[64];
-    snprintf(act, sizeof act, "get_series_info&series_id=%s", g_aj.series_id);
-    if (xtream_api_url(&g_aj.src, act, url, sizeof url) || dl_aj_get(url, &m, err, sizeof err)) {
-        plog("dl: next episode: the series' episodes did not come (%s)", err); g_aj.err = 1; return;
-    }
-    ChannelList el; channel_list_init(&el);
-    xtream_parse_episodes(m.buf, m.len, &g_aj.src, &el);
-    free(m.buf);
     int ls = g_aj.season, le = g_aj.episode;                 /* the smallest season / episode after the last one */
     for (int guard = 0; g_aj.n < g_aj.want && g_aj.n < 2 && guard <= el.count; guard++) {
         int best = -1, bs = 0, be = 0;
@@ -1002,7 +1043,8 @@ static int dl_aj_main(SceSize args, void *argp)
             int w = 0;
             for (int h = 0; h < g_aj.nhave; h++) {
                 DlItem x;
-                if (g_aj.have_dir[h][0] && dl_info_read(&x, g_aj.have_dir[h]) == 0 && !x.series_id[0]) {
+                if (g_aj.have_dir[h][0] && dl_info_read(&x, g_aj.have_dir[h]) == 0 && !x.series_id[0] && x.done) {   /* (1.2.4y: not one
+                                                         * still coming: the download thread writes its info.txt too) */
                     snprintf(x.series_id, sizeof x.series_id, "%s", g_aj.series_id);
                     if (dl_info_write(&x) == 0) w++;
                 }
@@ -1094,7 +1136,7 @@ static void dl_auto_next_local(const DlItem *cur, int n)
     g_aj.season = cur->season;
     g_aj.episode = cur->episode;
     g_aj.cur = *cur;
-    for (int j = 0; j < dln && g_aj.nhave < 48; j++)
+    for (int j = 0; j < dln && g_aj.nhave < AJ_HAVE; j++)
         if (dlv[j].kind == 'E' && !strcmp(dlv[j].series, cur->series)) {
             if (!g_aj.series_id[0] && dlv[j].series_id[0])   /* 1.2.4w: another of its downloads knows the id */
                 snprintf(g_aj.series_id, sizeof g_aj.series_id, "%s", dlv[j].series_id);

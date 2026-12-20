@@ -220,6 +220,23 @@ static void dev_open_screen(void)
 }
 
 /* 1.3.2: a video file deleted (with its own .srt files and its "continue from" point); a download: all of it */
+/* 1.2.4y: the part of a subtitle file's name between the video's name and ".srt" is its own: nothing ("Film.srt")
+ * or a language, maybe marked forced / sdh ("Film.tr.srt", "Film_en.srt", "Film.en.forced.srt"). Another video's
+ * subtitles ("Alien.Directors.Cut.srt" next to "Alien.mkv") are not deleted with it. */
+static int dev_own_sub(const char *mid, const char *ext)
+{
+    if (mid == ext) return 1;
+    if (*mid != '.' && *mid != '_') return 0;
+    mid++;
+    int n = 0;
+    while (mid + n < ext && isalpha((unsigned char)mid[n])) n++;
+    if (n < 2 || n > 3) return 0;
+    mid += n;
+    if (mid == ext) return 1;
+    return (ext - mid == 7 && !strncasecmp(mid, ".forced", 7)) || (ext - mid == 4 && !strncasecmp(mid, ".sdh", 4)) ||
+           (ext - mid == 3 && !strncasecmp(mid, ".hi", 3));
+}
+
 static void dev_delete(void)
 {
     char p[700];
@@ -248,7 +265,7 @@ static void dev_delete(void)
                 memset(&e, 0, sizeof e);
                 while (sceIoDread(d, &e) > 0) {
                     const char *x = strrchr(e.d_name, '.');
-                    if (x && !strcasecmp(x, ".srt") && !strncasecmp(e.d_name, base, bl) && (e.d_name[bl] == '.' || e.d_name[bl] == '_')) {
+                    if (x && !strcasecmp(x, ".srt") && !strncasecmp(e.d_name, base, bl) && dev_own_sub(e.d_name + bl, x)) {
                         char sp[760];
                         dev_join(sp, sizeof sp, dev_path, e.d_name);
                         sceIoRemove(sp);
