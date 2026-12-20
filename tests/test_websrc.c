@@ -165,6 +165,28 @@ static void pages(void)
              "<iframe src=\"about:blank\"></iframe>", "https://site.example/p");
     assert(s->nframes == 2 && !strcmp(s->frames[0], "https://player.example/embed/42") && !strcmp(s->frames[1], "https://site.example/e/2"));
     assert(s->n == 1 && !strcmp(s->v[0].url, "https://v.example/f.mp4"));
+    /* 1.2.4y: frames inside frames: looked into two steps deep when asked, each frame knows the page it came from */
+    s = scan("<iframe src=\"https://embed.example/e/1\"></iframe>", "https://site.example/p");
+    assert(s->nframes == 1 && s->frame_from[0] == 0);
+    s->max_depth = 2;
+    s->cur_page = 1;
+    const char *f1 = "<iframe src=\"/player/9\"></iframe><video src=\"/v.mp4\"></video>", *f2 = "<iframe src=\"/x/3\"></iframe>";
+    web_scan(f1, strlen(f1), "https://embed.example/e/1", s);
+    assert(s->nframes == 2 && !strcmp(s->frames[1], "https://embed.example/player/9") && s->frame_from[1] == 1);
+    assert(s->n == 1 && s->v[0].page == 1);
+    s->cur_page = 2;                                         /* (two steps deep: no third) */
+    web_scan(f2, strlen(f2), "https://embed.example/player/9", s);
+    assert(s->nframes == 2);
+    /* 1.2.4y: addresses given to a JavaScript player plainly (no extension, escaped JSON, an HLS type); pictures,
+     * scripts and subtitles named the same way are not videos */
+    s = scan("<script>jwplayer('p').setup({ file: \"https://cdn.example/hls/abc/index?token=1\", image: \"https://cdn.example/p.jpg\" });"
+             "var cfg = {\"sources\":[{\"src\":\"https:\\/\\/cdn2.example\\/v\\/master.m3u8?x=1\",\"type\":\"application/x-mpegURL\"}],"
+             "\"tracks\":[{\"file\":\"https://cdn.example/sub.vtt\"}], \"poster\": \"https://cdn.example/thumb.jpg\"};"
+             "player.src = 'https://cdn3.example/stream/playlist?id=7'; var mp4 = \"https://cdn4.example/files/42\";</script>",
+             "https://site.example/watch");
+    for (int i = 0; i < s->n; i++) printf("  player %d: %s (%d)\n", i, s->v[i].url, s->v[i].kind);
+    assert(has(s, "https://cdn.example/hls/abc/index?token=1", WV_HLS) && has(s, "https://cdn2.example/v/master.m3u8?x=1", WV_HLS) &&
+           has(s, "https://cdn3.example/stream/playlist?id=7", WV_HLS) && has(s, "https://cdn4.example/files/42", WV_FILE) && s->n == 4);
     /* 1.5.1: a folder's list of files (links), the W3Schools page (MP4 + Ogg: the Ogg one left out) */
     s = scan("<pre><a href=\"../\">../</a>\n<a href=\"Big%20Buck%20Bunny.mp4\">Big Buck Bunny.mp4</a>\n"
              "<a href=\"trailer_480p.mov?x=1\">t</a>\n<a href=\"old.webm\">old</a>\n<a href=\"notes.txt\">notes</a></pre>",

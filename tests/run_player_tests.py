@@ -189,8 +189,31 @@ sh(f"ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=50 -f lav
    f"-i sine=frequency=440:sample_rate=48000 -t 10 -c:v libx264 -preset ultrafast -profile:v main -bf 2 -b-pyramid none -refs 2 "
    f"-g 50 -b:v 1500k -maxrate 1500k -bufsize 750k -x264-params nal-hrd=vbr:pic-struct=1 -pix_fmt yuv420p "
    f"-c:a aac -f mpegts {T}/hls/timing50.ts")
+# 1.2.4y: segments whose continuity counters start again where the last segment's ended (a packager that counts
+# each segment on its own): the first packet of each segment looks like a repeat of the last one; it carries the
+# start of the keyframe and must not be left out
+segs = sorted(f for f in os.listdir(f"{T}/hls") if f.startswith("seg") and f.endswith(".ts"))
+last_cc = {}
+for n, f in enumerate(segs):
+    b = bytearray(open(f"{T}/hls/{f}", "rb").read())
+    first = {}
+    for o in range(0, len(b) - 187, 188):
+        pid = ((b[o + 1] & 0x1F) << 8) | b[o + 2]
+        if pid not in first: first[pid] = b[o + 3] & 0x0F
+    delta = {pid: (last_cc[pid] - c) % 16 if pid in last_cc else 0 for pid, c in first.items()}
+    for o in range(0, len(b) - 187, 188):
+        pid = ((b[o + 1] & 0x1F) << 8) | b[o + 2]
+        b[o + 3] = (b[o + 3] & 0xF0) | (((b[o + 3] & 0x0F) + delta[pid]) % 16)
+        last_cc[pid] = b[o + 3] & 0x0F
+    open(f"{T}/hls/cc{n:03d}.ts", "wb").write(bytes(b))
+open(f"{T}/hls/cc.m3u8", "w").write(open(f"{T}/hls/index.m3u8").read().replace("seg", "cc"))
 live = open(f"{T}/hls/index.m3u8").read().replace("#EXT-X-ENDLIST", "").replace("#EXT-X-PLAYLIST-TYPE:VOD\n", "")
 open(f"{T}/hls/live.m3u8", "w").write(live)
+# a live playlist that lists a whole day (~900 KB, more than the player's 512 KB buffer): 15000 old segments
+# that are not there any more, then the real ones; the player has to start at the end, not hours back
+i = live.index("#EXTINF")
+old = "".join(f"#EXTINF:6.00000,\narchive/master_1080_primary_20261013_{n:05d}.ts\n" for n in range(15000))
+open(f"{T}/hls/live_long.m3u8", "w").write(live[:i] + old + live[i:])
 VSRC = ("-f lavfi -i testsrc2=size=640x360:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 12 "
         "-c:v libx264 -bf 2 -g 25 -keyint_min 25 -sc_threshold 0 -pix_fmt yuv420p -c:a aac -ac 2")
 sh(f"ffmpeg -loglevel error -y {VSRC} {T}/film.mp4")

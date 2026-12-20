@@ -180,6 +180,22 @@ int main(void)
     assert(xtream_parse_live("[]", 2, &xs, cats, nc, &xl) == 0);
     assert(xtream_parse_live("", 0, &xs, cats, nc, &xl) == 0);
     channel_list_free(&xl);
+    {   /* 1.2.4y: a stray '}' or ']' in an answer: no endless loop (it froze the whole app), the rest still read */
+        const char *h1 = "[{\"category_id\":\"1\",\"category_name\":\"A\"}},{\"category_id\":\"2\",\"category_name\":\"B\"}]";
+        assert(xtream_parse_categories(h1, strlen(h1), cats, 8) == 2);
+        const char *h2 = "[{\"category_id\":\"1\"},}]";
+        assert(xtream_parse_categories(h2, strlen(h2), cats, 8) == 1);
+        const char *h3 = "{\"episodes\":{\"1\":[{\"id\":\"1\",\"episode_num\":1,\"season\":1}},{\"id\":\"2\",\"episode_num\":2,\"season\":1}]}}";
+        channel_list_init(&xl);
+        assert(xtream_parse_episodes(h3, strlen(h3), &xs, &xl) == 2);
+        channel_list_free(&xl);
+        char deep[4096] = "{\"episodes\":";                /* "[[[[...": not deeper than 4 levels (the stack) */
+        for (int i = 0; i < 3000; i++) strcat(deep, "[");
+        channel_list_init(&xl);
+        assert(xtream_parse_episodes(deep, strlen(deep), &xs, &xl) == 0);
+        channel_list_free(&xl);
+        nc = xtream_parse_categories(cj, strlen(cj), cats, 8);   /* (as before for what follows) */
+    }
 
     /* search: Turkish letters and case are folded */
     char f[128];
@@ -273,11 +289,13 @@ int main(void)
     assert(!strcmp(T_msg("The Vita decoder gives no picture for this stream (37 errors). The transcoding server can play it"),
                    "Vita çözücüsü bu yayından görüntü vermiyor (37 hata). Dönüştürme sunucusuyla izlenebilir"));
     assert(!strcmp(T("Favorites"), "Favoriler") && !strcmp(T("Added to favorites"), "Favorilere eklendi"));
-    assert(!strcmp(T_msg("1920x1080 is above the Vita decoder limit (720p)"), "1920x1080, Vita çözücüsünün sınırının (720p) üstünde"));
+    assert(!strcmp(T_msg("3840x2160 is above the Vita decoder limit (1080p)"), "3840x2160, Vita çözücüsünün sınırının (1080p) üstünde"));
     assert(!strcmp(T_msg("1920x1080 is above 720p"), "1920x1080, 720p üstünde"));
     assert(!strcmp(T_msg("1080p decoder could not start (0x80620003), see log.txt"), "1080p çözücü başlatılamadı (0x80620003), log.txt'ye bakın"));
     assert(!strcmp(T_msg("Account in use: 1 of 1 connections (channels may not open)"), "Hesap kullanımda: 1 / 1 bağlantı (kanallar açılmayabilir)"));
-    assert(!strcmp(T_msg("Account Expired"), "Hesap durumu: Expired"));
+    assert(!strcmp(T_msg("Account Expired"), "Hesap durumu: Süresi dolmuş"));   /* (1.2.4y: the state too) */
+    assert(!strcmp(T_msg("Connection failed (Could not connect to the server (no answer))"), "Bağlantı kurulamadı (Sunucuya bağlanılamadı (yanıt yok))"));
+    assert(!strcmp(T_msg("Failed: %s"), "Başarısız: %s"));
     assert(!strcmp(T_msg("Connection failed (0x80431068)"), "Bağlantı kurulamadı (0x80431068)"));
     assert(!strcmp(T_msg("Audio mpeg_audio: not supported"), "Ses mpeg_audio: desteklenmiyor"));
     assert(!strcmp(T_msg("Failed: Out of memory"), "Başarısız: Bellek yetersiz"));       /* the inner text is translated too */

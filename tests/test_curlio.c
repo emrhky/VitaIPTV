@@ -288,6 +288,18 @@ race:
         assert(cio_pool_open() >= 1);
         cio_pool_close();
         assert(cio_pool_open() == 0);
+        {   /* 1.2.4y: an answer cut short (closed before its Content-Length, or in the middle of a chunk): an error, not
+             * a success (a list cut short was kept as whole) */
+            const char *cut[2] = { "/cut", "/chkcut" };
+            for (int k = 0; k < 2; k++) {
+                snprintf(ku, sizeof ku, "https://127.0.0.1:%d%s", port, cut[k]);
+                memset(&ca, 0, sizeof ca);
+                r = cio_get(&rs, &status, err, sizeof err);
+                printf("%s: r=%d status %d, %s\n", cut[k], r, status, err);
+                assert(r < 0 && status == 200 && strstr(err, "cut short"));
+            }
+            cio_pool_close();
+        }
         snprintf(ku, sizeof ku, "https://localhost:%d/small", port);   /* (a name: looked up, then kept) */
         memset(&ca, 0, sizeof ca);
         r = cio_get(&rs, &status, err, sizeof err);

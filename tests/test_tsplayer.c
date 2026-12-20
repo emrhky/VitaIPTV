@@ -18,6 +18,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
 
 static int g_own_http;                      /* 0.6.0: "own socket (http)" was logged */
 static int g_net_slow, g_net_fast;          /* 0.6.0: "the network is slower than the film" / "the network is fast" */
@@ -422,6 +423,29 @@ static Run play(const char *path, double max_s)
     assert(!lib_open && !dec_open && mock_live_blocks == 0 && mock_mapped == 0 && unmaps_open == 0);   /* everything released */
     assert(!alib_open && !adec_open && ports_open == 0);
     return r;
+}
+
+/* a live playlist that moves on by one 1 s segment a second; segments #0..#5 are there, later ones answer 404
+ * (as when a CDN token expires: the playlist keeps coming, its segments do not) */
+static const char *dead_path;
+static volatile int dead_stop;
+static void *dead_writer(void *arg)
+{
+    (void)arg;
+    double t0 = now_s();
+    char tmp[600];
+    snprintf(tmp, sizeof tmp, "%s.tmp", dead_path);
+    while (!dead_stop) {
+        int k = (int)(now_s() - t0);
+        FILE *f = fopen(tmp, "w");
+        if (!f) break;
+        fprintf(f, "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:%d\n", k);
+        for (int i = k; i < k + 3; i++) fprintf(f, "#EXTINF:1.0,\nd%03d.ts\n", i);
+        fclose(f);
+        rename(tmp, dead_path);
+        usleep(100000);
+    }
+    return NULL;
 }
 
 static void show(const char *name, const Run *r)
@@ -1946,10 +1970,14 @@ hls:
     {
         static char names[64][32], paths[64][512];
         int k = 0;
-        const char *pl[] = { "master.m3u8", "index.m3u8", "live.m3u8", "master2.m3u8", "master3.m3u8" };
-        for (int i = 0; i < 5; i++) { snprintf(names[k], 32, "%s", pl[i]); snprintf(paths[k], 512, "%s/%s", argv[16], pl[i]); k++; }
+        const char *pl[] = { "master.m3u8", "index.m3u8", "live.m3u8", "master2.m3u8", "master3.m3u8", "live_long.m3u8", "cc.m3u8" };
+        for (int i = 0; i < 7; i++) { snprintf(names[k], 32, "%s", pl[i]); snprintf(paths[k], 512, "%s/%s", argv[16], pl[i]); k++; }
         for (int i = 0; i < 20 && k < 63; i++) {
             snprintf(names[k], 32, "seg%03d.ts", i); snprintf(paths[k], 512, "%s/seg%03d.ts", argv[16], i);
+            FILE *f = fopen(paths[k], "rb"); if (!f) break; fclose(f); k++;
+        }
+        for (int i = 0; i < 20 && k < 63; i++) {             /* 1.2.4y: the same with counters that start again */
+            snprintf(names[k], 32, "cc%03d.ts", i); snprintf(paths[k], 512, "%s/cc%03d.ts", argv[16], i);
             FILE *f = fopen(paths[k], "rb"); if (!f) break; fclose(f); k++;
         }
         mock_http_reset();
@@ -1960,6 +1988,12 @@ hls:
         printf("               %d HTTP requests\n", mock_http_requests);
         assert(r.st.state == TSP_ENDED && r.changes >= 130 && r.st.audio_frames > 200 && r.synced && r.nonmono == 0 && r.w == 1280);
         assert(!r.st.hls_hd);                                /* 1080p option off: no switch offered */
+        /* 1.2.4y: each segment's first packet has the counter its last one had: not a repeat, its keyframe plays */
+        {
+            Run rc = play("http://example.invalid/tv/cc.m3u8", 12);
+            show("hls cc again", &rc);
+            assert(rc.st.state == TSP_ENDED && rc.changes >= r.changes - 3 && rc.nonmono == 0);
+        }
         /* 1080p option on: 720p first, the switch is offered; switched to 1080p, whose playlist is gone here,
          * it falls back to the 720p variant */
         tsp_set_options(1, 720);
@@ -2001,6 +2035,31 @@ hls:
         show("hls live", &r);
         printf("               %d HTTP requests\n", mock_http_requests);
         assert(r.changes >= 40 && r.changes <= 110 && r.st.state != TSP_ERROR && mock_http_requests >= 5);
+        /* live, a playlist longer than the buffer (a day of old segments first): the newest ones still play */
+        r = play("http://example.invalid/tv/live_long.m3u8", 6);
+        show("hls live long", &r);
+        assert(r.changes >= 40 && r.st.state != TSP_ERROR && r.w == 1280);
+        /* live, and its segments stop coming while the playlist goes on (an expired CDN token): an error after
+         * 3 target durations + 15 s, not a frozen picture for ever */
+        {
+            static char dn[8][32], dp[8][512], dpl[512];
+            int q = 0;
+            snprintf(dpl, sizeof dpl, "%s/dead.m3u8", argv[16]);
+            mock_http_reset();
+            snprintf(dn[q], 32, "dead.m3u8"); snprintf(dp[q], 512, "%s", dpl); q++;
+            for (int i = 0; i < 6; i++) { snprintf(dn[q], 32, "d%03d.ts", i); snprintf(dp[q], 512, "%s/seg%03d.ts", argv[16], i); q++; }
+            for (int i = 0; i < q; i++) { mock_http_map[i][0] = dn[i]; mock_http_map[i][1] = dp[i]; }
+            dead_path = dpl;
+            dead_stop = 0;
+            pthread_t dw;
+            assert(pthread_create(&dw, NULL, dead_writer, NULL) == 0);
+            usleep(200000);
+            r = play("http://example.invalid/tv/dead.m3u8", 35);
+            dead_stop = 1;
+            pthread_join(dw, NULL);
+            show("hls live dead", &r);
+            assert(r.changes >= 60 && r.st.state == TSP_ERROR && strstr(r.st.msg, "HTTP 404"));
+        }
         /* 0.4.0: the address in the list redirects to another server and path (Star TV); the playlist's short
          * names are relative to the address that answered. 0.3.0 asked the first server: HTTP 404. */
         {

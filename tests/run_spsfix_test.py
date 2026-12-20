@@ -19,6 +19,12 @@ open(f"{T}/novui.h264", "wb").write(strip(open(f"{T}/x.h264", "rb").read()))
 
 print(out(f"{T}/tsf {T}/x.h264 {T}/x_fix.h264").strip())
 assert open(f"{T}/x.h264", "rb").read() == open(f"{T}/x_fix.h264", "rb").read(), "a stream with the restriction changed"
+# 1.2.4y: a stream tagged BT.709 (video_signal_type in the VUI: 4 bits, then colour description): read 5 bits, the
+# rest of the VUI was misread, its restriction not seen and the SPS "fixed" (changed) for nothing
+sh(f"ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=25 -t 2 -c:v libx264 -profile:v main -bf 2 -refs 2 "
+   f"-g 50 -pix_fmt yuv420p -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv {T}/c.h264")
+print(out(f"{T}/tsf {T}/c.h264 {T}/c_fix.h264").strip())
+assert open(f"{T}/c.h264", "rb").read() == open(f"{T}/c_fix.h264", "rb").read(), "a BT.709 stream with the restriction changed"
 res = out(f"{T}/tsf {T}/novui.h264 {T}/fix.h264").strip(); print(res)
 import re
 m = re.search(r"sps (\d+), changed (\d+), reorder (\d+)", res)

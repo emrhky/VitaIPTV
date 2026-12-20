@@ -41,6 +41,13 @@ class H(BaseHTTPRequestHandler):
             for k in range(0, len(small), 2000):
                 blk = small[k:k + 2000]; self.wfile.write(b"%x\r\n" % len(blk) + blk + b"\r\n")
             self.wfile.write(b"0\r\n\r\n")
+        elif self.path == "/cut":                           # 1.2.4y: says 5000 bytes, closes after 2000
+            self.send_response(200); self.send_header("Content-Length", "5000"); self.end_headers(); self.wfile.write(small[:2000])
+            self.close_connection = True
+        elif self.path == "/chkcut":                        # 1.2.4y: chunked, closed in the middle of a chunk
+            self.send_response(200); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
+            self.wfile.write(b"%x\r\n" % 2000 + small[:1000])
+            self.close_connection = True
         elif self.path == "/close":                         # says so: not kept
             self.send_response(200); self.send_header("Content-Length", "2"); self.send_header("Connection", "close"); self.end_headers(); self.wfile.write(b"ok")
         elif self.path == "/held":                          # 1.2.4r: a request that takes a while (another waits)

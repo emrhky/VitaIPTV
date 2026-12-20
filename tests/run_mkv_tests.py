@@ -97,6 +97,30 @@ check(dec.returncode == 0 and not dec.stderr.strip(), "laced: output does not de
 check(open(f"{T}/laced.audio", "rb").read() != b"", "laced: no output")
 print(f"  {blocks} laced blocks (Xiph/EBML alternating), {i['audio_frames']} of {len(frames)} frames recovered, {i['aac_rate']} Hz {i['aac_channels']} ch")
 
+print("== EBML lacing with sizes that wrap around (a broken file): the block is dropped, the rest plays")
+# 255 sizes A, A+D, A+2D, ... (each a valid 8-byte EBML number) whose sum wraps around 2^64 to just 191 bytes:
+# "pos + total > n" let the block through and the first frame went out with a size of ~2^56 bytes (on the Vita,
+# with a 32-bit size_t, much smaller sizes wrap the same way)
+M64 = 2 ** 64
+for T_ in range(1, 5000):
+    R_ = T_ * pow(255, -1, M64) % M64                      # 255 A + 32385 D = 255 (A + 127 D) = T_ (mod 2^64)
+    D_ = min(R_ // 127, 2 ** 55 - 1); A_ = R_ - 127 * D_
+    if 0 <= A_ <= 2 ** 56 - 2: break
+assert (sum(A_ + k * D_ for k in range(255)) - T_) % M64 == 0
+bad = bytes([0x81]) + (0).to_bytes(2, "big") + bytes([0x86, 255]) + vint(A_) + vint(D_ + 2 ** 55 - 1) * 254 + bytes(T_ + 64)
+cl = b""
+for k in range(0, 16, 4):
+    flag, head = lace_xiph(frames[k:k+4])
+    if k == 8: cl += b"\x1F\x43\xB6\x75" + bytes([0x01] + [0xFF] * 7) + uint(b"\xE7", int(k * ms_per)) + el(b"\xA3", bad)
+    blk = bytes([0x81]) + (0).to_bytes(2, "big", signed=True) + bytes([0x80 | flag]) + head + b"".join(frames[k:k+4])
+    cl += b"\x1F\x43\xB6\x75" + bytes([0x01] + [0xFF] * 7) + uint(b"\xE7", int(k * ms_per)) + el(b"\xA3", blk)
+open(f"{T}/badlace.mkv", "wb").write(el(b"\x1A\x45\xDF\xA3", el(b"\x42\x82", b"matroska")) + b"\x18\x53\x80\x67"
+                                     + bytes([0x01] + [0xFF] * 7) + info_el + tracks + cl)
+r = sh(f"{T}/tsinfo {T}/badlace.mkv", check=False)
+i = dict(l.partition("=")[::2] for l in r.stdout.splitlines())
+check(r.returncode == 0 and i.get("audio_frames") == "16", f"badlace: exit {r.returncode}, {i.get('audio_frames')} audio frames (want 16) {r.stderr[-600:]}")
+print(f"  sizes {A_:#x} + k * {D_:#x}, sum {T_} after wrapping: exit {r.returncode}, {i.get('audio_frames')} frames")
+
 print("== text subtitles (0.7.0)")
 def cues(path, *a):
     out = []
