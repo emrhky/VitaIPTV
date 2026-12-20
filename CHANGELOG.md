@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.4z (test)
+- **Web pages: cookies as in a browser.** The cookies a site sets (on its page, a redirect or an inner page) go with
+  its inner pages, its playlists, segments and video files, and their downloads: some sites give the video only with
+  the page's session cookie (a 403 before). Kept in memory only, never on the card; each goes only to its own site
+  and path, and to https only when it says so. Only for the *Web page* type (lists and accounts are unchanged).
+- **A robot test is said plainly.** When a site answers with a browser check (Cloudflare Turnstile, "Just a
+  moment...", a captcha page) the app says so instead of "Server answered HTTP 403", and does not ask again. The app
+  does not try to pass such a check.
+- **Film bar: when it ends** (the clock time if watched on from here).
+- **A jump made while paused stays paused** (it started playing before): the picture at the new point shows, then
+  it pauses.
+- **A refreshed list is read through before it is saved** over the good copy: an Xtream answer must be a whole
+  list of channels, an M3U must have links. An empty or broken answer keeps the saved copy.
+- HLS: "segments come slower than they play" is measured over the last three segments together. The log line
+  said "the stream needs 108 KB/s" beside "came at 596 KB/s" from one segment alone, and one slow segment beside
+  fast ones could take a smaller picture size for nothing.
+
 ## 1.2.4y (test)
 - **Fixes from a review of the whole code before 1.3:**
   - An Xtream answer with a stray `}` or `]` froze the whole app for good (its list parser stood still on it), and

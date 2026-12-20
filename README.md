@@ -24,7 +24,8 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
 - **Streams:** MPEG-TS over HTTP, **HLS (.m3u8)** live and on-demand, **HTTP-FLV**, MKV, MP4, AVI, MPEG-PS / VCD.
 - **Films and series (Xtream):** opening an Xtream playlist asks for *Live TV*, *Films* or *Series*. Films and
   episodes (MKV, MP4 and TS files) can be paused and jumped through, and the app remembers where you stopped
-  (*Continue from 41:10* the next time).
+  (*Continue from 41:10* the next time). The film bar shows when the film ends if watched on from there, and a
+  jump made while paused stays paused.
 - **Series:** watched episodes get a tick, and opening a series selects the episode left half-watched (or the one
   after the last finished one). When an episode ends, *Next episode in 5 s* shows in the corner (X: now, O: stay).
   Near the end of an episode, when the picture turns to its credits, a small *Next episode* box shows at the bottom
@@ -141,8 +142,11 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
 - **Web page:** a playlist of the type *Web page* lists the videos written in a page (`<video>`, the page's video
   data, `.mp4` / `.m3u8` addresses in it, addresses given plainly to a JavaScript player such as JW Player or
   Video.js, links to video files, and the pages shown inside it, two steps deep, each asked with the page it is in
-  as its Referer). JavaScript does not run on the Vita: a site that makes its video only then, or hides or protects
-  its address, gives nothing, and the app says why (also: DRM, DASH, H.265, WebM / Ogg). A page to try it with:
+  as its Referer). The cookies the site sets go with its inner pages and its videos, as in a browser; they are
+  kept in memory only (never written to the memory card), each only for its own site. JavaScript does not run on
+  the Vita: a site that makes its video only then, or hides or protects its address, gives nothing, and the app
+  says why (also: DRM, DASH, H.265, WebM / Ogg). A site that first wants a browser check (a robot test) is told
+  as such; the app does not try to pass it. A page to try it with:
   `https://www.w3schools.com/html/html5_video.asp`. `ux0:data/VitaIPTV/webcheck.txt` lists what the last page gave. **Only for pages whose videos
   you may watch this way.**
 - **Search:** Square shows the last five searches first (and *New search...*).
