@@ -965,7 +965,18 @@ static int ref_get(const char *url, const char *user, const char *pass, Mem *m)
     CioRequest rq = { url, user, pass, 10, 20, mem_data, ref_stop_cb, m };
     int st = 0;
     char e[96];
+    uint64_t wire = 0;
+    rq.gzip = !no_gzip;                                      /* 1.2.5 */
+    rq.wire = &wire;
     int r = cio_get(&rq, &st, e, sizeof e);
+    if (r == CIO_ERR_GZIP && !rjob.cancel && !ref_quit) {
+        no_gzip = 1;
+        free(m->buf);
+        memset(m, 0, sizeof *m);
+        rq.gzip = 0;
+        r = cio_get(&rq, &st, e, sizeof e);
+    }
+    if (wire && r == 0) plog("list: gzip: %u KB came for %u KB", (unsigned)(wire / 1024), (unsigned)(m->len / 1024));
     if (rjob.cancel || ref_quit) { snprintf(rjob.err, sizeof rjob.err, "Cancelled"); return -1; }
     if (st >= 400) { snprintf(rjob.err, sizeof rjob.err, "Server answered HTTP %d", st); return -1; }
     if (m->overflow) { snprintf(rjob.err, sizeof rjob.err, "List is too large (over 24 MB)"); return -1; }

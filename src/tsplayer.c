@@ -403,6 +403,7 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     unsigned xcfg_gen;                  /* the demuxer's audio_cfg_gen last sent (reader thread) */
     int asw_rate, asw_ch;               /* ... the format it was opened for (the stream's channels) */
     /* 1.2: 5.1 AAC on the Vita's own decoder (type 0x1008; aac51.h) */
+    int sbr, sbr_off;                   /* 1.2.5: the AAC decoder was opened with SBR; it failed so here: without */
     int alib_type;                      /* the sceAudiodec library opened (0x1005 AAC, 0x1008 multichannel AAC) */
     int hw51;                           /* actrl decodes 5.1 (0x1008): mixed down here */
     int16_t *dmx51;                     /* stereo mixed down from 0x1008's output */
@@ -3372,8 +3373,17 @@ static void audio_disable(Tsp *t, const char *fmt, ...)
 
 #define AUDIODEC_AAC51 0x1008                                /* 1.2: multichannel AAC (VNZBench) */
 
+/* 1.2.5: HE-AAC: a low rate core (up to 24 kHz here) with "SBR" data that gives the upper half of the sound, twice the
+ * rate; v2 sends one channel and makes stereo of it. The stream does not say so before its frames do, and the Vita's
+ * decoder only uses that data when it was opened with isSbr (firmware analysis): so every low rate stream is opened
+ * so, with two channels (one: v2 would lose its stereo), and what comes out tells: 2048 samples a frame = HE-AAC,
+ * 1024 = plain AAC at its own rate, as before. */
+#define SBR_CORE_MAX 24000
+static int g_sbr_refused;               /* the Vita refused such a decoder: not tried again */
+
 static int audio_open(Tsp *t, int rate, int ch)
 {
+    int sbr = ch <= 2 && rate <= SBR_CORE_MAX && !t->sbr_off && !g_sbr_refused;
     int r, type = ch == 6 ? AUDIODEC_AAC51 : SCE_AUDIODEC_TYPE_AAC;
     if (t->alib && t->alib_type != type) { sceAudiodecTermLibrary(t->alib_type); t->alib = 0; }
     if (!t->alib) {
@@ -3390,9 +3400,11 @@ static int audio_open(Tsp *t, int rate, int ch)
     memset(&t->ainfo, 0, sizeof t->ainfo);
     t->ainfo.aac.size = sizeof t->ainfo.aac;
     t->ainfo.aac.isAdts = 1;
-    t->ainfo.aac.ch = (SceUInt32)ch;
+    t->ainfo.aac.ch = (SceUInt32)(sbr ? 2 : ch);
     t->ainfo.aac.samplingRate = (SceUInt32)rate;
-    t->ainfo.aac.isSbr = 0;
+    t->ainfo.aac.isSbr = (SceUInt32)sbr;
+    t->sbr = 0;
+    t->st.audio_he = 0;
     memset(t->ainfo51, 0, sizeof t->ainfo51);
     t->ainfo51[0] = 0x18;
     t->ainfo51[1] = 1;
@@ -3405,10 +3417,17 @@ static int audio_open(Tsp *t, int rate, int ch)
     r = sceAudiodecCreateDecoder(&t->actrl, type);
     plog("tsp: sceAudiodecCreateDecoder %s %d Hz %d ch -> 0x%08X (max ES %u, max PCM %u)", type == AUDIODEC_AAC51 ? "AAC 5.1" : "AAC",
          rate, ch, (unsigned)r, (unsigned)t->actrl.maxEsSize, (unsigned)t->actrl.maxPcmSize);
+    if (r < 0 && sbr) {                                      /* (as before 1.2.5) */
+        plog("tsp: the AAC decoder does not open with SBR: without it");
+        g_sbr_refused = 1;
+        return audio_open(t, rate, ch);
+    }
     if (r < 0) return r;
+    t->sbr = sbr;
     t->adec = 1;
     uint32_t es = t->actrl.maxEsSize ? t->actrl.maxEsSize : SCE_AUDIODEC_AAC_MAX_ES_SIZE;
     uint32_t pcm = t->actrl.maxPcmSize ? t->actrl.maxPcmSize : SCE_AUDIODEC_AAC_MAX_SAMPLES * 2 * (uint32_t)ch;
+    if (sbr && pcm < 2048 * 2 * 2) pcm = 2048 * 2 * 2;
     t->aes = memalign(SCE_AUDIODEC_ALIGNMENT_SIZE, SCE_AUDIODEC_ROUND_UP(es));
     t->apcm = memalign(SCE_AUDIODEC_ALIGNMENT_SIZE, SCE_AUDIODEC_ROUND_UP(pcm));
     if (!t->aes || !t->apcm) return -1;
@@ -3524,6 +3543,21 @@ static void aacsw_frame(void *ctx, const int16_t *pcm, int samples, int rate, in
     audio_out(t, t->a52pcm, samples, rate, ch, pts);
 }
 
+/* 1.2.5: a frame without its SBR data (damaged, or the encoder left it out) while HE-AAC plays: made as long and as
+ * wide as the others (each sample twice, the second halfway to the next), so the sound output stays as it is */
+static void sbr_widen(int16_t *p, int n, int ch, int out_ch)
+{
+    static int16_t in[1024 * 2];                             /* (only the sound's thread) */
+    if (n > 1024 || ch > 2) return;
+    memcpy(in, p, (size_t)n * (size_t)ch * 2u);
+    for (int i = 0; i < n; i++)
+        for (int c = 0; c < out_ch; c++) {
+            int k = ch == 2 ? c : 0, a = in[i * ch + k], b = i + 1 < n ? in[(i + 1) * ch + k] : a;
+            p[i * 2 * out_ch + c] = (int16_t)a;
+            p[(i * 2 + 1) * out_ch + c] = (int16_t)((a + b) / 2);
+        }
+}
+
 /* one ADTS frame's channel configuration that only the software decoder plays (3 .. 7: 3.0 up to 7.1) */
 static int aac_needs_sw(int ch) { return ch >= 3 && ch <= 7; }
 
@@ -3567,7 +3601,7 @@ static void audio_packet(Tsp *t, Pkt *p)
         t->aparam_new = 0;
         audio_close(t);
         int hw = 0;
-        if (ch == 6 && !g51_off && out_rate_ok(rate)) {                  /* 1.2: 5.1 on the Vita's decoder */
+        if (ch == 6 && !g51_off && out_rate_ok(rate) && (rate > SBR_CORE_MAX || !a52_aac_available())) {   /* (1.2.5: a low rate may be HE-AAC: FFmpeg) */                  /* 1.2: 5.1 on the Vita's decoder */
             if (audio_open(t, rate, 6) >= 0) {
                 hw = t->hw51 = 1;
                 plog("tsp: AAC %d Hz, 5.1: the Vita's decoder (0x1008), mixed down to stereo", rate);
@@ -3611,6 +3645,12 @@ static void audio_packet(Tsp *t, Pkt *p)
     if (r < 0) {
         t->st.audio_errors++;
         if (t->st.audio_errors <= 5) plog("tsp: audio decode error 0x%08X", (unsigned)r);
+        if (t->sbr && t->st.audio_frames == 0 && t->st.audio_errors >= 20) {   /* 1.2.5: as before it */
+            t->sbr_off = 1;
+            plog("tsp: the AAC decoder fails with SBR here: opened without it");
+            audio_close(t);
+            return;
+        }
         if (t->hw51 && t->st.audio_frames == 0 && t->st.audio_errors >= 20) {   /* 1.2: back to FFmpeg */
             g51_off = 1;
             plog("tsp: AAC 5.1: the Vita's decoder fails here; FFmpeg plays 5.1 AAC");
@@ -3621,6 +3661,30 @@ static void audio_packet(Tsp *t, Pkt *p)
             if (t->aac_main) audio_disable(t, "AAC Main audio: the Vita cannot play it (0x%08X)", (unsigned)r);
             else audio_disable(t, "Audio decode failed (0x%08X)", (unsigned)r);
         }
+        return;
+    }
+    if (t->sbr) {                                            /* 1.2.5: what came tells what it is */
+        unsigned sz = t->actrl.outputPcmSize;
+        int och = ch == 1 && sz >= 2048 * 2 * 2 ? 2 : ch, n = (int)(sz / (2u * (unsigned)och));
+        if (n == 2048) {
+            int he = ch == 1 && och == 2 ? 2 : 1;
+            if (!t->st.audio_he) plog("tsp: HE-AAC%s: %d Hz core, played at %d Hz, %d ch", he == 2 ? " v2" : "", rate, rate * 2, och);
+            if (he > t->st.audio_he) t->st.audio_he = he;
+            if (och == 1 && t->st.audio_he == 2) {           /* (a v2 stream's frame that came as one channel) */
+                int16_t *q = (int16_t *)t->apcm;
+                for (int i = n - 1; i >= 0; i--) q[i * 2 + 1] = q[i * 2] = q[i];
+                och = 2;
+            }
+        } else if (n == 1024 && t->st.audio_he) {
+            sbr_widen((int16_t *)t->apcm, n, och, t->st.audio_he == 2 ? 2 : och);
+            if (t->st.audio_he == 2) och = 2;
+            n = 2048;
+        }
+        if (n <= 0 || n % 64) { t->st.audio_errors++; return; }
+        int orate = t->st.audio_he ? rate * 2 : rate;
+        t->st.audio_rate = orate;
+        t->st.audio_ch = och;
+        audio_out(t, t->apcm, n, orate, och, p->pts);
         return;
     }
     int samples = (int)(t->actrl.outputPcmSize / (2u * (unsigned)ch));

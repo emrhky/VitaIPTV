@@ -26,11 +26,11 @@ int avpref_load(AvPrefs *p, const char *path)
     if (!f) return 0;
     char line[128];
     while (p->n < AVPREF_MAX && fgets(line, sizeof line, f)) {
-        char *fld[7];
+        char *fld[8];
         int k = 0;
         char *s = line;
         line[strcspn(line, "\r\n")] = 0;
-        while (k < 7) {
+        while (k < 8) {
             fld[k++] = s;
             char *t = strchr(s, '\t');
             if (!t) break;
@@ -55,6 +55,10 @@ int avpref_load(AvPrefs *p, const char *path)
             int d = atoi(fld[6]);
             r->delay_ms = d < 0 ? 0 : d > 1000 ? 1000 : d;
         }
+        if (k >= 8) {                                        /* 1.2.5 */
+            int z = atoi(fld[7]);
+            r->zoom = z < 0 || z >= AVPREF_ZOOMS ? 0 : z;
+        }
         p->n++;
     }
     fclose(f);
@@ -70,7 +74,7 @@ int avpref_save(AvPrefs *p, const char *path, int force)
     if (!f) return -1;
     for (int i = 0; i < p->n; i++) {
         const AvPref *r = &p->e[i];
-        fprintf(f, "%08x\t%d\t%s\t%d\t%d\t%s\t%d\n", (unsigned)r->key, r->aud_id, r->aud_lang, r->sub_on, r->sub_id, r->sub_lang, r->delay_ms);
+        fprintf(f, "%08x\t%d\t%s\t%d\t%d\t%s\t%d\t%d\n", (unsigned)r->key, r->aud_id, r->aud_lang, r->sub_on, r->sub_id, r->sub_lang, r->delay_ms, r->zoom);
     }
     int bad = ferror(f);
     if (fclose(f) != 0 || bad) { remove(tmp); return -1; }

@@ -10,4 +10,5 @@
 #undef MBEDTLS_FS_IO
 #define MBEDTLS_THREADING_C                   /* playlists (main thread) and the player can use TLS at once */
 #define MBEDTLS_THREADING_PTHREAD
+#define MBEDTLS_GCM_LARGE_TABLE               /* 1.2.5: AES-GCM's checksum with 4 KB tables instead of 256 bytes: less work a block */
 #define MBEDTLS_PLATFORM_MS_TIME_ALT          /* mbedtls_ms_time() in src/curlio.c (the Vita is not "unix") */

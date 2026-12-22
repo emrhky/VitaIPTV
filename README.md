@@ -55,9 +55,12 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
 - **Picture size (HLS channels with several qualities):** they open at about 540p (the Vita's own screen size) if
   the channel offers it, else at 720p, or at the size chosen in the settings. **Select** lists the channel's
   sizes (tab *Picture*); **Square** goes to the next size up, from the biggest to the smallest.
+- **Picture on the screen (Select > *Picture* > *On the screen*):** the whole picture, 115 %, 133 % (the black bars
+  of a wide film go), *Fill the screen* (a 4:3 channel, cut at the top and bottom) or *Stretch*; remembered per
+  channel, film or series.
 - **Stream analysis:** shows the resolution, codecs, frame rate and download speed of the stream (TS, HLS, MP4, MKV,
   http and https) and whether the Vita can play it (**Select** > *More* while watching).
-- **Audio:** AAC (stereo on the hardware; 5.1 / 7.1 AAC in software), MP2 / MP3, AC-3 / E-AC-3 (Dolby Digital /
+- **Audio:** AAC and HE-AAC v1 / v2 (stereo on the hardware; 5.1 / 7.1 AAC in software), MP2 / MP3, AC-3 / E-AC-3 (Dolby Digital /
   Dolby Digital Plus, software), DTS (its core, software) and Opus / Vorbis (in MKV / WebM, software). 5.1 and 7.1 come out as stereo. Many TV channels use MP2, many films E-AC-3.
 - **Audio tracks and subtitles, remembered per stream:** a channel or film with more than one sound lists them in
   **Select** > *Audio* with their language (*Audio: Turkish (AAC)*). What you choose there (and in *Subtitles*) is
@@ -202,7 +205,7 @@ Kodi style as `link|User-Agent=...&Referer=...`. The app sends them with every r
 
 | Works | Does not work (without the transcoding server) |
 |---|---|
-| H.264 up to 1920x1080 (see below), AAC, MP2, MP3 | Above 1080p (4K) |
+| H.264 up to 1920x1080 (see below), AAC, HE-AAC, MP2, MP3 | Above 1080p (4K) |
 | MPEG-2, MPEG-4 Part 2 (DivX / Xvid), DivX 3: in software (above the screen's size at half size when behind) | DivX 3 above SD may stutter |
 | MPEG-TS, HLS, FLV, MKV, MP4, AVI, MPEG-PS (.mpg, .vob), Video CD (.dat) | HEVC / H.265 |
 | Films: MKV, MP4, TS, AVI, MPG / VOB, VCD .dat, FLV files (FLV: from the start, no jumping) | WMV, RealVideo |

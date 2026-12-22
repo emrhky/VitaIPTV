@@ -26,6 +26,7 @@ typedef struct {
     volatile uint32_t bytes, decoded, shown, dropped, errors, late, damaged;
     /* audio */
     int audio_rate, audio_ch;
+    volatile int audio_he;              /* 1.2.5: 1 = HE-AAC (SBR), 2 = v2 (one channel sent, stereo made from it) */
     volatile int audio_mpeg;            /* MPEG audio layer (1-3) when not AAC, else 0 */
     volatile int audio_only;            /* stream has no video (radio) */
     volatile uint32_t audio_frames, audio_errors;

@@ -46,6 +46,16 @@ static double now_s(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &
 static double stop_at;
 static int stop_later(void *ctx) { (void)ctx; return now_s() >= stop_at; }
 
+static size_t gz_n, gz_stop;
+static unsigned gz_s;
+static int gz_sum(void *ctx, const uint8_t *d, size_t n)
+{
+    (void)ctx;
+    for (size_t i = 0; i < n; i++) gz_s = gz_s * 31 + d[i];
+    gz_n += n;
+    return gz_stop && gz_n >= gz_stop;
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 4 || argc == 6 || argc == 8);
@@ -298,6 +308,32 @@ race:
                 printf("%s: r=%d status %d, %s\n", cut[k], r, status, err);
                 assert(r < 0 && status == 200 && strstr(err, "cut short"));
             }
+            cio_pool_close();
+        }
+        {   /* 1.2.5: gzipped lists */
+            static struct { unsigned sum; size_t n; } gs[4];
+            const char *gp[] = { "/gz", "/gz", "/gzchk", "/gzbad", "/gzcut" };
+            uint64_t wire = 0;
+            CioRequest rg = rs;
+            rg.data = gz_sum; rg.wire = &wire; rg.shared = 1;
+            for (int k = 0; k < 5; k++) {
+                gz_n = 0; gz_s = 0;
+                rg.gzip = k > 0;                             /* (the first: as before, plain) */
+                snprintf(ku, sizeof ku, "https://127.0.0.1:%d%s", port, gp[k]);
+                rg.url = ku;
+                r = cio_get(&rg, &status, err, sizeof err);
+                printf("gzip %s asked %d: r=%d, %zu bytes from %llu '%s'\n", gp[k], rg.gzip, r, gz_n, (unsigned long long)wire, err);
+                assert(status == 200);
+                if (k < 3) { assert(r == 0 && gz_n > 300000 && (k == 0 ? wire == 0 : wire > 0 && wire < gz_n / 3)); gs[k].n = gz_n; gs[k].sum = gz_s; }
+                else assert(r == CIO_ERR_GZIP);
+            }
+            assert(gs[0].n == gs[1].n && gs[0].sum == gs[1].sum && gs[0].n == gs[2].n && gs[0].sum == gs[2].sum);
+            gz_stop = 1000;                                  /* (the reader has enough) */
+            gz_n = 0;
+            snprintf(ku, sizeof ku, "https://127.0.0.1:%d/gz", port);
+            r = cio_get(&rg, &status, err, sizeof err);
+            assert(r == 0 && gz_n >= 1000 && gz_n <= 16384);
+            gz_stop = 0;
             cio_pool_close();
         }
         {   /* 1.2.4z: the web pages' cookies: set by a redirect, sent to the same site only; none without a jar */

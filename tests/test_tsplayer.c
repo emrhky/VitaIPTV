@@ -303,6 +303,7 @@ int sceAvcdecDecodeGetPictureWithWorkPictureInternal(SceAvcdecCtrl *d, SceAvcdec
 
 /* ---- fake audio decoder and output (output blocks in real time like the hardware) ---- */
 static int mock_refuse_lc;
+static int mock_sbr, mock_sbr_n, mock_sbr_opens;      /* 1.2.5: 1 = low rate AAC is HE-AAC, 2 = v2, 3 = the Vita refuses SBR, 4 = fails decoding with it */
 static int alib_open, adec_open, ports_open, port_len, port_rate, port_ch;
 static uint64_t pcm_frames_out;
 /* 1.2: the multichannel AAC type 0x1008 (VNZBench): 6 channels out, here in AAC's own order C L R Ls Rs LFE
@@ -327,7 +328,9 @@ SceInt32 sceAudiodecCreateDecoder(SceAudiodecCtrl *c, SceUInt32 type)
   if (type != SCE_AUDIODEC_TYPE_AAC || !alib_open) return (int)0x807F0005;
   if (c->size != sizeof *c || c->wordLength != 16 || !c->pInfo || c->pInfo->aac.size != sizeof c->pInfo->aac || c->pInfo->aac.isAdts != 1) return (int)0x807F0002;
   if (c->pInfo->aac.ch < 1 || c->pInfo->aac.ch > 2) return (int)0x807F3000;
-  c->handle = 7; c->maxEsSize = 1536; c->maxPcmSize = 2048 * 2 * 2; adec_open = 1; return 0; }
+  if (c->pInfo->aac.isSbr) { mock_sbr_opens++; if (mock_sbr == 3) return (int)0x807F0001; }
+  mock_sbr_n = 0;
+  c->handle = 7; c->maxEsSize = 1536; c->maxPcmSize = c->pInfo->aac.ch << (c->pInfo->aac.isSbr ? 12 : 11); adec_open = 1; return 0; }
 SceInt32 sceAudiodecDeleteDecoder(SceAudiodecCtrl *c) { (void)c; adec_open = 0; return 0; }
 SceInt32 sceAudiodecDecode(SceAudiodecCtrl *c)
 {
@@ -352,9 +355,13 @@ SceInt32 sceAudiodecDecode(SceAudiodecCtrl *c)
     if ((e[2] >> 6) != 1) return (int)0x807F0000;           /* AAC-LC only, as on the Vita */
     if (mock_refuse_lc && c->pInfo->aac.samplingRate == 24000) return (int)0x807F0000;
     unsigned ch = ((e[2] & 1) << 2) | (e[3] >> 6);
-    if (ch != c->pInfo->aac.ch) return (int)0x807F0002;
+    if (ch != c->pInfo->aac.ch && !c->pInfo->aac.isSbr) return (int)0x807F0002;
+    if (c->pInfo->aac.isSbr && mock_sbr == 4) return (int)0x807F0000;
     c->inputEsSize = ((e[3] & 3) << 11) | (e[4] << 3) | (e[5] >> 5);
     c->outputPcmSize = 1024 * ch * 2;
+    if (c->pInfo->aac.isSbr && (mock_sbr == 1 || mock_sbr == 2) && ++mock_sbr_n > 5 && mock_sbr_n % 40)   /* (some frames without it) */
+        c->outputPcmSize = 2048 * 2 * (mock_sbr == 2 && ch == 1 ? 2 : ch);
+    assert(c->outputPcmSize <= c->maxPcmSize);
     memset(c->pPcm, 0, c->outputPcmSize);
     return 0;
 }
@@ -722,6 +729,7 @@ int main(int argc, char **argv)
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "pgs")) goto pgs;       /* 1.2.2b */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "fmp4")) goto fmp4;     /* 1.2.2b */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "slots")) goto slots;
+    if (getenv("ONLY") && !strcmp(getenv("ONLY"), "heaac")) goto heaac;   /* 1.2.5 */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "slow")) goto slow;
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "busy")) goto busy;     /* 1.2.4n */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "b405")) goto b405;     /* 1.2.4n */
@@ -1254,6 +1262,29 @@ slow:
         assert(r.st.state == TSP_ENDED && r.changes >= 100 && strstr(r.st.audio_msg, "AAC Main"));
         mock_refuse_lc = 0;
     }
+heaac:
+    if (argc > 16) {                                         /* 1.2.5: HE-AAC */
+        static const struct { int sbr, file, rate, ch, he; const char *what; } H[] = {
+            { 0, 2, 24000, 2, 0, "plain, 2 ch" }, { 0, 1, 24000, 1, 0, "plain, 1 ch" }, { 1, 2, 48000, 2, 1, "HE-AAC, 2 ch" },
+            { 1, 1, 48000, 1, 1, "HE-AAC, 1 ch" }, { 2, 1, 48000, 2, 2, "HE-AAC v2" }, { 4, 2, 24000, 2, 0, "fails with SBR" },
+            { 3, 2, 24000, 2, 0, "SBR refused" }, { 1, 2, 24000, 2, 0, "SBR refused before" } };
+        for (int k = 0; k < 8; k++) {
+            char f[512];
+            snprintf(f, sizeof f, "%s/he%d.ts", argv[16], H[k].file);
+            mock_sbr = H[k].sbr;
+            mock_sbr_opens = 0;
+            r = play(f, 12);
+            show(H[k].what, &r);
+            printf("               %d Hz, %d ch, he %d, %d opened with SBR, errors %u, port %d Hz %d ch\n", r.st.audio_rate, r.st.audio_ch, r.st.audio_he,
+                   mock_sbr_opens, (unsigned)r.st.audio_errors, port_rate, port_ch);
+            assert(r.st.state == TSP_ENDED && !r.st.audio_msg[0] && r.st.audio_frames > 90 && r.synced);
+            assert(r.st.audio_rate == H[k].rate && r.st.audio_ch == H[k].ch && r.st.audio_he == H[k].he);
+            assert(port_rate == H[k].rate && port_ch == H[k].ch && port_len == (H[k].he ? 2048 : 1024));
+            assert(mock_sbr_opens == (k == 7 ? 0 : 1) && r.avn > 60 && r.av_bad * 10 <= r.avn);
+        }
+        mock_sbr = 0;
+    }
+    if (getenv("ONLY") && !strcmp(getenv("ONLY"), "heaac")) return 0;
     r = play(argv[15], 10);                                 /* MP2 audio (TV channels): decoded in software, in sync */
     show("mp2 audio", &r);
     assert(r.st.state == TSP_ENDED && r.changes >= 120 && r.st.audio_frames > 150 && r.st.audio_mpeg == 2 && !r.st.audio_msg[0]);

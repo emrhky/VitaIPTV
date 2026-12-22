@@ -52,6 +52,17 @@ int main(void)
         fclose(f);
         CHECK(avpref_load(&q, path) == 2 && avpref_get(&q, 0xabcd)->delay_ms == 0 && avpref_get(&q, 0xabce)->delay_ms == 1000);
     }
+    {   /* 1.2.5: the picture's size on the screen; an older line: 0; out of range: 0 */
+        AvPrefs a;
+        avpref_init(&a);
+        AvPref d = { avpref_key("http://x/2.ts"), -1, "tur", 2, -1, "", 0, 3 };
+        avpref_put(&a, &d);
+        CHECK(avpref_save(&a, path, 1) == 0 && avpref_load(&q, path) == 1 && q.e[0].zoom == 3 && q.e[0].delay_ms == 0);
+        f = fopen(path, "w");
+        fputs("0000abcd\t-1\ttur\t2\t-1\t\t100\n0000abce\t-1\ttur\t2\t-1\t\t0\t9\n", f);
+        fclose(f);
+        CHECK(avpref_load(&q, path) == 2 && avpref_get(&q, 0xabcd)->zoom == 0 && avpref_get(&q, 0xabcd)->delay_ms == 100 && avpref_get(&q, 0xabce)->zoom == 0);
+    }
     remove(path);
     printf("%s (%d failed)\n", fails ? "FAILED" : "all passed", fails);
     return fails != 0;

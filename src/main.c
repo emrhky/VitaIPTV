@@ -51,6 +51,7 @@
 #include "dl.h"
 #include "websrc.h"
 #include "hlsaes.h"                     /* 1.2.2 */
+#include "hwaes.h"                      /* 1.2.5 */
 #include "srt.h"
 #include <psp2/rtc.h>
 
@@ -342,6 +343,7 @@ static size_t http_final_cap;
  * second one beside it (a provider answered 403 to that); closed after 30 s unused, and when a video starts (an
  * account allowing one connection). */
 static void net_keeps_close(void) { cio_pool_close(); }
+static volatile int no_gzip;                /* 1.2.5: a server's gzip did not unpack: not asked for again */
 static int http_get_curl(const char *url, const char *user, const char *pass, Mem *m, char *err, size_t errsz)
 {
     CioRequest rq = { url, user, pass, 10, 20, mem_data, net_stop_cb, m };
@@ -349,6 +351,9 @@ static int http_get_curl(const char *url, const char *user, const char *pass, Me
     rq.referer = http_referer;                               /* 1.2.4y */
     rq.jar = http_jar;                                       /* 1.2.4z */
     int reused = 0;
+    uint64_t wire = 0;
+    rq.gzip = !no_gzip;                                      /* 1.2.5: lists and the API's text: 5-10 times less to load */
+    rq.wire = &wire;
     rq.shared = 1;                                           /* 1.2.4r */
     rq.reused = &reused;
     if (http_final) { http_final[0] = 0; rq.final_url = http_final; rq.final_cap = http_final_cap; }
@@ -356,6 +361,15 @@ static int http_get_curl(const char *url, const char *user, const char *pass, Me
     char e[96];
     unsigned t0 = now_ms();
     int r = cio_get(&rq, &hstatus, e, sizeof e);
+    if (r == CIO_ERR_GZIP && !net_cancel) {
+        plog("http: %s: once more without gzip", e);
+        no_gzip = 1;
+        free(m->buf);
+        memset(m, 0, sizeof *m);
+        rq.gzip = 0;
+        r = cio_get(&rq, &hstatus, e, sizeof e);
+    }
+    if (wire && r == 0) plog("http: gzip: %u KB came for %u KB", (unsigned)(wire / 1024), (unsigned)(m->len / 1024));
     unsigned ms = now_ms() - t0;
     int tries = cio_last_connect_tries();
     if (reused)
@@ -768,6 +782,11 @@ int main(void)
     sceSslInit(300 * 1024);
     sceHttpInit(1024 * 1024);
     cio_init();
+    {                                                        /* 1.2.5: AES on the Vita's engine, tested once */
+        char an[128];
+        hwaes_init(an, sizeof an);
+        plog("aes: %s", an);
+    }
     epg_start();                                             /* 0.4.5: now / next of Xtream channels */
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
 
@@ -1377,7 +1396,7 @@ int main(void)
             if (res_menu) {
                 /* Select (0.7.0: in tabs, so it stays short): Picture (the HLS sizes, newest first, or the one size it
                  * has), Audio (the tracks), Subtitles (off, the tracks, the sync), More (the server, the analysis) */
-                enum { MA_NONE, MA_AUTO, MA_VARIANT, MA_SERVER, MA_AUDIO, MA_ANALYSIS, MA_SUB_OFF, MA_SUB, MA_SUB_SYNC, MA_SLEEP, MA_ZAP, MA_SUB_LOOK, MA_SND, MA_MYLIST };
+                enum { MA_NONE, MA_AUTO, MA_VARIANT, MA_SERVER, MA_AUDIO, MA_ANALYSIS, MA_SUB_OFF, MA_SUB, MA_SUB_SYNC, MA_SLEEP, MA_ZAP, MA_SUB_LOOK, MA_SND, MA_MYLIST, MA_ZOOM };
                 enum { TAB_PIC, TAB_AUDIO, TAB_SUB, TAB_MORE, NTABS };
                 #define MENU_MAX (TSP_MAX_VARIANTS + TSP_MAX_AUDIO + TSP_MAX_SUBS + 12)
                 static char names[MENU_MAX][96];
@@ -1412,6 +1431,10 @@ int main(void)
                         else if (ms && ms->width > 0) snprintf(names[n], sizeof names[n], T("%dx%d (the only size)"), ms->width, ms->height);
                         else snprintf(names[n], sizeof names[n], "%s", T("Size not known yet"));
                         MENU_ADD(MA_NONE, 0, 1);
+                    }
+                    if (!radio) {                            /* 1.2.5 */
+                        snprintf(names[n], sizeof names[n], "%s:  < %s >", T("On the screen"), T(ZOOM_NAMES[cur_zoom]));
+                        MENU_ADD(MA_ZOOM, 0, 0);
                     }
                 } else if (menu_tab == TAB_AUDIO) {
                     if (ms && !via_proxy && ms->a_n > 0)
@@ -1479,6 +1502,13 @@ int main(void)
                 if (res_menu_sel < 0) res_menu_sel = 0;
                 int on_sync = act[res_menu_sel] == MA_SUB_SYNC, on_sleep = act[res_menu_sel] == MA_SLEEP;
                 int on_look = act[res_menu_sel] == MA_SUB_LOOK || act[res_menu_sel] == MA_SND;
+                if (act[res_menu_sel] == MA_ZOOM && (p & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT | SCE_CTRL_CROSS))) {   /* 1.2.5 */
+                    cur_zoom = (cur_zoom + ((p & SCE_CTRL_LEFT) ? AVPREF_ZOOMS - 1 : 1)) % AVPREF_ZOOMS;
+                    av_dirty = 1;
+                    plog("player: picture on the screen: %s", ZOOM_NAMES[cur_zoom]);
+                    p &= ~(unsigned)(SCE_CTRL_LEFT | SCE_CTRL_RIGHT | SCE_CTRL_CROSS);
+                    snprintf(names[res_menu_sel], sizeof names[0], "%s:  < %s >", T("On the screen"), T(ZOOM_NAMES[cur_zoom]));
+                }
                 if (on_look && (p & (SCE_CTRL_LEFT | SCE_CTRL_RIGHT))) {   /* 0.8.1: how subtitles look (1.1: sound) */
                     if (act[res_menu_sel] == MA_SND) snd_step(arg[res_menu_sel], (p & SCE_CTRL_RIGHT) ? 1 : -1);
                     else sub_look_step(arg[res_menu_sel], (p & SCE_CTRL_RIGHT) ? 1 : -1);
@@ -1512,6 +1542,7 @@ int main(void)
                     res_menu = 0;
                     if (sub_delay_ms) plog("player: subtitles %+d ms", sub_delay_ms);
                     if (sub_look_dirty) { sub_look_dirty = 0; save_settings(); }   /* 0.8.1 */
+                    av_flush();                              /* 1.2.5 */
                 } else if (p & SCE_CTRL_CROSS) {
                     int a = act[res_menu_sel], g = arg[res_menu_sel];
                     if (a != MA_NONE && a != MA_SUB_SYNC && a != MA_SLEEP && a != MA_SUB_LOOK && a != MA_SND && a != MA_MYLIST) res_menu = 0;
@@ -1580,7 +1611,7 @@ int main(void)
                     if (res_menu) {
                         on_sync = act[res_menu_sel] == MA_SUB_SYNC;
                         on_sleep = act[res_menu_sel] == MA_SLEEP;
-                        on_look = act[res_menu_sel] == MA_SUB_LOOK || act[res_menu_sel] == MA_SND;
+                        on_look = act[res_menu_sel] == MA_SUB_LOOK || act[res_menu_sel] == MA_SND || act[res_menu_sel] == MA_ZOOM;
                         scr_tabmenu(tabs, NTABS, menu_tab, items, dim, n, res_menu_sel,
                                     T(on_sync ? "Left / Right: earlier / later   X: back to 0   O: close"
                                               : on_sleep || on_look ? "Left / Right / X: change   O: close" : "X: choose   O: close   L / R: tab"));

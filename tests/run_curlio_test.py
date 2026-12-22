@@ -24,6 +24,8 @@ open(f"{T}/file.ts", "wb").write(data)
 CONNS = [0]
 F403 = [0]
 ROBOT = [0]
+import gzip
+GZLIST = b"".join(b"#EXTINF:-1 tvg-id=\"c%d\",Channel %d\nhttp://h/%d.ts\n" % (i, i, i * 7919 % 10007) for i in range(9000))
 small = os.urandom(5000)
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -49,6 +51,23 @@ class H(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()
             self.wfile.write(b"%x\r\n" % 2000 + small[:1000])
             self.close_connection = True
+        elif self.path in ("/gz", "/gzchk", "/gzbad", "/gzcut"):   # 1.2.5: a list, gzipped only when asked
+            want = "gzip" in (self.headers.get("Accept-Encoding") or "")
+            b = GZLIST
+            if want:
+                b = gzip.compress(GZLIST)
+                if self.path == "/gzbad": b = b[:5000] + b"\xff" * 3000 + b[8000:]
+                if self.path == "/gzcut": b = b[:len(b) // 2]
+            self.send_response(200)
+            if want: self.send_header("Content-Encoding", "gzip")
+            if self.path == "/gzchk": self.send_header("Transfer-Encoding", "chunked")
+            else: self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            if self.path == "/gzchk":
+                for i in range(0, len(b), 777):
+                    c = b[i:i + 777]; self.wfile.write(b"%x\r\n" % len(c) + c + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+            else: self.wfile.write(b)
         elif self.path == "/setck":                         # 1.2.4z: cookies set on a redirect (as a site's front page)
             self.send_response(302); self.send_header("Location", "/needck")
             self.send_header("Set-Cookie", "sess=abc; Path=/; HttpOnly"); self.send_header("Set-Cookie", "lang=tr; Path=/")
@@ -123,8 +142,8 @@ ctx12 = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx12.load_cert_chain(f"{T}/c.p
 ctx12.maximum_version = ssl.TLSVersion.TLSv1_2
 srv12.socket = ctx12.wrap_socket(srv12.socket, server_side=True)
 threading.Thread(target=srv12.serve_forever, daemon=True).start()
-cc(f"gcc -O1 -g -fsanitize=address,undefined -Wall -Wextra -pthread {MCF} -I{ROOT}/src "
-   f"{ROOT}/tests/test_curlio.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {MLIB} -o {T}/test_curlio")
+cc(f"gcc -O1 -g -fsanitize=address,undefined -Wall -Wextra -pthread {MCF} -DCIO_ZLIB -I{ROOT}/src "
+   f"{ROOT}/tests/test_curlio.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {MLIB} -lz -o {T}/test_curlio")
 # 1.5.1: a server that drops the first SYNs (its queue full for 4.6 s): how long one socket alone waits, then the app
 import socket as so
 def busy_server(free_after):

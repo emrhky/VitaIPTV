@@ -138,6 +138,7 @@ static void move_sel(unsigned p, int count)
 static void stop_all(void)
 {
     next_ep_at = 0;                                          /* 0.7.0 */
+    av_flush();                                              /* 1.2.5 */
     player_marks_reset(1);                                   /* 1.2.4y */
     probe_cancel();
     tsp_stop();

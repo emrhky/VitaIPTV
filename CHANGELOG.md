@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.5 (test)
+- **HE-AAC (AAC+) in full quality.** Channels and radios with a low bit rate often send HE-AAC; the app played only its
+  core (dull, no treble). The Vita's own decoder is now opened so that it gives the upper half too, and the stereo of
+  v2. The information shows *HE-AAC*. A low rate plain AAC plays as before; 5.1 HE-AAC is decoded in software.
+- **Lists load compressed (gzip)** when the server offers it: playlists, the account's lists, their refresh and XMLTV
+  guides. The log says how much came for how much. A server whose compressed answer is broken is asked again without it.
+- **The picture on the screen:** *Select* > *Picture* > *On the screen*: whole, 115 %, 133 %, fill the screen, stretch.
+  Remembered per channel, film or series.
+- **AES on the Vita's crypto engine**, for AES-128 HLS and https with AES-GCM: tried once at the start against the
+  software one, and used only when the system allows it, the answer is right and it is not slower (the log's "aes:"
+  line). Otherwise as before. AES-GCM's checksum uses bigger tables (faster too).
+- The sound delay is remembered per stream even when no sound track or subtitle was chosen (it was lost before).
+- Tests: the guide's test had slipped into a comment and did not run; it runs again.
+
 ## 1.2.4z (test)
 - **Web pages: cookies as in a browser.** The cookies a site sets (on its page, a redirect or an inner page) go with
   its inner pages, its playlists, segments and video files, and their downloads: some sites give the video only with

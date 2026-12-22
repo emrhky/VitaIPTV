@@ -117,7 +117,7 @@ def sh(c):
     r = subprocess.run(c, shell=True, capture_output=True, text=True)
     if r.returncode: print(r.stdout, r.stderr[-3000:]); sys.exit(1)
 sh(f"gcc -O1 -g -fsanitize=address,undefined -Wall -pthread {MCF} -I{ROOT}/src -I{M} {ROOT}/tests/test_dl.c {ROOT}/src/dl.c "
-   f"{ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/hlsaes.c {M}/mock_rt.c {MLIB} -lm -o {T}/test_dl")
+   f"{ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/hlsaes.c {ROOT}/src/hwaes.c {M}/mock_rt.c {MLIB} -lm -o {T}/test_dl")
 os.makedirs(f"{T}/root")
 env = dict(os.environ, DL_BASE=f"http://127.0.0.1:{srv.server_address[1]}")
 r = subprocess.run([f"{T}/test_dl", SRC, f"{T}/root/downloads", f"{T}/hls_plain.ts"], capture_output=True, text=True, env=env, timeout=600)

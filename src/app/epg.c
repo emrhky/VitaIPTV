@@ -312,7 +312,12 @@ static int xmltv_thread(SceSize args, void *argp)
                 if (x) {
                     CioRequest rq = { xjob.url, NULL, NULL, 15, 30, xmltv_data, xmltv_stop, x };
                     int st = 0;
+                    uint64_t wire = 0;
+                    rq.gzip = !no_gzip;                      /* 1.2.5 */
+                    rq.wire = &wire;
                     int r = cio_get(&rq, &st, xjob.err, sizeof xjob.err);
+                    if (r == CIO_ERR_GZIP) no_gzip = 1;      /* (the next reading asks without it) */
+                    if (wire) plog("epg: gzip: %u KB came for %u KB", (unsigned)(wire / 1024), xjob.bytes / 1024);
                     xjob.http = st;
                     xjob.kept = xmltv_finish(x);
                     xmltv_free(x);

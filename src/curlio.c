@@ -230,6 +230,9 @@ int cio_jar_header(CioJar *j, int tls, const char *host_in, const char *rpath, c
 
 #ifdef HAVE_TLS
 #include <errno.h>
+#ifdef CIO_ZLIB
+#include <zlib.h>
+#endif
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
@@ -898,6 +901,27 @@ static int body_read(Body *b, uint8_t *buf, size_t len)
 
 int cio_available(void) { return 1; }
 
+#ifdef CIO_ZLIB
+/* 1.2.5: a gzipped body on its way to the reader. in: 0 go on, 1 the reader had enough, -1 broken */
+typedef struct { z_stream z; int on, end; uint8_t out[16384]; } Gz;
+static int gz_feed(Gz *g, const CioRequest *rq, uint8_t *in, size_t n)
+{
+    g->z.next_in = in;
+    g->z.avail_in = (uInt)n;
+    while (!g->end) {
+        g->z.next_out = g->out;
+        g->z.avail_out = sizeof g->out;
+        int r = inflate(&g->z, Z_NO_FLUSH);
+        size_t k = sizeof g->out - g->z.avail_out;
+        if (r != Z_OK && r != Z_STREAM_END && r != Z_BUF_ERROR) return -1;
+        if (k && rq->data && rq->data(rq->ctx, g->out, k)) return 1;
+        if (r == Z_STREAM_END) g->end = 1;
+        else if (g->z.avail_out) break;                      /* (all of this piece is unpacked) */
+    }
+    return 0;
+}
+#endif
+
 /* 1.2.4z: an error answer (403/429/503) that is a robot test: the header Cloudflare sets, or a test page (its first
  * 64 KB read; the connection is closed after an error answer anyway) */
 static int check_answer(Conn *cp, const char *hdrs, uint8_t *pend, size_t npend)
@@ -1131,6 +1155,9 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
         if (!def) rq_add(req, sizeof req, &k, ":%d", port);
         rq_add(req, sizeof req, &k, "\r\nUser-Agent: %s\r\nAccept: */*\r\nConnection: %s\r\n",
                       rq->ua && rq->ua[0] ? rq->ua : NET_UA, kp || pk >= 0 ? "keep-alive" : "close");
+#ifdef CIO_ZLIB
+        if (rq->gzip && !rq->range) rq_add(req, sizeof req, &k, "Accept-Encoding: gzip\r\n");   /* 1.2.5 */
+#endif
         if (rq->referer && rq->referer[0]) rq_add(req, sizeof req, &k, "Referer: %s\r\n", rq->referer);
         if (rq->jar) {                                       /* 1.2.4z: the site's own cookies (memory only) */
             char ck[2048];
@@ -1251,6 +1278,20 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
         }
         ret = 0;
         int ended = 0;
+        if (rq->wire) *rq->wire = 0;
+#ifdef CIO_ZLIB
+        Gz *gz = NULL;
+        if (rq->gzip && header((char *)hb, "Content-Encoding", val, sizeof val) && strstr(val, "gzip")) {   /* 1.2.5 */
+            gz = calloc(1, sizeof *gz);
+            if (!gz || inflateInit2(&gz->z, 16 + MAX_WBITS) != Z_OK) {
+                free(gz);
+                DROP_CP();
+                snprintf(err, errsz, "Out of memory");
+                ret = -1;
+                break;
+            }
+        }
+#endif
         for (;;) {
             int n = body_read(&b, buf, 16384);
             if (n == 0) {
@@ -1267,6 +1308,15 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
                 else { ret = n; snprintf(err, errsz, n == -1006 ? "No data for too long" : "Connection lost"); }
                 break;
             }
+#ifdef CIO_ZLIB
+            if (gz) {
+                if (rq->wire) *rq->wire += (uint64_t)n;
+                int g = gz_feed(gz, rq, buf, (size_t)n);
+                if (g < 0) { ret = CIO_ERR_GZIP; snprintf(err, errsz, "The compressed answer is broken"); }
+                if (g) { ended = !b.chunked && b.left == 0; break; }
+                continue;
+            }
+#endif
             if (rq->data && rq->data(rq->ctx, buf, (size_t)n)) {
                 /* 1.2.4t: the reader had enough with the body's last bytes (a film's header or index: just the range
                  * asked): the connection is whole and may be kept (it was closed: not one film request reused one) */
@@ -1274,6 +1324,16 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
                 break;
             }
         }
+#ifdef CIO_ZLIB
+        if (gz) {
+            if (ret == 0 && ended && !gz->end && gz->z.total_in) {   /* (whole for HTTP, but the gzip inside is not) */
+                ret = CIO_ERR_GZIP;
+                snprintf(err, errsz, "The compressed answer is broken");
+            }
+            inflateEnd(&gz->z);
+            free(gz);
+        }
+#endif
         if (keepable && ended && b.chunked) {               /* (the trailer: lines up to an empty one) */
             int ch, len = 0, ok = 0;
             while ((ch = raw_byte(&b)) >= 0) {

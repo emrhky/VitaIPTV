@@ -69,6 +69,7 @@ static const char *snd_value(int k)
     }
 }
 static int sub_look_dirty;
+static int av_dirty;                 /* 1.2.5: the sound delay or the picture was changed in the menu: kept when it closes */
 static void snd_step(int k, int d)
 {
     switch (k) {
@@ -81,6 +82,7 @@ static void snd_step(int k, int d)
         *v += d * 50;
         if (*v > 1000) *v = d > 0 && *v == 1050 ? 0 : 1000;
         if (*v < 0) *v = 0;
+        av_dirty = 1;                                        /* 1.2.5 (only kept before when a track was chosen too) */
     }
     }
     sub_look_dirty = 1;
@@ -150,9 +152,16 @@ static uint32_t av_key;              /* the stream playing (0: none) */
 static int av_by_lang;               /* (a series: the languages count, the track numbers may differ) */
 static const char *app_lang3(void) { return lang_get() == LANG_TR ? "tur" : "eng"; }
 static uint32_t av_key_of(int ci, int *series);
+/* 1.2.5: the picture on the screen (Select > Picture), for this stream (and its series) like its sound: the whole
+ * picture; 15 / 33 % bigger, cut at the edges (133 %: the black bars that are part of a wide film's picture go);
+ * the screen filled, cut (a 4:3 channel); stretched to the screen (a channel sent narrow) */
+static int cur_zoom;
+static void av_flush(void);
+static const char *const ZOOM_NAMES[AVPREF_ZOOMS] = { "Whole picture", "115%", "133%", "Fill the screen", "Stretch" };
 static void av_apply(int ci)
 {
     int series = 0;
+    av_flush();                                              /* (still the one before) */
     av_key = av_key_of(ci, &series);
     av_by_lang = series;
     const AvPref *r = av_key ? avpref_get(&avprefs, av_key) : NULL;
@@ -163,9 +172,11 @@ static void av_apply(int ci)
         sub_id = r->sub_on == 1 ? r->sub_id : -1;
         snprintf(sub_lang, sizeof sub_lang, "%s", r->sub_on == 2 || !r->sub_lang[0] ? (r->sub_on == 2 ? app_lang3() : "") : r->sub_lang);
         cur_adelay = r->delay_ms;                            /* 1.2.2: its own sound delay */
+        cur_zoom = r->zoom;                                  /* 1.2.5 */
         plog("player: sound / subtitles as chosen before: %s, subtitles %s", aud_lang[0] ? aud_lang : "-", sub_off == 2 ? "automatic" : sub_off ? "off" : sub_lang[0] ? sub_lang : "on");
     } else {
         cur_adelay = 0;                                      /* 1.2.2: nothing set for it: no delay */
+        cur_zoom = 0;                                        /* 1.2.5 */
         aud_id = -1;
         snprintf(aud_lang, sizeof aud_lang, "%s", app_lang3());
         sub_id = -1;
@@ -187,8 +198,14 @@ static void av_remember(void)
     r.sub_id = av_by_lang && sub_lang[0] ? -1 : sub_id;
     snprintf(r.sub_lang, sizeof r.sub_lang, "%s", sub_off == 0 ? sub_lang : "");
     r.delay_ms = cur_adelay;                                 /* 1.2.2 */
+    r.zoom = cur_zoom;                                       /* 1.2.5 */
     avpref_put(&avprefs, &r);
     if (avpref_save(&avprefs, AVPREF_FILE, 0) != 0) plog("avpref: cannot save %s", AVPREF_FILE);
+}
+static void av_flush(void)
+{
+    if (av_dirty) av_remember();
+    av_dirty = 0;
 }
 static long res_novideo[TSP_MAX_VARIANTS];   /* variants of this channel that sent no picture (by bit rate) */
 static int res_nnovideo;
@@ -838,20 +855,26 @@ static void activate_item(int vi)
  * screen row is the mean of two picture rows (the two fields' combs go; the ARM did this before) */
 static void draw_video_texture(vita2d_texture *t, int w, int h, int fields, int mix)
 {
-    float sx = 960.0f / w, sy = 544.0f / h, s = sx < sy ? sx : sy;
-    float x0 = (960.0f - w * s) / 2, y0 = (544.0f - h * s) / 2;
+    float sx = 960.0f / w, sy = 544.0f / h;
+    if (cur_zoom != 4) {                                     /* 1.2.5 (4: each side by itself) */
+        float s = cur_zoom == 3 ? (sx > sy ? sx : sy) : (sx < sy ? sx : sy);
+        if (cur_zoom == 1) s *= 1.15f;
+        if (cur_zoom == 2) s *= 4.0f / 3;
+        sx = sy = s;
+    }
+    float x0 = (960.0f - w * sx) / 2, y0 = (544.0f - h * sy) / 2;
     vita2d_draw_rectangle(0, 0, 960, 544, RGBA8(0, 0, 0, 255));   /* black around the picture (the menus' colour showed; OLED) */
     if (fields == 1) {
-        vita2d_draw_texture_part_scale(t, x0, y0, 0, 0, w, h / 2, s, s * 2);
+        vita2d_draw_texture_part_scale(t, x0, y0, 0, 0, w, h / 2, sx, sy * 2);
         return;
     }
     if (fields == 2) {                               /* 1.2: the bottom field starts half the texture down (1088 / 2), and its
                                                       * lines sit one picture line lower than the top field's */
-        vita2d_draw_texture_part_scale(t, x0, y0 + s, 0, (float)(vita2d_texture_get_height(t) / 2), w, h / 2, s, s * 2);
+        vita2d_draw_texture_part_scale(t, x0, y0 + sy, 0, (float)(vita2d_texture_get_height(t) / 2), w, h / 2, sx, sy * 2);
         return;
     }
-    vita2d_draw_texture_part_scale(t, x0, y0, 0, 0, w, h, s, s);
-    if (mix && h > 2) vita2d_draw_texture_tint_part_scale(t, x0, y0, 0, 1, w, h - 1, s, s, RGBA8(255, 255, 255, 128));
+    vita2d_draw_texture_part_scale(t, x0, y0, 0, 0, w, h, sx, sy);
+    if (mix && h > 2) vita2d_draw_texture_tint_part_scale(t, x0, y0, 0, 1, w, h - 1, sx, sy, RGBA8(255, 255, 255, 128));
 }
 
 /* ---------------------------------------------------------------- 1.2.3: the touch screen in the player */
@@ -1120,7 +1143,8 @@ static int touch_gesture(int bar_shown, int can_jump, int dur_ms)
     return TG_NONE;
 }
 
-/* 1.2.2b: the picture subtitle (PGS) over the video, where the film puts it (its canvas is the video's size) */
+/* 1.2.2b: the picture subtitle (PGS) over the video, where the film puts it (its canvas is the video's size).
+ * 1.2.5: placed as over the whole picture whatever the zoom: a bigger picture would push the text off the screen */
 static void draw_pgs(int vw, int vh)
 {
     /* two textures: a new subtitle goes into the one the last screen frame did not draw from (the GPU may still
@@ -1213,7 +1237,7 @@ static void draw_tsp_screen(int osd)
         if (st->audio_msg[0]) snprintf(ai, sizeof ai, "%s", T_msg(st->audio_msg));
         else if (st->audio_frames) snprintf(ai, sizeof ai, "%s   %s   %s", st->audio_ac3 == 3 ? "DTS" : st->audio_ac3 == 2 ? "E-AC-3" : st->audio_ac3 ? "AC-3" :
                                             st->audio_xiph == 1 ? "Opus" : st->audio_xiph ? "Vorbis" :
-                                            st->audio_mpeg ? "MP2" : "AAC", kr, ch_label(st));
+                                            st->audio_mpeg ? "MP2" : st->audio_he ? "HE-AAC" : "AAC", kr, ch_label(st));
         else snprintf(ai, sizeof ai, "%s", T("Buffering..."));
         UiHint rh[10];
         int nrh = play_hints(rh, 1, 0, 0, NULL);
@@ -1403,7 +1427,7 @@ static void draw_tsp_screen(int osd)
                 else if (st->audio_ac3) snprintf(au, sizeof au, "%s %s %s", st->audio_ac3 == 3 ? "DTS" : st->audio_ac3 == 2 ? "E-AC-3" : "AC-3", kr, ch_label(st));
                 else if (st->audio_xiph) snprintf(au, sizeof au, "%s %s %s", st->audio_xiph == 1 ? "Opus" : "Vorbis", kr, ch_label(st));
                 else if (st->audio_mpeg) snprintf(au, sizeof au, "MP%d %s %s", st->audio_mpeg, kr, ch_label(st));
-                else snprintf(au, sizeof au, "AAC %s %s", kr, ch_label(st));
+                else snprintf(au, sizeof au, "%s %s %s", st->audio_he ? "HE-AAC" : "AAC", kr, ch_label(st));
                 if (!st->audio_msg[0] && st->audio_frames && tsp_av_offset(&av)) {
                     av = av >= 0 ? (av + 5) / 10 * 10 : -((-av + 5) / 10 * 10);   /* to 10 ms: the last digit only flickered */
                     snprintf(avs, sizeof avs, "%+d ms", av);

@@ -59,9 +59,12 @@ typedef struct {
     CioKeep *keep;                      /* 1.2.4p: NULL = one connection a request ("Connection: close") as before */
     int shared;                         /* 1.2.4r: the server's one connection, shared by the app's threads (not keep) */
     int *reused;                        /* 1.2.4r: out, may be NULL: it went over an open connection */
+    int gzip;                           /* 1.2.5: 1 = ask for the body gzipped (lists: text); data() gets it unpacked */
+    uint64_t *wire;                     /* 1.2.5: out, may be NULL: the body's bytes as they came, when it was gzipped (else 0) */
     CioJar *jar;                        /* 1.2.4z: NULL = no cookies (as before); else sent and kept */
 } CioRequest;
 
+#define CIO_ERR_GZIP (-1011)            /* the gzipped body could not be unpacked: ask again without gzip */
 int  cio_available(void);
 void cio_init(void);                    /* once, at start-up (curl_global_init) */
 /* Returns 0 when the body ended (or data() stopped it), or a negative error. status = HTTP status
