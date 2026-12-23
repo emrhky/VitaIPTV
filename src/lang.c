@@ -499,6 +499,9 @@ static const Pair FIXED[] = {
     { "Connection lost", "Bağlantı koptu" }, { "No data for too long", "Uzun süredir veri gelmiyor" },
     { "Connection lost (the answer was cut short)", "Bağlantı koptu (yanıt yarıda kesildi)" },
     { "Ends at %s", "Bitiş %s" },   /* 1.2.4z */
+    { "Chapters", "Bölümler" }, { "Chapter %d", "Bölüm %d" },   /* 1.2.6 */
+    { "%s was not found in the film: it plays from %s. The place stays remembered",
+      "Filmde %s bulunamadı: %s konumundan oynuyor. Kaldığınız yer korunuyor" },
     { "On the screen", "Ekranda" }, { "Whole picture", "Görüntünün tamamı" }, { "Fill the screen", "Ekranı doldur" }, { "Stretch", "Esnet" },   /* 1.2.5 */
     { "The compressed answer is broken", "Sıkıştırılmış yanıt bozuk" },
     { "The site wants a browser check first (a robot test): the Vita cannot do it", "Site önce tarayıcı doğrulaması istiyor (robot testi): Vita bunu yapamaz" },   /* 1.2.4z */

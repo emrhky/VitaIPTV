@@ -417,6 +417,36 @@ race:
             assert(!cio_check_page(page, strlen(page)));   /* (an ordinary page with a comment form's box) */
             const char *chk = "<html><head><title>Just a moment...</title></head></html>";
             assert(cio_check_page(chk, strlen(chk)));
+            /* 1.2.6: Cloudflare's small script in an ordinary page is no test, nor is a big page with a mark */
+            const char *jsd = "<html><head><title>JtgFlix</title></head><script>a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';</script></html>";
+            assert(!cio_check_page(jsd, strlen(jsd)));
+            const char *orch = "<script>window._cf_chl_opt={};a.src='/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1'</script>";
+            assert(cio_check_page(orch, strlen(orch)) && !strcmp(cio_check_why(orch, strlen(orch)), "_cf_chl_opt"));
+            char *big = calloc(1, 1200 * 1024);
+            memset(big, ' ', 1200 * 1024 - 1);
+            memcpy(big + 5000, orch, strlen(orch));
+            assert(!cio_check_page(big, 1200 * 1024 - 1));
+            free(big);
+            {   /* 1.2.6: the jar by address, for the system's HTTP */
+                CioJar *j2 = cio_web_jar();
+                char hv[256];
+                cio_jar_clear(j2);
+                const char *hd = "HTTP/1.1 200 OK\r\nset-cookie:  s=1; Path=/\r\nX: y\r\nSet-Cookie: t=2; Path=/; Secure\r\nSet-Cookie: u=3; Domain=other.com";
+                cio_jar_take(j2, "http://me:p@Www.Site.com:8080/a/b?c", hd, strlen(hd));
+                assert(cio_jar_count(j2) == 2);
+                cio_jar_for_url(j2, "http://www.site.com/x.ts", hv, sizeof hv);
+                assert(!strcmp(hv, "s=1"));
+                cio_jar_for_url(j2, "https://www.site.com:444?q", hv, sizeof hv);
+                assert(strstr(hv, "s=1") && strstr(hv, "t=2"));
+                cio_jar_for_url(j2, "http://other.com/", hv, sizeof hv);
+                assert(!hv[0]);
+                cio_jar_for_url(j2, "http://evil.com/@www.site.com/", hv, sizeof hv);
+                assert(!hv[0]);
+                cio_jar_for_url(j2, "http://evil.com?@www.site.com/", hv, sizeof hv);
+                assert(!hv[0]);
+                cio_jar_clear(j2);
+                puts("jar by address ok");
+            }
             cio_pool_close();
         }
         snprintf(ku, sizeof ku, "https://localhost:%d/small", port);   /* (a name: looked up, then kept) */

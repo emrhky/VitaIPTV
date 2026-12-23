@@ -76,10 +76,20 @@ int vod_content_range(const char *h, uint64_t *total)
 #define ID_TRACKENTRY  0xAEu
 #define ID_TRACKNUM    0xD7u
 #define ID_TRACKTYPE   0x83u
+#define ID_CHAPTERS    0x1043A770u              /* 1.2.6 */
+#define ID_EDITION     0x45B9u
+#define ID_EDDEFAULT   0x45DBu
+#define ID_CHAPATOM    0xB6u
+#define ID_CHAPSTART   0x91u
+#define ID_CHAPHIDDEN  0x98u
+#define ID_CHAPENABLED 0x4598u
+#define ID_CHAPDISPLAY 0x80u
+#define ID_CHAPSTRING  0x85u
 #define ID_CRC32       0xBFu
 #define ID_VOID        0xECu
 
 #define MKV_MAX_HEADER (4u * 1024 * 1024)       /* Info/Tracks/SeekHead bigger than this are not read */
+#define MKV_MAX_CHAPS  (512u * 1024)
 #define MKV_MAX_CUES   (8u * 1024 * 1024)
 
 static int ebml_id(const uint8_t *p, size_t n, uint32_t *id)
@@ -222,6 +232,100 @@ static void parse_seekhead(MkvLayout *L, const uint8_t *p, size_t n)
     }
 }
 
+/* ---- 1.2.6: chapters ---- */
+static void chap_name(char *out, size_t cap, const uint8_t *p, size_t n)
+{
+    size_t k = 0;
+    while (k < n && k + 1 < cap && p[k]) { out[k] = p[k] < 32 ? ' ' : (char)p[k]; k++; }
+    if (k < n && p[k] && k)                                  /* (cut: not in the middle of a letter) */
+        if ((p[k] & 0xC0) == 0x80) { while (k && ((uint8_t)out[k - 1] & 0xC0) == 0x80) k--; if (k) k--; }
+    out[k] = 0;
+}
+
+/* by time, no two at one time */
+static int chap_sort(VodChapter *c, int n)
+{
+    for (int i = 1; i < n; i++) {
+        VodChapter x = c[i];
+        int k = i;
+        while (k > 0 && c[k - 1].ms > x.ms) { c[k] = c[k - 1]; k--; }
+        c[k] = x;
+    }
+    int o = 0;
+    for (int i = 0; i < n; i++) if (!o || c[i].ms != c[o - 1].ms) c[o++] = c[i];
+    return o;
+}
+
+/* one edition's chapters (their first name; the ones inside a chapter are left out) */
+static int mkv_edition(const uint8_t *p, size_t n, VodChapter *out, int max, int *is_default)
+{
+    size_t pos = 0;
+    int cnt = 0;
+    *is_default = 0;
+    while (pos < n) {
+        uint32_t id; uint64_t sz; int unk;
+        int h = ebml_head(p + pos, n - pos, &id, &sz, &unk);
+        if (!h || unk || sz > n - pos - (size_t)h) break;
+        const uint8_t *q = p + pos + h;
+        size_t qn = (size_t)sz, k = 0;
+        if (id == ID_EDDEFAULT) *is_default = ebml_uint(q, qn) != 0;
+        else if (id == ID_CHAPATOM && cnt < max) {
+            uint64_t start = 0;
+            int have = 0, off = 0;
+            VodChapter c;
+            memset(&c, 0, sizeof c);
+            while (k < qn) {
+                uint32_t cid; uint64_t csz; int cu;
+                int ch = ebml_head(q + k, qn - k, &cid, &csz, &cu);
+                if (!ch || cu || csz > qn - k - (size_t)ch) break;
+                const uint8_t *v = q + k + ch;
+                if (cid == ID_CHAPSTART) { start = ebml_uint(v, (size_t)csz); have = 1; }
+                else if (cid == ID_CHAPHIDDEN && ebml_uint(v, (size_t)csz)) off = 1;
+                else if (cid == ID_CHAPENABLED && !ebml_uint(v, (size_t)csz)) off = 1;
+                else if (cid == ID_CHAPDISPLAY && !c.name[0]) {
+                    size_t j = 0, dn = (size_t)csz;
+                    while (j < dn) {
+                        uint32_t did; uint64_t dsz; int du;
+                        int dh = ebml_head(v + j, dn - j, &did, &dsz, &du);
+                        if (!dh || du || dsz > dn - j - (size_t)dh) break;
+                        if (did == ID_CHAPSTRING) chap_name(c.name, sizeof c.name, v + j + dh, (size_t)dsz);
+                        j += (size_t)dh + (size_t)dsz;
+                    }
+                }
+                k += (size_t)ch + (size_t)csz;
+            }
+            if (have && !off && start / 1000000 < 0x7FFFFFFFu) { c.ms = (int)(start / 1000000); out[cnt++] = c; }
+        }
+        pos += (size_t)h + (size_t)sz;
+    }
+    return cnt;
+}
+
+static void parse_chapters(MkvLayout *L, const uint8_t *p, size_t n)
+{
+    VodChapter *t = malloc(sizeof *t * VOD_MAX_CHAPTERS);
+    if (!t) return;
+    size_t pos = 0;
+    int have_default = 0;
+    while (pos < n && !have_default) {                       /* (the default edition, else the first with any) */
+        uint32_t id; uint64_t sz; int unk, def = 0;
+        int h = ebml_head(p + pos, n - pos, &id, &sz, &unk);
+        if (!h || unk || sz > n - pos - (size_t)h) break;
+        if (id == ID_EDITION) {
+            int c = mkv_edition(p + pos + h, (size_t)sz, t, VOD_MAX_CHAPTERS, &def);
+            if (c && (!L->nch || def)) {
+                if (!L->ch) L->ch = malloc(sizeof *t * VOD_MAX_CHAPTERS);
+                if (!L->ch) break;
+                memcpy(L->ch, t, sizeof *t * (size_t)c);
+                L->nch = chap_sort(L->ch, c);
+                have_default = def;
+            }
+        }
+        pos += (size_t)h + (size_t)sz;
+    }
+    free(t);
+}
+
 int mkv_layout(VodRead rd, void *ctx, uint64_t total, MkvLayout *L)
 {
     memset(L, 0, sizeof *L);
@@ -255,6 +359,11 @@ int mkv_layout(VodRead rd, void *ctx, uint64_t total, MkvLayout *L)
         if (unk) break;                                     /* cannot step over it */
         uint64_t len = (uint64_t)h + sz;
         if (id == ID_CUES && !L->cues_pos) L->cues_pos = pos;
+        if (id == ID_CHAPTERS && !L->nch && len <= MKV_MAX_CHAPS) {   /* 1.2.6 (not read: the film plays without them) */
+            uint8_t *el = read_all(rd, ctx, pos, (size_t)len);
+            if (el) parse_chapters(L, el + h, (size_t)sz);
+            free(el);
+        }
         if ((id == ID_INFO || id == ID_TRACKS || id == ID_SEEKHEAD) && len <= MKV_MAX_HEADER) {
             uint8_t *el = read_all(rd, ctx, pos, (size_t)len);
             if (!el) return -1;
@@ -275,6 +384,9 @@ void mkv_layout_free(MkvLayout *L)
     free(L->head);
     L->head = NULL;
     L->head_len = 0;
+    free(L->ch);
+    L->ch = NULL;
+    L->nch = 0;
 }
 
 int mkv_find_cluster(const uint8_t *p, size_t n, size_t *at, uint64_t *tc)
@@ -305,7 +417,36 @@ int mkv_find_cluster(const uint8_t *p, size_t n, size_t *at, uint64_t *tc)
 
 static int64_t ticks_ms(const MkvLayout *L, uint64_t ticks) { return (int64_t)(ticks * (L->scale / 1000) / 1000); }
 
-char vod_seek_note[96];
+char vod_seek_note[160];
+
+/* 1.2.6: what is at the index's place is not an index (on the device: a film left at 9:04 started at 1:19): read
+ * once more, a little around it. 1 = found: its place, header length and size; else 0, and vod_seek_note says what
+ * is there. */
+#define CUES_AROUND (32 * 1024)
+static int cues_look(VodRead rd, void *ctx, uint64_t *at, int *hl, uint64_t *size, const uint8_t *first)
+{
+    size_t cap = 5 * CUES_AROUND;                            /* (more than the caller's kept window: asked for anew) */
+    uint64_t from = *at > CUES_AROUND ? *at - CUES_AROUND : 0;
+    uint8_t *b = malloc(cap);
+    int n = b ? rd(ctx, from, b, cap) : 0;
+    size_t best = 0, want = (size_t)(*at - from);
+    int found = 0;
+    for (size_t i = 0; n > 16 && i + 16 < (size_t)n; i++) {
+        uint32_t id, cid; uint64_t sz, csz; int unk;
+        if (b[i] != 0x1C || b[i + 1] != 0x53 || b[i + 2] != 0xBB || b[i + 3] != 0x6B) continue;
+        int h = ebml_head(b + i, (size_t)n - i, &id, &sz, &unk);
+        if (!h || unk || sz > MKV_MAX_CUES || i + (size_t)h >= (size_t)n) continue;
+        int ch = ebml_head(b + i + h, (size_t)n - i - (size_t)h, &cid, &csz, &unk);
+        if (!ch || (cid != ID_CUEPOINT && cid != ID_CRC32 && cid != ID_VOID)) continue;
+        size_t d = i > want ? i - want : want - i, bd = best > want ? best - want : want - best;
+        if (!found || d < bd) { best = i; *hl = h; *size = sz; found = 1; }
+    }
+    if (found) *at = from + best;
+    else snprintf(vod_seek_note, sizeof vod_seek_note, "index not usable (at byte %llu: %02X %02X %02X %02X %02X; again: %d KB, none in it)",
+                  (unsigned long long)*at, first[0], first[1], first[2], first[3], first[4], n > 0 ? n / 1024 : n);
+    free(b);
+    return found;
+}
 
 static int seek_by_cues(VodRead rd, void *ctx, const MkvLayout *L, int64_t target_ms, uint64_t *off, int64_t *at_ms)
 {
@@ -317,8 +458,15 @@ static int seek_by_cues(VodRead rd, void *ctx, const MkvLayout *L, int64_t targe
         return r < 0 ? -2 : -1;
     }
     int h = ebml_head(hb, (size_t)r, &id, &sz, &unk);
-    if (!h || id != ID_CUES || unk || sz > MKV_MAX_CUES) { snprintf(vod_seek_note, sizeof vod_seek_note, "index not usable"); return -1; }
-    uint8_t *c = read_all(rd, ctx, L->cues_pos + (uint64_t)h, (size_t)sz);
+    uint64_t cpos = L->cues_pos;
+    int again = 0;
+    if (!h || id != ID_CUES || unk || sz > MKV_MAX_CUES) {
+        uint8_t f[5] = { 0 };
+        memcpy(f, hb, r < 5 ? (size_t)r : 5);
+        if (!cues_look(rd, ctx, &cpos, &h, &sz, f)) return -1;
+        again = 1;
+    }
+    uint8_t *c = read_all(rd, ctx, cpos + (uint64_t)h, (size_t)sz);
     if (!c) { snprintf(vod_seek_note, sizeof vod_seek_note, "index (%u KB) could not be read", (unsigned)(sz / 1024)); return -1; }
     int found = 0, points = 0, after = 0, others = 0;
     int64_t best_ms = -1;
@@ -379,12 +527,51 @@ static int seek_by_cues(VodRead rd, void *ctx, const MkvLayout *L, int64_t targe
     if (!found) { snprintf(vod_seek_note, sizeof vod_seek_note, "no index entry before that time"); return -1; }
     if (others) snprintf(vod_seek_note, sizeof vod_seek_note, "index, %d entries of the video (%d of other tracks left out)", points, others);
     else snprintf(vod_seek_note, sizeof vod_seek_note, "index, %d entries", points);
+    if (again) {
+        size_t nl = strlen(vod_seek_note);
+        snprintf(vod_seek_note + nl, sizeof vod_seek_note - nl, " (found when read again, %+lld bytes)", (long long)(cpos - L->cues_pos));
+    }
     *off = best_off;
     *at_ms = best_ms;
     return 0;
 }
 
-#define PROBE_LEN (384 * 1024)
+/* 1.2.6: the first cluster at or after guess (before end): 1 = found, 0 = none, -1 = no answer. Clusters are up to
+ * 5 s long: 5-8 MB in a film of 10 Mbit/s and more. (Before, only 384 KB were looked at; none there was taken as "the
+ * place is further back", and the search slid to the film's start.) */
+#define PROBE_LEN (512 * 1024)
+#define PROBE_BIG (3 * 1024 * 1024)
+#define PROBE_MAX (12 * 1024 * 1024)
+#define PROBE_OVER 64                                       /* (a cluster's head may lie across two pieces) */
+static int next_cluster(VodRead rd, void *ctx, uint64_t guess, uint64_t end, uint64_t *spent, uint64_t *at, uint64_t *tc)
+{
+    size_t cap = PROBE_LEN;
+    uint8_t *b = malloc(cap);
+    uint64_t pos = guess;
+    int res = b ? 0 : -1;
+    while (b && pos < end && pos - guess < PROBE_MAX) {
+        size_t want = cap, i;
+        if (want > end - pos) want = (size_t)(end - pos);
+        size_t got = 0;
+        while (got < want) {
+            int r = rd(ctx, pos + got, b + got, want - got);
+            if (r < 0 && !got) res = -1;
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        *spent += got;
+        if (res < 0 || !got) break;
+        if (mkv_find_cluster(b, got, &i, tc)) { *at = pos + i; res = 1; break; }
+        if (got < want || got <= PROBE_OVER) break;
+        pos += got - PROBE_OVER;
+        if (cap < PROBE_BIG) {                               /* (a long cluster: bigger pieces, fewer requests) */
+            uint8_t *nb = realloc(b, PROBE_BIG);
+            if (nb) { b = nb; cap = PROBE_BIG; }
+        }
+    }
+    free(b);
+    return res;
+}
 
 int mkv_seek(VodRead rd, void *ctx, uint64_t total, const MkvLayout *L, int64_t target_ms, uint64_t *off, int64_t *at_ms)
 {
@@ -400,39 +587,42 @@ int mkv_seek(VodRead rd, void *ctx, uint64_t total, const MkvLayout *L, int64_t 
     if (!L->cues_pos) snprintf(vod_seek_note, sizeof vod_seek_note, "no index");
     if (!total || L->duration_ms <= 0) return -1;
     /* no index: guess from the bit rate, look at the cluster found there, narrow down */
-    uint8_t *b = malloc(PROBE_LEN);
-    if (!b) return -1;
-    uint64_t lo_off = L->first_cluster, hi_off = total;
+    uint64_t lo_off = L->first_cluster, hi_off = total, spent = 0;
     int64_t lo_ms = 0, hi_ms = L->duration_ms;
-    uint64_t best_off = L->first_cluster;
-    int64_t best_ms = 0;
+    uint64_t best_off = L->first_cluster, after_off = 0;
+    int64_t best_ms = 0, after_ms = -1;
     int reads = 0, fails = 0;
-    for (int it = 0; it < 7 && hi_off > lo_off + PROBE_LEN && hi_ms > lo_ms; it++) {
-        int64_t want = target_ms - 2000;                     /* land a little before the time asked */
+    for (int it = 0; it < 7 && hi_off > lo_off + PROBE_LEN && hi_ms > lo_ms && spent < 3 * (uint64_t)PROBE_MAX; it++) {
+        int64_t want = target_ms - 2000 - 2000 * it;         /* land a little before the time asked */
         if (want < lo_ms) want = lo_ms;
         uint64_t guess = lo_off + (uint64_t)((double)(hi_off - lo_off) * (double)(want - lo_ms) / (double)(hi_ms - lo_ms));
         if (guess <= lo_off) guess = lo_off + 1;
-        if (guess + PROBE_LEN > hi_off) guess = hi_off > PROBE_LEN ? hi_off - PROBE_LEN : lo_off + 1;
-        int r = rd(ctx, guess, b, PROBE_LEN);
-        if (r <= 0) { fails += r < 0; break; }
+        if (guess + PROBE_LEN > hi_off) guess = hi_off - PROBE_LEN > lo_off ? hi_off - PROBE_LEN : lo_off + 1;
+        uint64_t coff, tc;
+        int r = next_cluster(rd, ctx, guess, hi_off, &spent, &coff, &tc);
+        if (r < 0) { fails++; break; }
         reads++;
-        size_t at;
-        uint64_t tc;
-        if (!mkv_find_cluster(b, (size_t)r, &at, &tc)) { hi_off = guess; continue; }
-        int64_t ms = ticks_ms(L, tc);
-        uint64_t coff = guess + at;
+        int64_t ms = r ? ticks_ms(L, tc) : 0;
+        if (!r || ms < lo_ms || ms > hi_ms) {                /* none up to the end of the part (or not a real one) */
+            if (hi_ms > want) hi_ms = want > lo_ms ? want : lo_ms + 1;   /* (its time goes along: the bit rate stays) */
+            hi_off = guess;
+            continue;
+        }
         if (ms <= target_ms) {
             if (ms >= best_ms) { best_ms = ms; best_off = coff; }
             if (target_ms - ms < 15000) break;              /* close enough: the keyframe wait does the rest */
             lo_off = coff; lo_ms = ms;
         } else {
+            if (after_ms < 0 || ms < after_ms) { after_ms = ms; after_off = coff; }
             hi_off = guess; hi_ms = ms;
         }
     }
-    free(b);
-    if (!reads && fails) {                               /* 1.2.4k: nothing came: not "estimated" from nothing */
+    if (after_ms >= 0 && target_ms - best_ms > 60000 && after_ms - target_ms < 20000) { best_ms = after_ms; best_off = after_off; }
+    if (fails && (!reads || target_ms - best_ms > 60000)) {   /* 1.2.4k: nothing came: not "estimated" from nothing (1.2.6: nor from far) */
         size_t nl = strlen(vod_seek_note);
         snprintf(vod_seek_note + nl, sizeof vod_seek_note - nl, "%sthe film could not be read there", nl ? ", " : "");
+        *off = L->first_cluster;
+        *at_ms = 0;
         return -2;
     }
     size_t nl = strlen(vod_seek_note);
@@ -861,6 +1051,26 @@ static void use_asc(Mp4Demux *d, const Mp4Track *t)
     d->info.aac_object = d->aac_obj;
     d->info.aac_rate = AAC_RATES[d->aac_sfi];
     d->info.aac_channels = d->aac_ch;
+}
+
+/* 1.2.6: the chapter list in moov/udta/chpl (HandBrake, FFmpeg and others write it): start in 100 ns, name */
+int mp4_chapters(const uint8_t *moov, size_t len, VodChapter *out, int max)
+{
+    if (len < 8 || memcmp(moov + 4, "moov", 4)) return 0;
+    Box root = { moov + 8, len - 8 }, c;
+    if (!box_path(&root, "udta/chpl", &c) || c.n < 5) return 0;
+    size_t pos = c.p[0] ? 8 : 4;                             /* (version 1 has four more bytes) */
+    if (pos >= c.n) return 0;
+    int n = c.p[pos++], k = 0;
+    for (int i = 0; i < n && k < max && pos + 9 <= c.n; i++) {
+        uint64_t ms = be64(c.p + pos) / 10000;
+        size_t nl = c.p[pos + 8];
+        pos += 9;
+        if (nl > c.n - pos) break;
+        if (ms < 0x7FFFFFFFu) { out[k].ms = (int)ms; chap_name(out[k].name, sizeof out[k].name, c.p + pos, nl); k++; }
+        pos += nl;
+    }
+    return chap_sort(out, k);
 }
 
 Mp4Demux *mp4_create(const uint8_t *moov, size_t len, const TsSink *sink, char *err, size_t errsz)

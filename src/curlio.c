@@ -27,22 +27,27 @@ static int ci_has(const char *b, size_t n, const char *t)
 }
 
 /* a whole page that is only the test (these never stand on an ordinary page) */
-int cio_check_page(const char *b, size_t n)
+/* 1.2.6: a page that came as an ordinary answer (200) is one only when it is short and has the test's own marks.
+ * Cloudflare adds a small script ("/cdn-cgi/challenge-platform/scripts/jsd/") to the ordinary pages of many sites:
+ * a whole page of 1.1 MB was called a robot test for it. */
+#define CHECK_PAGE_MAX (200 * 1024)
+const char *cio_check_why(const char *b, size_t n)
 {
     static const char *const marks[] = {
-        "challenges.cloudflare.com/cdn-cgi", "/cdn-cgi/challenge-platform", "cf_chl_", "cf-chl-",
-        "<title>Just a moment", "<title>Attention Required", "Checking your browser", "Verify you are human",
-        "ddos-guard", "sgcaptcha", "captcha-delivery.com", "/_Incapsula_Resource", NULL
+        "<title>Just a moment", "<title>Attention Required", "_cf_chl_opt", "cf-chl-", "/cdn-cgi/challenge-platform/h/",
+        "Checking your browser before", "sgcaptcha", "captcha-delivery.com", "/_Incapsula_Resource", "<title>DDoS-Guard", NULL
     };
-    if (!b) return 0;
-    for (int i = 0; marks[i]; i++) if (ci_has(b, n, marks[i])) return 1;
-    return 0;
+    if (!b || n > CHECK_PAGE_MAX) return NULL;
+    for (int i = 0; marks[i]; i++) if (ci_has(b, n, marks[i])) return marks[i];
+    return NULL;
 }
+int cio_check_page(const char *b, size_t n) { return cio_check_why(b, n) != NULL; }
 
 /* an error answer's page (403/429/503): a robot test box there too (on an ordinary page it may be a comment form's) */
 static __attribute__((unused)) int check_error_page(const char *b, size_t n)
 {
-    static const char *const marks[] = { "cf-turnstile", "challenges.cloudflare.com", "g-recaptcha", "h-captcha",
+    static const char *const marks[] = { "/cdn-cgi/challenge-platform", "cf_chl_", "Checking your browser", "Verify you are human",
+                                         "ddos-guard", "cf-turnstile", "challenges.cloudflare.com", "g-recaptcha", "h-captcha",
                                          "hcaptcha.com", "awswaf", "captcha", NULL };
     if (cio_check_page(b, n)) return 1;
     for (int i = 0; marks[i]; i++) if (ci_has(b, n, marks[i])) return 1;
@@ -226,6 +231,58 @@ int cio_jar_header(CioJar *j, int tls, const char *host_in, const char *rpath, c
     }
     jar_unlock(j);
     return r;
+}
+
+/* 1.2.6: an address' parts for the jar ("http://user:pw@Host:8080/a?b" -> 0, "Host", "/a?b"); -1: not http(s) */
+static int jar_url(const char *url, int *tls, char *host, size_t hcap, const char **path)
+{
+    if (!url) return -1;
+    if (!strncasecmp(url, "https://", 8)) { *tls = 1; url += 8; }
+    else if (!strncasecmp(url, "http://", 7)) { *tls = 0; url += 7; }
+    else return -1;
+    size_t n = strcspn(url, "/?#");
+    *path = url[n] == '/' ? url + n : "/";
+    for (size_t i = n; i > 0; i--) if (url[i - 1] == '@') { url += i; n -= i; break; }
+    if (url[0] != '[') { size_t c = 0; while (c < n && url[c] != ':') c++; n = c; }
+    if (!n || n >= hcap) return -1;
+    memcpy(host, url, n);
+    host[n] = 0;
+    return 0;
+}
+
+int cio_jar_for_url(CioJar *j, const char *url, char *out, size_t cap)
+{
+    char host[128];
+    const char *path;
+    int tls = 0;
+    if (cap) out[0] = 0;
+    if (!j || jar_url(url, &tls, host, sizeof host, &path)) return 0;
+    return cio_jar_header(j, tls, host, path, out, cap);
+}
+
+void cio_jar_take(CioJar *j, const char *url, const char *h, size_t n)
+{
+    char host[128], v[2048];
+    const char *path, *end = h + n;
+    int tls = 0;
+    if (!j || !h || jar_url(url, &tls, host, sizeof host, &path)) return;
+    while (h < end) {
+        const char *e = memchr(h, '\n', (size_t)(end - h));
+        size_t l = (size_t)((e ? e : end) - h);
+        if (l > 11 && !strncasecmp(h, "Set-Cookie:", 11)) {
+            const char *a = h + 11;
+            l -= 11;
+            while (l && (*a == ' ' || *a == '\t')) { a++; l--; }
+            while (l && (a[l - 1] == '\r' || a[l - 1] == ' ')) l--;
+            if (l < sizeof v) {                              /* (longer: not kept, rather than cut) */
+                memcpy(v, a, l);
+                v[l] = 0;
+                cio_jar_set(j, host, path, v);
+            }
+        }
+        if (!e) break;
+        h = e + 1;
+    }
 }
 
 #ifdef HAVE_TLS

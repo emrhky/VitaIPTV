@@ -10,6 +10,7 @@ static char play_err[128];
 static int play_mode;               /* 1 = stream analysis, 2 = our player (1.2.4o: 0, SceAvPlayer for .mp4 links, gone) */
 
 static int show_info;                /* X in the player: detailed statistics */
+static int film_asked_ms, film_asked_said;   /* 1.2.6: see film_place_missed */
 static int film_start_ms;            /* where the next film starts (resume, jump) */
 static int seek_target = -1;         /* a jump being chosen, ms (-1 = none) */
 static unsigned seek_due, last_pos_save;
@@ -438,6 +439,7 @@ static void play_channel_ex(int vi, int use_proxy)
     net_keeps_close();                                       /* 1.2.4q */
     player_marks_reset(0);                                   /* 1.2.4y: no box / mark of the last one over this one */
     play_vis = vi;
+    film_asked_ms = film_asked_said = 0;                     /* 1.2.6 */
     got_frame = 0;
     play_hot = 0;
     decoder_note_done = 0;
@@ -549,6 +551,7 @@ static void play_channel_ex(int vi, int use_proxy)
             tsp_set_file_total(di && !di->done && di->size ? di->size : 0);
         }
         if (tsp_start_vod(url, film_start_ms) != 0) snprintf(play_err, sizeof play_err, "Cannot start the TS player");
+        film_asked_ms = film_start_ms;                       /* 1.2.6 */
         film_start_ms = 0;
     } else if (is_mp4_url(url)) {                            /* 1.2.4o: an MP4 / MOV link: a file, as films (was SceAvPlayer) */
         play_mode = 2;
@@ -750,6 +753,24 @@ static void fmt_time(char *b, size_t n, int ms)
     else snprintf(b, n, "%d:%02d", sec / 60, sec % 60);
 }
 
+/* 1.2.6: a film that began well before the place asked for (its index could not be read: asked for 9:04, began at
+ * 1:19): the place kept is not written over until the film is past it (or the user jumps, or it ends) */
+static int film_place_missed(const TspStatus *st, int pos)
+{
+    if (!film_asked_ms || !st || st->start_ms < 0) return 0;
+    if (film_asked_ms - st->start_ms <= 60000 || pos >= film_asked_ms) { film_asked_ms = 0; return 0; }
+    if (!film_asked_said) {
+        char a[16], b[16];
+        film_asked_said = 1;
+        fmt_time(a, sizeof a, film_asked_ms);
+        fmt_time(b, sizeof b, st->start_ms);
+        plog("player: the film began at %s, not at %s: the place kept stays", b, a);
+        snprintf(film_note, sizeof film_note, T("%s was not found in the film: it plays from %s. The place stays remembered"), a, b);
+        film_note_until = now_ms() + 8000;
+    }
+    return 1;
+}
+
 /* Remembers where the film is (O, a jump, every minute); the end of the film forgets it. */
 static void save_film_position(void)
 {
@@ -758,6 +779,7 @@ static void save_film_position(void)
     const TspStatus *st = tsp_status();
     if (st->state == TSP_ERROR || (st->decoded == 0 && !st->audio_only)) return;   /* never started: keep the old point */
     int ended = st->state == TSP_ENDED || cr_finish;
+    if (!ended && film_place_missed(st, pos)) return;        /* 1.2.6 */
     if (ended) pos = dur > 0 ? dur : pos + 3600000;
     remember_position(cur_channel()->url, pos, dur);
     if (iptv_is_local_path(cur_channel()->url)) {            /* 1.3.1: a download: its address too (online goes on there) */
@@ -1286,6 +1308,12 @@ static void draw_tsp_screen(int osd)
         sp.seek_ms = seek_target;
         sp.seek_touch = touch_dragging;                      /* 1.2.4p */
         sp.paused = st->paused;
+        static int marks[SCR_MARKS];                         /* 1.2.6: the chapters on the time line */
+        for (sp.nmarks = 0; !arch_on && sp.nmarks < SCR_MARKS; sp.nmarks++) {
+            const char *cn;
+            if (!tsp_chapter(sp.nmarks, &marks[sp.nmarks], &cn)) break;
+        }
+        sp.marks = marks;
         if (st->paused || seek_target >= 0) osd = 1;
         if (arch_on) {                                       /* 0.8.0: catch-up: clock times, the programme's name */
             static char gl[240], tl[16], tr[16], nl[64], nr[200];

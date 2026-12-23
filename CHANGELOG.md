@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.6 (test)
+- **A film goes on where it was left even when its index cannot be read.** On the device an 8 GB MKV left at 9:04 began
+  at 1:19, after 16 s: its index was not usable, and the search by the file's size looked at 384 KB at a time while
+  the film's clusters are 5-8 MB, so it slid back towards the start. Now the index is read once more (a little around
+  its place too), and the search looks on to the next cluster. The log says what was at the index's place.
+- **The place kept is not lost** when a film still begins well before it: it stays until the film is past it, and the
+  screen says so (it was written over after a minute).
+- **Chapters** of MKV films (when they are before the pictures in the file, as mkvmerge and FFmpeg write them) and MP4
+  films (the "chpl" list): small marks on the time line and a *Chapters* tab in *Select*: X jumps there.
+- **A web page is called a robot test only when it is one.** Cloudflare adds a small script to the ordinary pages of
+  many sites; such a page without a video was reported as a robot test instead of "makes its video with JavaScript".
+  webcheck.txt says which mark was found.
+- The web pages' cookies (and User-Agent, Referer) also go with the system's HTTP, which stands in when the app's own
+  connection fails, and with the stream analysis of http links. Never to another site after a redirect.
+- Removed: AES on the Vita's crypto engine (1.2.5). The system refuses it to apps (0x80010058, seen on the device);
+  the software does 32 MB/s there, far more than a stream needs.
+- Tests: the player's "heavier stream" test compared with a count that moves with the PC's timing; it uses a steady one.
+
 ## 1.2.5 (test)
 - **HE-AAC (AAC+) in full quality.** Channels and radios with a low bit rate often send HE-AAC; the app played only its
   core (dull, no treble). The Vita's own decoder is now opened so that it gives the upper half too, and the stereo of

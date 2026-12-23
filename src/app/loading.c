@@ -492,6 +492,7 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
     sc->max_depth = 2;                                       /* 1.2.4y: a player page inside an embed page too */
     if (rc == 0) web_scan(m.buf, m.len, base, sc);
     int robot = rc == 0 ? cio_check_page(m.buf, m.len) : !strcmp(herr, CIO_CHECK_MSG);   /* 1.2.4z */
+    if (rf && rc == 0 && robot) fprintf(rf, "robot test: the page has '%s'\n", cio_check_why(m.buf, m.len));   /* 1.2.6 */
     if (rf) fprintf(rf, "answer: %s, %u KB; title '%s'; scripts %d, JavaScript player %d, DRM named %d; %d videos, %d inner pages\n",
                     rc == 0 ? "ok" : herr, (unsigned)(m.len >> 10), sc->title, sc->scripts, sc->js_player, sc->drm, sc->n, sc->nframes);
     free(m.buf);

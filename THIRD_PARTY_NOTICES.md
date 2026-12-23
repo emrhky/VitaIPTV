@@ -19,8 +19,7 @@ Required statements:
 
 - Mbed TLS: Copyright The Mbed TLS Contributors. Licensed under the Apache License, Version 2.0
   (http://www.apache.org/licenses/LICENSE-2.0). Its build options are set in
-  `third_party/mbedtls_user_config.h`. One change since 1.2.5: `library/gcm.c` can hand AES-GCM's counter part to the
-  Vita's crypto engine (`gcm_update_hw`, only built with `VITAIPTV_GCM_HWCTR`).
+  `third_party/mbedtls_user_config.h`.
 - Portions of this software are copyright © The FreeType Project (www.freetype.org). All rights reserved.
 - This software is based in part on the work of the Independent JPEG Group.
 - libjpeg-turbo: Copyright (C) the libjpeg-turbo Project authors (BSD-3-Clause for its TurboJPEG parts). The VPK

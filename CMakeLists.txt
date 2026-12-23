@@ -16,7 +16,7 @@ set(VITA_TITLEID  "VIPTV0001")
 # the version, in one place: the VPK's "00.70" and the app's "v0.7.0" (shown in About and in the log) both come from here
 set(APP_VER_MAJOR 1)
 set(APP_VER_MINOR 2)
-set(APP_VER_PATCH 5)
+set(APP_VER_PATCH 6)
 # The VPK takes "XX.YY" (two digits each side): minor and patch share the two digits, so a patch above 9
 # is written as 9 (0.2.10 -> "00.29"; 0.3.0 -> "00.30" is still higher).
 if(APP_VER_PATCH GREATER 9)
@@ -49,7 +49,6 @@ add_executable(${PROJECT_NAME}.elf
   src/mpadec.c
   src/hls.c
   src/hlsaes.c
-  src/hwaes.c
   src/swvdec.c
   src/avidemux.c
   src/pgs.c
@@ -89,19 +88,6 @@ if(VITAIPTV_HTTPS)
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mbedtls/include ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
   target_compile_definitions(${PROJECT_NAME}.elf PRIVATE HAVE_TLS "MBEDTLS_USER_CONFIG_FILE=\"mbedtls_user_config.h\"")
   target_compile_definitions(${PROJECT_NAME}.elf PRIVATE CIO_ZLIB)   # 1.2.5: lists asked for gzipped (zlib is linked below)
-  # 1.2.5: AES on the Vita's own engine (src/hwaes.c). A weak import: the app starts even where it is missing
-  set(DMAC5_STUB "")
-  foreach(l SceSblSsMgr_stub_weak SceSblDmac5Mgr_stub_weak SceSblSsMgr_stub SceSblDmac5Mgr_stub)
-    if(NOT DMAC5_STUB AND EXISTS "$ENV{VITASDK}/arm-vita-eabi/lib/lib${l}.a")
-      set(DMAC5_STUB "$ENV{VITASDK}/arm-vita-eabi/lib/lib${l}.a")
-    endif()
-  endforeach()
-  if(DMAC5_STUB)
-    target_compile_definitions(${PROJECT_NAME}.elf PRIVATE HAVE_DMAC5 VITAIPTV_GCM_HWCTR)
-    message(STATUS "AES: the Vita's engine is tried (software when it is refused): ${DMAC5_STUB}")
-  else()
-    message(STATUS "AES: software (this VitaSDK has no SceSblSsMgr stub)")
-  endif()
   message(STATUS "HTTPS: built-in mbedTLS")
 endif()
 
@@ -194,7 +180,6 @@ target_link_libraries(${PROJECT_NAME}.elf
   SceCtrl_stub SceTouch_stub SceSysmodule_stub SceDisplay_stub SceGxm_stub SceCommonDialog_stub
   ScePgf_stub ScePvf_stub SceAppUtil_stub ScePower_stub SceAVConfig_stub SceRegistryMgr_stub
   ${EXTRA_STUBS}
-  ${DMAC5_STUB}
 )
 
 vita_create_self(${PROJECT_NAME}.self ${PROJECT_NAME}.elf)

@@ -29,6 +29,10 @@ const char *vod_container_name(int c);
 /* "Content-Range: bytes a-b/total" in a block of response headers. Returns 1 and sets *total if found. */
 int         vod_content_range(const char *headers, uint64_t *total);
 
+/* 1.2.6: a film's chapters (MKV: the Chapters element before the pictures; MP4: moov/udta/chpl), by time */
+#define VOD_MAX_CHAPTERS 100
+typedef struct { int ms; char name[64]; } VodChapter;      /* (name "" = none given) */
+
 /* ---- Matroska ---- */
 typedef struct {
     uint64_t seg_data;                  /* where the Segment's children start */
@@ -39,6 +43,8 @@ typedef struct {
     uint64_t video_track;               /* 1.2.4s: the first video track's number (0 = not known) */
     uint8_t *head;                      /* EBML + Segment header + Info + Tracks, to feed the demuxer first */
     size_t   head_len;
+    VodChapter *ch;                     /* 1.2.6: NULL = none */
+    int      nch;
 } MkvLayout;
 
 /* Walks the file's top-level elements up to the first Cluster. 0 = ok. */
@@ -46,7 +52,7 @@ int  mkv_layout(VodRead rd, void *ctx, uint64_t total, MkvLayout *L);
 void mkv_layout_free(MkvLayout *L);
 /* The Cluster that starts at or before target_ms (as close as can be found). *at_ms = its time. 0 = ok,
  * -1 = not found, -2 = the reads failed (1.2.4k: the server did not answer; *off is the first cluster). */
-extern char vod_seek_note[96];          /* how the last mkv_seek found its place (for the log) */
+extern char vod_seek_note[160];          /* how the last mkv_seek found its place (for the log) */
 int  mkv_seek(VodRead rd, void *ctx, uint64_t total, const MkvLayout *L, int64_t target_ms,
               uint64_t *off, int64_t *at_ms);
 /* Finds the first Cluster start in p[0..n) with its timecode (ticks). Returns 1 if found. */
@@ -67,6 +73,7 @@ int  ts_seek(VodRead rd, void *ctx, uint64_t total, const TsLayout *L, int64_t t
 typedef struct Mp4Demux Mp4Demux;
 /* Reads the 'moov' box wherever it is. *moov is malloc'd. 0 = ok, -1 not found/error, -2 too big. */
 int           mp4_read_moov(VodRead rd, void *ctx, uint64_t total, uint8_t **moov, size_t *len);
+int           mp4_chapters(const uint8_t *moov, size_t len, VodChapter *out, int max);   /* 1.2.6: how many */
 /* Builds the sample index (the moov buffer can be freed afterwards). NULL + err on failure. */
 Mp4Demux     *mp4_create(const uint8_t *moov, size_t len, const TsSink *sink, char *err, size_t errsz);
 void          mp4_destroy(Mp4Demux *d);

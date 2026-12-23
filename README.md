@@ -55,6 +55,7 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
 - **Picture size (HLS channels with several qualities):** they open at about 540p (the Vita's own screen size) if
   the channel offers it, else at 720p, or at the size chosen in the settings. **Select** lists the channel's
   sizes (tab *Picture*); **Square** goes to the next size up, from the biggest to the smallest.
+- **Chapters (Select > *Chapters*)** of films that have them (MKV, MP4): marks on the time line, X jumps to one.
 - **Picture on the screen (Select > *Picture* > *On the screen*):** the whole picture, 115 %, 133 % (the black bars
   of a wide film go), *Fill the screen* (a 4:3 channel, cut at the top and bottom) or *Stretch*; remembered per
   channel, film or series.

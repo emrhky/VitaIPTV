@@ -9,6 +9,7 @@
 #include "urlhdr.h"
 #include "httpio.h"                     /* plog() */
 #include "curlio.h"
+#include "syscookie.h"
 #include "hls.h"
 #include "vod.h"
 #include <psp2/net/http.h>
@@ -232,12 +233,14 @@ static int pget(ProbeCtx *c, const char *url, long long from, long long to, PDat
     int tpl = -1, conn = -1, req = -1, rc = -1, n;
     uint8_t *buf = malloc(CHUNK);
     if (!buf) { snprintf(err, errsz, "Out of memory"); return -1; }
+    CioJar *jar = c->jar;                                    /* 1.2.6 */
+again:
     tpl = sceHttpCreateTemplate(c->ua[0] ? c->ua : NET_UA, SCE_HTTP_VERSION_1_1, 1);
     if (tpl < 0) { snprintf(err, errsz, "HTTP init failed"); goto done; }
     sceHttpSetResolveTimeOut(tpl, 10 * 1000 * 1000);
     sceHttpSetConnectTimeOut(tpl, 10 * 1000 * 1000);
     sceHttpSetRecvTimeOut(tpl, 5 * 1000 * 1000);
-    sceHttpSetAutoRedirect(tpl, 1);
+    sceHttpSetAutoRedirect(tpl, jar ? 0 : 1);                /* (1.2.6: see syscookie.h) */
     net_tls_relax(tpl);
     conn = sceHttpCreateConnectionWithURL(tpl, url, 1);
     if (conn < 0) { snprintf(err, errsz, "Bad address"); goto done; }
@@ -250,9 +253,18 @@ static int pget(ProbeCtx *c, const char *url, long long from, long long to, PDat
         else snprintf(range, sizeof range, "bytes=%lld-", from);
         sceHttpAddRequestHeader(req, "Range", range, SCE_HTTP_HEADER_ADD);
     }
+    sysck_send(req, jar, url);
     n = sceHttpSendRequest(req, NULL, 0);
     if (n < 0) { snprintf(err, errsz, "Connection failed (0x%08X)", (unsigned)n); goto done; }
     sceHttpGetStatusCode(req, status);
+    if (sysck_keep(req, jar, url, *status) && !c->cancel) {  /* 1.2.6: a redirect: without the cookies */
+        sceHttpDeleteRequest(req);
+        sceHttpDeleteConnection(conn);
+        sceHttpDeleteTemplate(tpl);
+        tpl = conn = req = -1;
+        jar = NULL;
+        goto again;
+    }
     rc = 0;
     if (*status >= 400) goto done;
     while (!c->cancel) {

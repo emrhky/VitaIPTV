@@ -70,6 +70,7 @@ void scr_loading(const char *title, const char *line, unsigned t_ms);
 void scr_set_backdrop(const vita2d_texture *img);
 void scr_backdrop(void);
 
+#define SCR_MARKS 100
 typedef struct {
     const char *name, *group, *info;    /* channel name, group, top-right info (resolution...) */
     int osd;                            /* show top/bottom bars */
@@ -95,6 +96,7 @@ typedef struct {
     const char *badge;                  /* 0.8.0: a label before the name ("ARCHIVE") */
     const char *time_l, *time_r;        /* 0.8.0: the time line's ends as clock times ("16:12", "17:00") instead of lengths */
     const char *time_note_l, *time_note_r;   /* ... and a line under it ("42 min watched", "Next: ...") */
+    const int *marks; int nmarks;       /* 1.2.6: a film's chapters (ms): small gaps in the time line */
 } ScrPlayer;
 void scr_player(const ScrPlayer *p);
 /* 0.8.1: how subtitles look: size 0-3, colour 0-3, place 0-2, background 0-2 (see Settings) */

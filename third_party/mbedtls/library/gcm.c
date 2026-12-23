@@ -561,59 +561,6 @@ static int gcm_mask(mbedtls_gcm_context *ctx,
     return 0;
 }
 
-/* VitaIPTV 1.2.5 (not in mbedTLS): whole blocks with the CTR part done by hwaes_ctr() (src/hwaes.c, the Vita's crypto
- * engine); the GHASH stays here. Returns the bytes done (0: the loop in mbedtls_gcm_update does them as always). */
-#if defined(VITAIPTV_GCM_HWCTR)
-#include "mbedtls/aes.h"
-int hwaes_ctr(const uint8_t *key, int bits, const uint8_t ctr[16], const uint8_t *in, uint8_t *out, size_t n);
-static size_t gcm_update_hw(mbedtls_gcm_context *ctx, const unsigned char *in, size_t len, unsigned char *out)
-{
-    size_t done = 0;
-#if defined(MBEDTLS_BLOCK_CIPHER_C)
-    if (ctx->block_cipher_ctx.id != MBEDTLS_BLOCK_CIPHER_ID_AES) return 0;
-#if defined(MBEDTLS_BLOCK_CIPHER_SOME_PSA)
-    if (ctx->block_cipher_ctx.engine != MBEDTLS_BLOCK_CIPHER_ENGINE_LEGACY) return 0;
-#endif
-    const mbedtls_aes_context *aes = &ctx->block_cipher_ctx.ctx.aes;
-#else
-    mbedtls_cipher_type_t ty = mbedtls_cipher_get_type(&ctx->cipher_ctx);
-    if (ty != MBEDTLS_CIPHER_AES_128_ECB && ty != MBEDTLS_CIPHER_AES_256_ECB) return 0;
-    const mbedtls_aes_context *aes = ctx->cipher_ctx.cipher_ctx;
-#endif
-    int bits = aes->nr == 10 ? 128 : aes->nr == 14 ? 256 : 0;
-    if (!bits) return 0;
-    unsigned char key[32];
-    const uint32_t *rk = aes->buf + aes->rk_offset;          /* (the first round keys are the key itself) */
-    for (int i = 0; i < bits / 32; i++) MBEDTLS_PUT_UINT32_LE(rk[i], key, i * 4);
-    while (len - done >= 4096) {
-        size_t n = len - done > 16384 ? 16384 : (len - done) & ~(size_t) 15;
-        unsigned char c[16], hash[16];
-        memcpy(c, ctx->y, 16);
-        gcm_incr(c);
-        memcpy(hash, ctx->buf, 16);
-        /* decrypting: the checksum is over what came in, and in place it is gone afterwards */
-        if (ctx->mode == MBEDTLS_GCM_DECRYPT)
-            for (size_t i = 0; i < n; i += 16) {
-                mbedtls_xor(ctx->buf, ctx->buf, in + done + i, 16);
-                gcm_mult(ctx, ctx->buf, ctx->buf);
-            }
-        if (!hwaes_ctr(key, bits, c, in + done, out + done, n)) {   /* (nothing written then) */
-            memcpy(ctx->buf, hash, 16);
-            break;
-        }
-        if (ctx->mode == MBEDTLS_GCM_ENCRYPT)
-            for (size_t i = 0; i < n; i += 16) {
-                mbedtls_xor(ctx->buf, ctx->buf, out + done + i, 16);
-                gcm_mult(ctx, ctx->buf, ctx->buf);
-            }
-        MBEDTLS_PUT_UINT32_BE(MBEDTLS_GET_UINT32_BE(ctx->y, 12) + (uint32_t) (n / 16), ctx->y, 12);
-        done += n;
-    }
-    mbedtls_platform_zeroize(key, sizeof key);
-    return done;
-}
-#endif
-
 int mbedtls_gcm_update(mbedtls_gcm_context *ctx,
                        const unsigned char *input, size_t input_length,
                        unsigned char *output, size_t output_size,
@@ -675,15 +622,6 @@ int mbedtls_gcm_update(mbedtls_gcm_context *ctx,
     }
 
     ctx->len += input_length;
-
-#if defined(VITAIPTV_GCM_HWCTR)
-    {
-        size_t hw = gcm_update_hw(ctx, p, input_length, out_p);
-        input_length -= hw;
-        p += hw;
-        out_p += hw;
-    }
-#endif
 
     while (input_length >= 16) {
         gcm_incr(ctx->y);

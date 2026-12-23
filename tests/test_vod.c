@@ -310,6 +310,93 @@ static void test_mkv_damaged_cues(const char *path, int64_t len_ms)
     free(m.b);
 }
 
+/* 1.2.6: the device: an 8 GB film left at 9:04 began at 1:19 after 16 s: its index was "not usable", and the guess from
+ * the size looked for a cluster in 384 KB only (clusters of 5-8 MB): none there was taken as "further back". */
+static uint64_t g_read;
+static int mrd_count(void *ctx, uint64_t off, uint8_t *buf, size_t len) { int r = mrd(ctx, off, buf, len); if (r > 0) g_read += (uint64_t)r; return r; }
+static void test_mkv_big(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    assert(f);
+    fseek(f, 0, SEEK_END);
+    Mem m = { NULL, (size_t)ftell(f) };
+    fseek(f, 0, SEEK_SET);
+    m.b = malloc(m.n);
+    assert(fread(m.b, 1, m.n, f) == m.n);
+    fclose(f);
+    MkvLayout L;
+    assert(mkv_layout(mrd, &m, m.n, &L) == 0 && L.cues_pos && !L.nch);
+    int64_t targets[] = { 21000, 97000, 181000, 236000 };
+    for (int mode = 0; mode < 3; mode++) {                   /* 0 intact, 1 the header points 300 bytes past it, 2 zeros there */
+        MkvLayout K = L;
+        if (mode == 1) K.cues_pos += 300;
+        if (mode == 2) memset(m.b + L.cues_pos, 0, m.n - L.cues_pos);
+        for (int k = 0; k < 4; k++) {
+            uint64_t off; int64_t at;
+            g_read = 0;
+            assert(mkv_seek(mrd_count, &m, m.n, &K, targets[k], &off, &at) == 0);
+            printf("  14 Mbit/s, index %s: %6lld -> %6lld ms, %u KB read (%s)\n", mode == 0 ? "ok" : mode == 1 ? "moved" : "gone",
+                   (long long)targets[k], (long long)at, (unsigned)(g_read / 1024), vod_seek_note);
+            assert(at <= targets[k] && targets[k] - at < (mode < 2 ? 5100 : 16000));
+            assert(m.b[off] == 0x1F && m.b[off + 1] == 0x43);
+            if (mode == 1) assert(strstr(vod_seek_note, "read again"));
+            if (mode == 2) assert(strstr(vod_seek_note, "not usable (at byte") && strstr(vod_seek_note, "estimated") && g_read < 40u << 20);
+        }
+    }
+    mkv_layout_free(&L);
+    free(m.b);
+}
+
+static void test_chapters(const char *mkv, const char *mp4)
+{
+    Fctx c = { fopen(mkv, "rb"), 0 };
+    assert(c.f);
+    MkvLayout L;
+    assert(mkv_layout(frd, &c, fsize(c.f), &L) == 0);
+    fclose(c.f);
+    c.f = fopen(mp4, "rb");
+    uint8_t *moov; size_t ml;
+    VodChapter q[VOD_MAX_CHAPTERS], *v[2] = { L.ch, q };
+    assert(mp4_read_moov(frd, &c, fsize(c.f), &moov, &ml) == 0);
+    int n[2] = { L.nch, mp4_chapters(moov, ml, q, VOD_MAX_CHAPTERS) };
+    for (int f = 0; f < 2; f++) {
+        printf("  chapters %s: %d:", f ? "mp4" : "mkv", n[f]);
+        for (int i = 0; i < n[f]; i++) printf(" %d '%s'", v[f][i].ms, v[f][i].name);
+        puts("");
+        assert(n[f] == 3 && v[f][0].ms == 0 && v[f][1].ms == 20000 && v[f][2].ms == 45000);
+        assert(!strcmp(v[f][0].name, "Açılış") && !strcmp(v[f][1].name, "Ortası"));
+        assert(strlen(v[f][2].name) == 62);                  /* (cut at a whole letter) */
+    }
+    assert(mp4_chapters(moov, ml, q, 2) == 2);
+    uint8_t *cp = malloc(ml);                                /* (damaged: no crash) */
+    for (int it = 0; it < 3000; it++) {
+        memcpy(cp, moov, ml);
+        for (size_t i = ml > 400 ? ml - 400 : 8; i < ml; i++) if (rand() % 20 == 0) cp[i] = (uint8_t)rand();
+        int k = mp4_chapters(cp, ml, q, VOD_MAX_CHAPTERS);
+        assert(k >= 0 && k <= VOD_MAX_CHAPTERS);
+    }
+    free(cp);
+    free(moov);
+    fclose(c.f);
+    c.f = fopen(mkv, "rb");
+    Mem m = { malloc(1 << 20), 0 };
+    m.n = fread(m.b, 1, 1 << 20, c.f);
+    fclose(c.f);
+    uint8_t *o = malloc(m.n);
+    memcpy(o, m.b, m.n);
+    for (int it = 0; it < 3000; it++) {
+        memcpy(m.b, o, m.n);
+        for (size_t i = 60; i < L.first_cluster; i++) if (rand() % 100 == 0) m.b[i] = (uint8_t)rand();
+        MkvLayout K;
+        mkv_layout(mrd, &m, m.n, &K);
+        assert(K.nch >= 0 && K.nch <= VOD_MAX_CHAPTERS);
+        mkv_layout_free(&K);
+    }
+    free(o);
+    free(m.b);
+    mkv_layout_free(&L);
+}
+
 static void fuzz(const char *mp4, const char *mkv)
 {
     srand(7);
@@ -374,6 +461,7 @@ int main(int argc, char **argv)
     fuzz(argv[2], argv[4]);
     if (argc >= 7) test_mp4_subs(argv[6]);
     if (argc >= 8) test_mkv_audio_cues(argv[7], len);   /* 1.2.4s */
+    if (argc >= 11) { test_mkv_big(argv[8]); test_chapters(argv[9], argv[10]); }   /* 1.2.6 */
     uint64_t tot = 0;
     assert(vod_content_range("HTTP/1.1 206 Partial\r\nContent-Length: 10\r\ncontent-range: bytes 0-9/123456\r\n", &tot) && tot == 123456);
     assert(!vod_content_range("Content-Range: bytes */*\r\n", &tot));

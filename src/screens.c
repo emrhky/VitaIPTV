@@ -126,6 +126,9 @@ static int time_line(const ScrPlayer *p, int y)
             if (f < 0) f = 0;
             if (f > 1) f = 1;
             vita2d_draw_rectangle(x0, y + 16, (x1 - x0) * f, 8, UI_ACCENT);
+            for (int i = 0; i < p->nmarks; i++)              /* 1.2.6: the chapters */
+                if (p->marks[i] > 0 && p->marks[i] < p->dur_ms)
+                    vita2d_draw_rectangle(x0 + (int)((float)(x1 - x0) * (float)p->marks[i] / (float)p->dur_ms) - 1, y + 14, 2, 12, UI_DIM);
             int seeking = p->seek_ms >= 0;
             float g = seeking ? (float)p->seek_ms / (float)p->dur_ms : f;
             if (g < 0) g = 0;

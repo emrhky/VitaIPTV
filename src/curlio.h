@@ -32,10 +32,15 @@ int  cio_jar_count(CioJar *j);
 void cio_jar_set(CioJar *j, const char *host, const char *path, const char *set_cookie);   /* one Set-Cookie value */
 int  cio_jar_header(CioJar *j, int tls, const char *host, const char *path, char *out, size_t cap);   /* -1: not all fit */
 
+/* 1.2.6: the same by address, for the system's HTTP: the "Cookie:" value to send; every Set-Cookie line of an answer kept */
+int  cio_jar_for_url(CioJar *j, const char *url, char *out, size_t cap);
+void cio_jar_take(CioJar *j, const char *url, const char *headers, size_t n);
+
 /* 1.2.4z: a site's robot test ("check your browser first"). cio_get answers an error status (403/429/503) that is
  * one with err = CIO_CHECK_MSG (the status kept); the app only says so, it never tries to pass it */
 #define CIO_CHECK_MSG "The site wants a browser check first (a robot test): the Vita cannot do it"
 int  cio_check_page(const char *page, size_t n);     /* the page is such a test */
+const char *cio_check_why(const char *page, size_t n);   /* 1.2.6: what in it says so (NULL: it is not one) */
 
 /* called with every piece of the body; return non-zero to stop the transfer */
 typedef int (*CioData)(void *ctx, const uint8_t *data, size_t len);

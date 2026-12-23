@@ -1746,7 +1746,10 @@ limit:
             assert(r.st.state == TSP_ENDED && r.nonmono == 0 && r.st.shown >= 280);
             assert(r.st.skipped * 10 >= skipped_45 * 7 && r.st.skipped * 10 <= skipped_45 * 13);
             assert(r.st.dropped < 40 && r.av_max < 400);
-            /* a heavier stream: the decoder makes 41.7 a second, less than the fixed 43: the share goes down while the
+            unsigned skipped_fast = (unsigned)r.st.skipped;
+            /* (1.2.6: against the fast decoder's count (60 each time): the one at 45 a second is 78 or 83 by the PC's
+             * timing, and 83 is this one's too: it failed at random, with 1.2.5's player as well)
+             * a heavier stream: the decoder makes 41.7 a second, less than the fixed 43: the share goes down while the
              * picture falls behind (the only guard now), the picture comes back near the sound */
             int_out_us = 24000;
             r = play(argv[34], 12);
@@ -1754,7 +1757,7 @@ limit:
             show("1080p50 all P, heavier stream", &r);
             printf("               shown %u, decoded %u, left out %u, dropped %u, last %d ms from the sound\n",
                    r.st.shown, r.st.decoded, (unsigned)r.st.skipped, r.st.dropped, r.av_last);
-            assert(r.st.state == TSP_ENDED && r.nonmono == 0 && r.st.dropped < 40 && r.av_max < 800 && r.st.skipped > skipped_45);
+            assert(r.st.state == TSP_ENDED && r.nonmono == 0 && r.st.dropped < 40 && r.av_max < 800 && r.st.skipped > skipped_fast + 10);
             /* 1.2.4o (1.2.4r: the fixed share): the device's channel as numbers (the HD decoder works on its own, so
              * the mock cannot show it). At most 45.2 a second: the share stays at 43, the picture near the sound. */
             double go[4];
@@ -2448,6 +2451,49 @@ films:
             tsp_stop();
             mock_http_reset();
             mock_http_file = NULL;
+        }
+        {   /* 1.2.6: chapters and the place it really began; the web page type's cookies on the system's HTTP */
+            extern char mock_http_cookies[1024];
+            extern const char *mock_http_set_cookie;
+            CioJar *j = cio_web_jar();
+            cio_jar_clear(j);
+            cio_jar_set(j, "example.invalid", "/", "k=v; Path=/");
+            mock_http_set_cookie = "n=1; Path=/";
+            for (int c = 0; c < 2; c++) {
+                tsp_vod_cache_clear();
+                mock_http_reset();
+                mock_http_file = mkv;
+                mock_http_cookies[0] = 0;
+                assert(tsp_start_vod(c ? "http://example.invalid/m/9.mkv" : "http://example.invalid/m/9.mkv|Cookies=web", 7000) == 0);
+                for (double t0 = now_s(); now_s() - t0 < 8 && !tsp_status()->decoded; ) { int w, h; tsp_frame(&w, &h); usleep(8000); }
+                int ms[3] = { -1, -1, -1 };
+                const char *nm[3] = { "", "", "" };
+                int n = tsp_status()->ch_n, ok = tsp_chapter(0, &ms[0], &nm[0]) && tsp_chapter(1, &ms[1], &nm[1]) && !tsp_chapter(2, &ms[2], &nm[2]);
+                printf("film: %d chapters: %d '%s', %d '%s'; asked 7000, began at %d; cookies %.120s\n", n, ms[0], nm[0], ms[1], nm[1], tsp_status()->start_ms, mock_http_cookies);
+                assert(ok && n == 2 && ms[1] == 6000 && !strcmp(nm[1], "İki"));
+                assert(tsp_status()->start_ms >= 4900 && tsp_status()->start_ms <= 7000);
+                if (c) assert(!strstr(mock_http_cookies, "k=v") && strstr(mock_http_cookies, "[- auto]"));
+                else assert(!strncmp(mock_http_cookies, "[k=v]", 5) && strstr(mock_http_cookies, "[k=v; n=1]") && !strstr(mock_http_cookies, "auto"));
+                tsp_stop();
+            }
+            mock_http_set_cookie = NULL;
+            cio_jar_clear(j);
+            tsp_vod_cache_clear();
+            /* a redirect: asked again without the cookies, which the system would have sent to the other site */
+            extern const char *mock_http_map[64][2];
+            const char *m0[2] = { mock_http_map[0][0], mock_http_map[0][1] }, *m1 = mock_http_map[1][0];
+            mock_http_reset();
+            cio_jar_set(j, "example.invalid", "/", "k=v; Path=/");
+            mock_http_map[0][0] = "r.ts"; mock_http_map[0][1] = "@http://other.invalid/x.ts"; mock_http_map[1][0] = NULL;
+            mock_http_cookies[0] = 0;
+            assert(tsp_start("http://example.invalid/r.ts|Cookies=web") == 0);
+            for (double t0 = now_s(); now_s() - t0 < 1; ) { int w, h; tsp_frame(&w, &h); usleep(8000); }
+            tsp_stop();
+            printf("redirect: %.60s\n", mock_http_cookies);
+            assert(!strncmp(mock_http_cookies, "[k=v][- auto]", 13));
+            mock_http_map[0][0] = m0[0]; mock_http_map[0][1] = m0[1]; mock_http_map[1][0] = m1;
+            cio_jar_clear(j);
+            mock_http_reset();
         }
         {   /* jumps in the same film read its index from memory: one request each (the film itself) */
             const char *names[3] = { "mp4", "mkv", "ts" }, *files[3] = { mp4, mkv, tsf };

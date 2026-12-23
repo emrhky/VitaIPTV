@@ -80,6 +80,8 @@ typedef struct {
     char s_lang[TSP_MAX_SUBS][4];
     char s_name[TSP_MAX_SUBS][32];      /* the track's name ("SDH", "Forced"...), "" = none */
     int s_forced[TSP_MAX_SUBS];
+    volatile int start_ms;              /* 1.2.6: a film: where it really began (-1 = not known yet, or an HLS film) */
+    volatile int ch_n;                  /* 1.2.6: its chapters (tsp_chapter) */
 } TspStatus;
 
 /* For the next tsp_start: hd1080 = decode above 720p; hls_want = the HLS variant to choose: 0 automatic (about
@@ -151,6 +153,7 @@ int               tsp_start_vod_stream(const char *url, int offset_ms);
 void              tsp_pause(int on);
 /* Position of the picture on screen and the length, in ms. Returns 0 if no film is playing. */
 int               tsp_vod_pos(int *pos_ms, int *dur_ms);
+int               tsp_chapter(int i, int *ms, const char **name);   /* 1.2.6: 1 = there; the name until tsp_stop */
 void              tsp_stop(void);                    /* waits for the worker, frees everything */
 void              tsp_vod_cache_clear(void);         /* film closed: forget its index (kept across jumps) */
 /* Picture to draw now (NULL if none yet). *w, *h = visible part of the texture. */

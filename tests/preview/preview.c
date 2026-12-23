@@ -224,6 +224,9 @@ int main(int argc, char **argv)
     preview_clear(0); vita2d_draw_texture_part_scale(&tex, 0, 0, 0, 0, 1280, 720, 0.75f, 0.7555f); scr_player(&pf); shot("5e_film_touch");
     pf.seek_touch = 0; pf.seek_ms = -1; pf.paused = 0;        /* (playing: the knob at the place) */
     preview_clear(0); vita2d_draw_texture_part_scale(&tex, 0, 0, 0, 0, 1280, 720, 0.75f, 0.7555f); scr_player(&pf); shot("5f_film_knob");
+    static const int marks[] = { 0, 540000, 1260000, 1980000, 2820000, 3600000, 4500000, 5400000, 6000000 };   /* 1.2.6 */
+    pf.marks = marks; pf.nmarks = 9;
+    preview_clear(0); vita2d_draw_texture_part_scale(&tex, 0, 0, 0, 0, 1280, 720, 0.75f, 0.7555f); scr_player(&pf); shot("5g_film_chapters");
     const char *rm[2] = { "Continue from 41:10", "Start from the beginning" };
     preview_clear(UI_BG); scr_menu("Film A (2020)", rm, 2, 0); shot("5c_resume");
 
@@ -449,6 +452,11 @@ int main(int argc, char **argv)
         int dim1[] = { 1 };
         preview_clear(0); vita2d_draw_texture_part_scale(&tex, 0, 0, 0, 0, 1280, 720, 0.75f, 0.7555f);
         scr_tabmenu(tabs, 4, 2, none, dim1, 1, 0, T("L / R: tab   X: choose   O: close")); shot("l_tab_nosubs");
+        const char *tabs5[] = { T("Picture"), T("Audio"), T("Subtitles"), T("More"), T("Chapters") };   /* 1.2.6 */
+        const char *chs[] = { "0:00   Açılış", "9:00   Yolculuk", "21:00   Kasaba", "> 33:00   Eski dostlar", "47:00   Fırtına", "1:00:00   Bölüm 6", "1:15:00   Dönüş", "1:30:00   Son" };
+        int dim8[8] = { 0 };
+        preview_clear(0); vita2d_draw_texture_part_scale(&tex, 0, 0, 0, 0, 1280, 720, 0.75f, 0.7555f);
+        scr_tabmenu(tabs5, 5, 4, chs, dim8, 8, 3, T("X: choose   O: close   L / R: tab")); shot("l_tab_chapters");
         ScrPlayer ps = pl;
         ps.clock = "21:47"; ps.subtitle = "Bunu sana daha önce söylemiştim.\nAma dinlemedin.";
         preview_clear(0); vita2d_draw_texture_part_scale(&tex, 0, 0, 0, 0, 1280, 720, 0.75f, 0.7555f); scr_player(&ps); shot("l_player_clock_sub");

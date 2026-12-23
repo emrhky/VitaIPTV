@@ -51,7 +51,7 @@
 #include "dl.h"
 #include "websrc.h"
 #include "hlsaes.h"                     /* 1.2.2 */
-#include "hwaes.h"                      /* 1.2.5 */
+#include "syscookie.h"                  /* 1.2.6 */
 #include "srt.h"
 #include <psp2/rtc.h>
 
@@ -411,13 +411,15 @@ static int http_get(const char *url, const char *user, const char *pass, Mem *m,
         if (r <= 0) return r;
         plog("http: own socket failed, system HTTP");
     }
+    CioJar *jar = http_jar;                                  /* 1.2.6: the web page type's cookies here too */
 
-    tpl = sceHttpCreateTemplate(NET_UA, SCE_HTTP_VERSION_1_1, 1);
+again:
+    tpl = sceHttpCreateTemplate(http_ua ? http_ua : NET_UA, SCE_HTTP_VERSION_1_1, 1);
     if (tpl < 0) { snprintf(err, errsz, "HTTP init failed (0x%08X)", (unsigned)tpl); goto done; }
     sceHttpSetResolveTimeOut(tpl, 10 * 1000 * 1000);
     sceHttpSetConnectTimeOut(tpl, 10 * 1000 * 1000);
     sceHttpSetRecvTimeOut(tpl, 20 * 1000 * 1000);
-    sceHttpSetAutoRedirect(tpl, 1);
+    sceHttpSetAutoRedirect(tpl, jar ? 0 : 1);                /* (1.2.6: see syscookie.h) */
     net_tls_relax(tpl);
 
     conn = sceHttpCreateConnectionWithURL(tpl, url, 1);
@@ -433,6 +435,8 @@ static int http_get(const char *url, const char *user, const char *pass, Mem *m,
         sceHttpAddRequestHeader(req, "Authorization", hdr, SCE_HTTP_HEADER_OVERWRITE);
     }
 
+    if (http_referer) sceHttpAddRequestHeader(req, "Referer", http_referer, SCE_HTTP_HEADER_ADD);   /* 1.2.6 */
+    sysck_send(req, jar, url);
     net_req = req;
     if (net_cancel) { snprintf(err, errsz, "Cancelled"); goto done; }
     unsigned t0 = now_ms();
@@ -459,6 +463,14 @@ static int http_get(const char *url, const char *user, const char *pass, Mem *m,
 
     int hstatus = 0;
     sceHttpGetStatusCode(req, &hstatus);
+    if (sysck_keep(req, jar, url, hstatus)) {                /* 1.2.6: a redirect: without the cookies */
+        net_req = -1;
+        sceHttpDeleteRequest(req); req = -1;
+        sceHttpDeleteConnection(conn); conn = -1;
+        sceHttpDeleteTemplate(tpl); tpl = -1;
+        jar = NULL;
+        goto again;
+    }
     if (hstatus >= 400) { snprintf(err, errsz, "Server answered HTTP %d", hstatus); goto done; }
 
     unsigned char buf[16384];
@@ -782,11 +794,6 @@ int main(void)
     sceSslInit(300 * 1024);
     sceHttpInit(1024 * 1024);
     cio_init();
-    {                                                        /* 1.2.5: AES on the Vita's engine, tested once */
-        char an[128];
-        hwaes_init(an, sizeof an);
-        plog("aes: %s", an);
-    }
     epg_start();                                             /* 0.4.5: now / next of Xtream channels */
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
 
@@ -1396,17 +1403,19 @@ int main(void)
             if (res_menu) {
                 /* Select (0.7.0: in tabs, so it stays short): Picture (the HLS sizes, newest first, or the one size it
                  * has), Audio (the tracks), Subtitles (off, the tracks, the sync), More (the server, the analysis) */
-                enum { MA_NONE, MA_AUTO, MA_VARIANT, MA_SERVER, MA_AUDIO, MA_ANALYSIS, MA_SUB_OFF, MA_SUB, MA_SUB_SYNC, MA_SLEEP, MA_ZAP, MA_SUB_LOOK, MA_SND, MA_MYLIST, MA_ZOOM };
-                enum { TAB_PIC, TAB_AUDIO, TAB_SUB, TAB_MORE, NTABS };
-                #define MENU_MAX (TSP_MAX_VARIANTS + TSP_MAX_AUDIO + TSP_MAX_SUBS + 12)
+                enum { MA_NONE, MA_AUTO, MA_VARIANT, MA_SERVER, MA_AUDIO, MA_ANALYSIS, MA_SUB_OFF, MA_SUB, MA_SUB_SYNC, MA_SLEEP, MA_ZAP, MA_SUB_LOOK, MA_SND, MA_MYLIST, MA_ZOOM, MA_CHAPTER };
+                enum { TAB_PIC, TAB_AUDIO, TAB_SUB, TAB_MORE, TAB_CHAP, TABS_MAX };   /* (1.2.6: the chapters: a film that has them) */
+                #define MENU_MAX (TSP_MAX_VARIANTS + TSP_MAX_AUDIO + TSP_MAX_SUBS + 12 + SCR_MARKS)
                 static char names[MENU_MAX][96];
                 const char *items[MENU_MAX];
                 int act[MENU_MAX], arg[MENU_MAX], dim[MENU_MAX];
                 int n = 0, cur = -1, nv = ms && !via_proxy && !film ? ms->hls_nv : 0;
                 int radio = ms && ms->audio_only && ms->state != TSP_ERROR;
-                const char *tabs[NTABS] = { T("Picture"), T("Audio"), T("Subtitles"), T("More") };
-                if (p & SCE_CTRL_RTRIGGER) { menu_tab = (menu_tab + 1) % NTABS; menu_fresh = 1; }
-                if (p & SCE_CTRL_LTRIGGER) { menu_tab = (menu_tab + NTABS - 1) % NTABS; menu_fresh = 1; }
+                const char *tabs[TABS_MAX] = { T("Picture"), T("Audio"), T("Subtitles"), T("More"), T("Chapters") };
+                int ntabs = film && !arch_on && ms && ms->seekable && ms->ch_n > 0 ? TABS_MAX : TAB_CHAP;
+                if (menu_tab >= ntabs) { menu_tab = 0; menu_fresh = 1; }
+                if (p & SCE_CTRL_RTRIGGER) { menu_tab = (menu_tab + 1) % ntabs; menu_fresh = 1; }
+                if (p & SCE_CTRL_LTRIGGER) { menu_tab = (menu_tab + ntabs - 1) % ntabs; menu_fresh = 1; }
                 #define MENU_ADD(a_, g_, d_) do { items[n] = names[n]; act[n] = (a_); arg[n] = (g_); dim[n] = (d_); n++; } while (0)
                 if (menu_tab == TAB_PIC) {
                     if (nv > 0) {
@@ -1473,6 +1482,23 @@ int main(void)
                         snprintf(names[n], sizeof names[n], "%s", T(film && chans.items[vis[play_vis]].kind == CH_FILM ? "No subtitles in this film (MKV / MP4 text subtitles only)" : "No subtitles"));
                         MENU_ADD(MA_NONE, 0, 1);
                     }
+                } else if (menu_tab == TAB_CHAP) {           /* 1.2.6: X: there */
+                    int cp = 0, cd = 0, cm;
+                    const char *cn;
+                    tsp_vod_pos(&cp, &cd);
+                    for (int k = 0; k < SCR_MARKS && tsp_chapter(k, &cm, &cn); k++) {
+                        char ct[16], cb[32];
+                        fmt_time(ct, sizeof ct, cm);
+                        if (cm <= cp + 500) cur = n;         /* (the last one begun: the one playing) */
+                        if (!cn[0]) { snprintf(cb, sizeof cb, T("Chapter %d"), k + 1); cn = cb; }
+                        snprintf(names[n], sizeof names[n], "%s   %s", ct, cn);
+                        MENU_ADD(MA_CHAPTER, cm, 0);
+                    }
+                    if (cur >= 0) {
+                        char keep[96];
+                        memcpy(keep, names[cur], sizeof keep);
+                        snprintf(names[cur], sizeof names[cur], "> %.90s", keep);
+                    }
                 } else {
                     if (srv_here() && play_mode == 2 && !radio) {   /* this channel through the server, or back (1.3: not a file) */
                         snprintf(names[n], sizeof names[n], "%s", T(via_proxy ? "Direct (without the server)" : "Through the Server"));
@@ -1535,8 +1561,8 @@ int main(void)
                         if (sub_delay_ms < -60000) sub_delay_ms = -60000;
                         tsp_set_sub_delay(sub_delay_ms);
                     }
-                } else if (p & SCE_CTRL_RIGHT) { menu_tab = (menu_tab + 1) % NTABS; menu_fresh = 1; }
-                else if (p & SCE_CTRL_LEFT) { menu_tab = (menu_tab + NTABS - 1) % NTABS; menu_fresh = 1; }
+                } else if (p & SCE_CTRL_RIGHT) { menu_tab = (menu_tab + 1) % ntabs; menu_fresh = 1; }
+                else if (p & SCE_CTRL_LEFT) { menu_tab = (menu_tab + ntabs - 1) % ntabs; menu_fresh = 1; }
                 (void)on_sleep;
                 if (p & (SCE_CTRL_CIRCLE | SCE_CTRL_SELECT)) {
                     res_menu = 0;
@@ -1567,6 +1593,17 @@ int main(void)
                         if (a == MA_SUB) snprintf(sub_lang, sizeof sub_lang, "%s", ms->s_lang[g]);
                         plog("player: subtitles %s (menu)", sub_off ? "off" : sub_lang[0] ? sub_lang : "on");
                         av_remember();                       /* 1.3: for this stream next time */
+                    } else if (a == MA_CHAPTER) {            /* 1.2.6: as a jump on the time line (made in the next frame) */
+                        int lim = dl_growing_limit_ms(cur_play_url(), film_length());
+                        seek_target = g;
+                        if (lim >= 0 && seek_target > lim) {
+                            seek_target = lim;
+                            snprintf(film_note, sizeof film_note, "%s", T("The rest has not been downloaded yet"));
+                            film_note_until = now_ms() + 3000;
+                        }
+                        seek_due = now_ms();
+                        osd_until_us = now_ms() + 4000;
+                        plog("player: chapter at %d s (menu)", g / 1000);
                     } else if (a == MA_ANALYSIS) {
                         if (film) {
                             int pos = 0, dur = 0;
@@ -1612,7 +1649,7 @@ int main(void)
                         on_sync = act[res_menu_sel] == MA_SUB_SYNC;
                         on_sleep = act[res_menu_sel] == MA_SLEEP;
                         on_look = act[res_menu_sel] == MA_SUB_LOOK || act[res_menu_sel] == MA_SND || act[res_menu_sel] == MA_ZOOM;
-                        scr_tabmenu(tabs, NTABS, menu_tab, items, dim, n, res_menu_sel,
+                        scr_tabmenu(tabs, ntabs, menu_tab, items, dim, n, res_menu_sel,
                                     T(on_sync ? "Left / Right: earlier / later   X: back to 0   O: close"
                                               : on_sleep || on_look ? "Left / Right / X: change   O: close" : "X: choose   O: close   L / R: tab"));
                     }
@@ -2003,6 +2040,7 @@ int main(void)
                     if (fs && fs->state == TSP_PLAYING && !arch_on) {   /* 1.2.4v: the credits: the next-episode box */
                         int cp = 0, cd = 0;
                         tsp_vod_pos(&cp, &cd);
+                        film_place_missed(fs, cp);                 /* 1.2.6 */
                         credits_check(cp, film_length(), fs->paused || seek_target >= 0);
                     }
                     if (fs && fs->state == TSP_ENDED && !film_end_done) {

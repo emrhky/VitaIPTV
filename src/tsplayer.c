@@ -9,6 +9,7 @@
 #include "hls.h"
 #include "spsfix.h"
 #include "curlio.h"
+#include "syscookie.h"
 #include "vod.h"
 #include "srt.h"
 #include "httpio.h"                     /* plog() */
@@ -210,6 +211,7 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     AviDemux *avi;                      /* 1.2.2b: ... or an AVI file */
     PsDemux *ps;                        /* 1.2.4l: ... or an MPEG program stream / Video CD file (into dmx as TS) */
     /* films and episodes (files that can be paused and searched) */
+    VodChapter *ch;                     /* 1.2.6: the film's chapters (set once, before st.ch_n) */
     int vod, vod_start_ms, vod_norange, vod_last_status;
     int vod_file;                       /* 1.3: a film on the memory card (vod_get reads the file, a range = a seek) */
     uint64_t file_total;                /* 1.3.2: > the file's size: it is still being downloaded to this size */
@@ -4345,18 +4347,21 @@ static int http_session(Tsp *t, uint8_t *buf, uint32_t *got)
     int tpl = -1, conn = -1, req = -1, status = 0, n, retry = 0;
     *got = 0;
     if (via_cio(t, t->url)) return https_session(t, got);
+    CioJar *jar = t->jar;                                   /* 1.2.6 */
+again:
     tpl = sceHttpCreateTemplate(t->hdr_ua[0] ? t->hdr_ua : NET_UA, SCE_HTTP_VERSION_1_1, 1);
     if (tpl < 0) { set_error(t, "HTTP init failed"); goto done; }
     sceHttpSetResolveTimeOut(tpl, 10 * 1000 * 1000);
     sceHttpSetConnectTimeOut(tpl, 10 * 1000 * 1000);
     sceHttpSetRecvTimeOut(tpl, RECV_TIMEOUT_US);          /* radio streams are slow: be patient */
-    sceHttpSetAutoRedirect(tpl, 1);
+    sceHttpSetAutoRedirect(tpl, jar ? 0 : 1);              /* (1.2.6: see syscookie.h) */
     net_tls_relax(tpl);
     conn = sceHttpCreateConnectionWithURL(tpl, t->url, 1);
     if (conn < 0) { set_error(t, "Bad address"); goto done; }
     req = sceHttpCreateRequestWithURL(conn, SCE_HTTP_METHOD_GET, t->url, 0);
     if (req < 0) { set_error(t, "Request failed"); goto done; }
     if (t->hdr_ref[0]) sceHttpAddRequestHeader(req, "Referer", t->hdr_ref, SCE_HTTP_HEADER_ADD);
+    sysck_send(req, jar, t->url);
     set_cur_req(t, req);                                   /* under qlock: tsp_stop sees it, or we see cancel */
     if (t->cancel) goto done;
     n = sceHttpSendRequest(req, NULL, 0);
@@ -4370,6 +4375,15 @@ static int http_session(Tsp *t, uint8_t *buf, uint32_t *got)
     }
     sceHttpGetStatusCode(req, &status);
     plog("tsp: HTTP status %d", status);
+    if (sysck_keep(req, jar, t->url, status) && !stopping(t)) {   /* 1.2.6: a redirect: without the cookies */
+        set_cur_req(t, -1);
+        sceHttpDeleteRequest(req);
+        sceHttpDeleteConnection(conn);
+        sceHttpDeleteTemplate(tpl);
+        tpl = conn = req = -1;
+        jar = NULL;
+        goto again;
+    }
     if (status >= 400) { retry = http_refused(t, status); goto done; }
     while (!stopping(t)) {
         n = sceHttpReadData(req, buf, cur_read_size(t));
@@ -4694,24 +4708,36 @@ static int hls_get_once(Tsp *t, const char *url, char *out, size_t cap, uint8_t 
         if (h.total && !out) log_rcvbuf(t);
         return h.total;
     }
-system_http:
+system_http:;
+    CioJar *jar = t->jar;                                   /* 1.2.6 */
+again:
     tpl = sceHttpCreateTemplate(t->hdr_ua[0] ? t->hdr_ua : NET_UA, SCE_HTTP_VERSION_1_1, 1);
     if (tpl < 0) return tpl;
     sceHttpSetResolveTimeOut(tpl, 10 * 1000 * 1000);
     sceHttpSetConnectTimeOut(tpl, 10 * 1000 * 1000);
     sceHttpSetRecvTimeOut(tpl, RECV_TIMEOUT_US);
-    sceHttpSetAutoRedirect(tpl, out ? 0 : 1);               /* playlists: followed in hls_get_ex (the address counts) */
+    sceHttpSetAutoRedirect(tpl, out || jar ? 0 : 1);               /* playlists: followed in hls_get_ex (the address counts) */
     net_tls_relax(tpl);
     conn = sceHttpCreateConnectionWithURL(tpl, url, 1);
     if (conn < 0) { total = conn; goto done; }
     req = sceHttpCreateRequestWithURL(conn, SCE_HTTP_METHOD_GET, url, 0);
     if (req < 0) { total = req; goto done; }
     if (t->hdr_ref[0]) sceHttpAddRequestHeader(req, "Referer", t->hdr_ref, SCE_HTTP_HEADER_ADD);
+    sysck_send(req, jar, url);
     set_cur_req(t, req);                                   /* under qlock: tsp_stop sees it, or we see cancel */
     if (stopping(t)) goto done;
     n = sceHttpSendRequest(req, NULL, 0);
     if (n < 0) { total = n; goto done; }
     sceHttpGetStatusCode(req, status);
+    if (sysck_keep(req, jar, url, *status) && !out && !stopping(t)) {   /* 1.2.6: a segment's redirect: without the cookies */
+        set_cur_req(t, -1);
+        sceHttpDeleteRequest(req);
+        sceHttpDeleteConnection(conn);
+        sceHttpDeleteTemplate(tpl);
+        tpl = conn = req = -1;
+        jar = NULL;
+        goto again;
+    }
     if (out && loc && *status >= 300 && *status < 400) {
         char *hdr = NULL;
         unsigned int hl = 0;
@@ -5506,12 +5532,14 @@ static int vod_get(Tsp *t, uint64_t off, uint64_t end, VodData fn, void *ctx, in
     }
 system_http:;
     int tpl = -1, conn = -1, req = -1, n, ret = -1;
+    CioJar *jar = t->jar;                                   /* 1.2.6 */
+again:
     tpl = sceHttpCreateTemplate(t->hdr_ua[0] ? t->hdr_ua : NET_UA, SCE_HTTP_VERSION_1_1, 1);
     if (tpl < 0) goto done;
     sceHttpSetResolveTimeOut(tpl, 10 * 1000 * 1000);
     sceHttpSetConnectTimeOut(tpl, 10 * 1000 * 1000);
     sceHttpSetRecvTimeOut(tpl, RECV_TIMEOUT_US);
-    sceHttpSetAutoRedirect(tpl, 1);
+    sceHttpSetAutoRedirect(tpl, jar ? 0 : 1);              /* (1.2.6: see syscookie.h) */
     net_tls_relax(tpl);
     conn = sceHttpCreateConnectionWithURL(tpl, t->url, 1);
     if (conn < 0) { ret = conn; goto done; }
@@ -5522,11 +5550,21 @@ system_http:;
     if (end) snprintf(range, sizeof range, "bytes=%llu-%llu", (unsigned long long)off, (unsigned long long)(end - 1));
     else snprintf(range, sizeof range, "bytes=%llu-", (unsigned long long)off);
     sceHttpAddRequestHeader(req, "Range", range, SCE_HTTP_HEADER_ADD);
+    sysck_send(req, jar, t->url);
     set_cur_req(t, req);                                   /* under qlock: tsp_stop sees it, or we see cancel */
     if (stopping(t)) goto done;
     n = sceHttpSendRequest(req, NULL, 0);
     if (n < 0) { ret = n; plog("tsp: VOD connection failed 0x%08X", (unsigned)n); goto done; }
     sceHttpGetStatusCode(req, status);
+    if (sysck_keep(req, jar, t->url, *status) && !stopping(t)) {   /* 1.2.6: a redirect: without the cookies */
+        set_cur_req(t, -1);
+        sceHttpDeleteRequest(req);
+        sceHttpDeleteConnection(conn);
+        sceHttpDeleteTemplate(tpl);
+        tpl = conn = req = -1;
+        jar = NULL;
+        goto again;
+    }
     t->vod_last_status = *status;
     if (*status >= 400) { ret = 0; goto done; }
     if (*status == 200 && off > 0) { ret = VG_NO_RANGE; goto done; }
@@ -5679,6 +5717,7 @@ static void read_vod(Tsp *t, uint8_t *buf)
         free(io.win);
         plog("tsp: VOD: the server does not send parts of the file; playing from the start, no seeking");
         t->st.seekable = 0;                                 /* pause works, jumping does not */
+        t->st.start_ms = 0;                                 /* 1.2.6 */
         read_http(t, buf);
         return;
     }
@@ -5768,6 +5807,8 @@ static void read_vod(Tsp *t, uint8_t *buf)
         if (t->mkv) mkv_feed(t->mkv, L.head, L.head_len);
         plog("tsp: Matroska: %d s, index %s, start at %d s (byte %llu)%s%s", (int)(L.duration_ms / 1000), L.cues_pos ? "yes" : "no",
              (int)(at / 1000), (unsigned long long)off, start > 0 ? ", found by: " : "", start > 0 ? vod_seek_note : "");
+        if (L.nch) { t->ch = L.ch; L.ch = NULL; __sync_synchronize(); t->st.ch_n = L.nch; }   /* 1.2.6 */
+        if (t->st.ch_n) plog("tsp: %d chapters", t->st.ch_n);
         mkv_layout_free(&L);
         if (!t->mkv) { free(io.win); set_error(t, "Out of memory"); return; }
     } else if (kind == VOD_MP4) {
@@ -5786,6 +5827,12 @@ static void read_vod(Tsp *t, uint8_t *buf)
         TsSink sink = { on_video, on_audio, t, on_sub, on_bsub };
         char err[96];
         t->mp4 = mp4_create(moov, ml, &sink, err, sizeof err);
+        if (t->mp4 && (t->ch = malloc(sizeof *t->ch * VOD_MAX_CHAPTERS))) {   /* 1.2.6 */
+            int nc = mp4_chapters(moov, ml, t->ch, VOD_MAX_CHAPTERS);
+            __sync_synchronize();
+            t->st.ch_n = nc;
+            if (nc) plog("tsp: %d chapters", nc);
+        }
         free(moov);
         if (!t->mp4) { free(io.win); set_error_kind(t, TSP_ERRK_FORMAT, "%s", err); return; }
         t->st.dur_ms = (int)mp4_duration_ms(t->mp4);
@@ -5848,6 +5895,7 @@ static void read_vod(Tsp *t, uint8_t *buf)
     t->st.seekable = t->st.dur_ms > 0 && !t->flv && (!t->avi || avi_seekable(t->avi));
     if (t->st.dur_ms > 0 && t->vod_total)                   /* what the film needs on average */
         t->st.need_kbs = (unsigned)(t->vod_total * 1000 / (uint64_t)t->st.dur_ms / 1024);
+    t->st.start_ms = (int)at;                               /* 1.2.6 */
     t->vod_start_ms = (int)at;                              /* what the position shows until the first picture */
 
     /* the film itself, from off to the end; a lost connection goes on where it stopped */
@@ -6645,6 +6693,7 @@ static int tsp_start_ex(const char *url, int vod, int start_ms, int stream_offse
     if (t->dmx) ts_prefer_audio(t->dmx, g_aid, g_alang);    /* 0.5.0: the audio track chosen in the menu */
     t->st.a_cur = -1;
     t->st.s_cur = -1;
+    t->st.start_ms = -1;                                    /* 1.2.6 */
     if (!t->dmx || t->lock < 0 || t->qlock < 0) {
         if (t->dmx) ts_destroy(t->dmx);
         if (t->lock >= 0) sceKernelDeleteMutex(t->lock);
@@ -6711,6 +6760,16 @@ static int film_ms_at(Tsp *t, int64_t p)
     return d < 0 ? 0 : (int)(d / 90);
 }
 
+/* 1.2.6 */
+int tsp_chapter(int i, int *ms, const char **name)
+{
+    Tsp *t = g_tsp;
+    if (!t || i < 0 || i >= t->st.ch_n) return 0;
+    *ms = t->ch[i].ms;
+    *name = t->ch[i].name;
+    return 1;
+}
+
 int tsp_vod_pos(int *pos_ms, int *dur_ms)
 {
     Tsp *t = g_tsp;
@@ -6762,6 +6821,7 @@ static void tsp_free(Tsp *t)
     sceKernelDeleteMutex(t->qlock);
     plog("tsp: stopped");
     free(t->cues);
+    free(t->ch);
     free(t);
 }
 

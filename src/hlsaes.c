@@ -6,13 +6,11 @@
 
 #ifdef HAVE_TLS
 #include <mbedtls/aes.h>
-#include "hwaes.h"
 
 #define CHUNK 16384
 
 struct HlsAes {
     mbedtls_aes_context ctx;
-    uint8_t key[16];                    /* 1.2.5: for the Vita's engine */
     uint8_t iv[16];
     uint8_t part[16];                   /* bytes of a block not complete yet */
     int npart;
@@ -41,7 +39,6 @@ void hlsaes_destroy(HlsAes *a)
 void hlsaes_start(HlsAes *a, const uint8_t key[16], const uint8_t iv[16])
 {
     mbedtls_aes_setkey_dec(&a->ctx, key, 128);
-    memcpy(a->key, key, 16);
     memcpy(a->iv, iv, 16);
     a->npart = 0;
     a->have_last = 0;
@@ -51,8 +48,7 @@ void hlsaes_start(HlsAes *a, const uint8_t key[16], const uint8_t iv[16])
 static void run(HlsAes *a, size_t n, HlsAesOut out, void *ctx)
 {
     if (!n) return;
-    if (!hwaes_cbc_dec(a->key, 128, a->iv, a->work, a->plain, n))   /* 1.2.5 */
-        mbedtls_aes_crypt_cbc(&a->ctx, MBEDTLS_AES_DECRYPT, n, a->iv, a->work, a->plain);
+    mbedtls_aes_crypt_cbc(&a->ctx, MBEDTLS_AES_DECRYPT, n, a->iv, a->work, a->plain);
     out(ctx, a->plain, n);
 }
 

@@ -128,12 +128,16 @@ static double http_t0;
 #include <unistd.h>
 static double mock_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 char mock_http_ua[512], mock_http_referer[512];   /* what the last request sent */
+char mock_http_cookies[1024];             /* 1.2.6: every request's Cookie ("-": none; "auto": redirects followed by the system) */
+const char *mock_http_set_cookie;         /* ... and what the answers to range requests set */
+static char mock_http_cookie[512];
+static int http_auto = 1;
 int sceHttpCreateTemplate(const char *u, int v, int k) { (void)v;(void)k; snprintf(mock_http_ua, sizeof mock_http_ua, "%s", u ? u : ""); mock_http_referer[0] = 0; return 1; }
 int sceHttpDeleteTemplate(int i) { (void)i; return 0; }
 int sceHttpSetResolveTimeOut(int i, unsigned u) { (void)i;(void)u; return 0; }
 int sceHttpSetConnectTimeOut(int i, unsigned u) { (void)i;(void)u; return 0; }
 int sceHttpSetRecvTimeOut(int i, unsigned u) { (void)i;(void)u; return 0; }
-int sceHttpSetAutoRedirect(int i, int e) { (void)i;(void)e; return 0; }
+int sceHttpSetAutoRedirect(int i, int e) { (void)i; http_auto = e; return 0; }
 int sceHttpsDisableOption(unsigned int f) { (void)f; return 0; }
 int sceSslInit(unsigned int p) { (void)p; return 0; }
 
@@ -169,6 +173,7 @@ int sceHttpAbortRequest(int i) { (void)i; return 0; }
 int sceHttpAddRequestHeader(int i, const char *n, const char *v, unsigned m)
 {
     (void)i; (void)m;
+    if (!strcmp(n, "Cookie")) snprintf(mock_http_cookie, sizeof mock_http_cookie, "%s", v);
     if (!strcmp(n, "Referer")) snprintf(mock_http_referer, sizeof mock_http_referer, "%s", v);
     if (!strcmp(n, "Range")) {
         http_range = 1;
@@ -186,6 +191,11 @@ int sceHttpSendRequest(int r, const void *p, unsigned s)
     if (mock_net_state != 3) return (int)0x80431068;      /* no network (standby, Wi-Fi coming back) */
     http_end = -1;
     http_hdrs[0] = 0;
+    {
+        size_t l = strlen(mock_http_cookies);
+        snprintf(mock_http_cookies + l, sizeof mock_http_cookies - l, "[%s%s]", mock_http_cookie[0] ? mock_http_cookie : "-", http_auto ? " auto" : "");
+    }
+    mock_http_cookie[0] = 0;
     if (http_loc[0]) snprintf(http_hdrs, sizeof http_hdrs, "Content-Length: 0\r\nLocation: %s\r\n", http_loc);
     if (http_f && http_range && !mock_http_no_ranges) {
         long z = http_file_size();
@@ -193,6 +203,7 @@ int sceHttpSendRequest(int r, const void *p, unsigned s)
         http_pos = http_rfrom;
         http_end = http_rto >= 0 && http_rto + 1 < z ? http_rto + 1 : z;
         snprintf(http_hdrs, sizeof http_hdrs, "Content-Length: %ld\r\nContent-Range: bytes %ld-%ld/%ld\r\n", http_end - http_pos, http_pos, http_end - 1, z);
+        if (mock_http_set_cookie) snprintf(http_hdrs + strlen(http_hdrs), sizeof http_hdrs - strlen(http_hdrs), "Set-Cookie: %s\r\n", mock_http_set_cookie);
     } else if (http_f && mock_http_no_ranges) {
         http_pos = 0;                                       /* a server that ignores ranges sends it all, every time */
     }
