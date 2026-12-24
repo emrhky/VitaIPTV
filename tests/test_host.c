@@ -508,6 +508,15 @@ int main(void)
         assert(!strcmp(sv[0].pass, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/150.0 Safari/537.36"));
         assert(!sv[1].user[0] && !sv[1].pass[0]);
         char outs[2048];
+        {                                                    /* 1.2.8: a web page's search address is kept */
+            Source w[2], r[2];
+            char t[2048];
+            memset(w, 0, sizeof w);
+            snprintf(w[0].name, sizeof w[0].name, "Site"); w[0].type = SRC_WEB; snprintf(w[0].url, sizeof w[0].url, "https://a.test/"); snprintf(w[0].user, sizeof w[0].user, "https://a.test/s?q=%%s&t=1");
+            snprintf(w[1].name, sizeof w[1].name, "Plain"); w[1].type = SRC_WEB; snprintf(w[1].url, sizeof w[1].url, "https://b.test/");
+            assert(sources_format(w, 2, t, sizeof t) > 0 && strstr(t, "Plain | web | https://b.test/\n"));
+            assert(sources_parse(t, r, 2) == 2 && r[0].type == SRC_WEB && !strcmp(r[0].user, w[0].user) && !r[1].user[0]);
+        }
         assert(sources_format(sv, 2, outs, sizeof outs) > 0);
         Source sw[2];
         assert(sources_parse(outs, sw, 2) == 2 && !strcmp(sw[0].user, sv[0].user) && !strcmp(sw[0].pass, sv[0].pass) && !sw[1].user[0]);

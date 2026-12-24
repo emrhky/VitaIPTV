@@ -80,6 +80,30 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *out);
 /* 1.2.7: a video / an inner page found by the page's scripts (jsweb.h), as if written in the page cur_page */
 void web_add_video(WebScan *s, const char *url, int kind);
 void web_add_frame(WebScan *s, const char *url);
+/* 1.2.8: a page without a video: the pages it leads to, as a visitor sees them (picture + title), for a list.
+ * General rules, no site is known by name: links to the same site; the menus, the footer, login / privacy pages and
+ * files are left out; the two links of one card (picture, title) are one. With three or more pictured links only those
+ * and the episodes ("3. Bölüm", "Episode 3") stay. Returns how many. */
+#define WEB_MAX_CARDS 200
+typedef struct {
+    char url[IPTV_URL_MAX];
+    char title[IPTV_NAME_MAX];
+    char img[IPTV_URL_MAX];                 /* "" = none */
+    unsigned char q;                        /* how sure the title is (3 = its title / heading ... 0 = none yet) */
+    unsigned char menu;                     /* from the page's top part */
+    int pos;                                /* where in the page (inner use) */
+} WebCard;
+int  web_cards(const char *html, size_t len, const char *base, WebCard *out, int max);
+int  web_card_episode(const char *title);   /* the title is an episode's / a season's */
+int  web_card_match(const char *title, const char *words);   /* how many of the words are in it (letters folded) */
+/* the site's own search as an address with "%s" for the words: from the page's data for search engines
+ * (SearchAction) or its search form (GET). 1 = found; 2 = out is its OpenSearch description's address: download that
+ * and web_opensearch it; 0 = none */
+int  web_search_template(const char *html, size_t len, const char *base, char *out, size_t cap);
+int  web_opensearch(const char *xml, size_t len, const char *base, char *out, size_t cap);   /* 1 = found */
+int  web_search_fill(const char *tmpl, const char *words, char *out, size_t cap);   /* 0 = ok, -1 = no %s / too long */
+void web_home(const char *url, char *out, size_t cap);   /* "https://host/" of an address */
+int  web_next_page(const char *html, size_t len, const char *base, char *out, size_t cap);   /* 1 = there is one */
 /* an address made whole against base ("/a.mp4", "//host/a", "../a" ...) */
 void web_resolve(const char *base, const char *rel, char *out, size_t cap);
 /* an HLS playlist's problems for the Vita (WH_* bits; 0 = none seen) */

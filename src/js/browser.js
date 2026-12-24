@@ -5,8 +5,8 @@
 (function (G) {
 'use strict';
 const net = G.__net, utf8 = G.__utf8, enc = G.__enc, found = G.__found, frame = G.__frame, flag = G.__flag, cookie = G.__cookie,
-      log = G.__log, run = G.__run, runModule = G.__runModule, UA = G.__ua;
-for (const k of ['__net', '__utf8', '__enc', '__found', '__frame', '__flag', '__cookie', '__log', '__run', '__runModule', '__ua']) delete G[k];
+      log = G.__log, run = G.__run, runModule = G.__runModule, jobs = G.__jobs, nav = G.__nav, UA = G.__ua;
+for (const k of ['__net', '__utf8', '__enc', '__found', '__frame', '__flag', '__cookie', '__log', '__run', '__runModule', '__jobs', '__nav', '__ua']) delete G[k];
 const def = (o, k, v) => Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: false });
 const say = (what, e) => { let t; try { t = e && e.stack && e.message ? e.message + ' ' + String(e.stack).split('\n')[0].trim() : String(e && e.message || e); } catch (x) { t = '?'; } log(what + ': ' + t); };
 
@@ -442,7 +442,8 @@ const Link = tag('HTMLLinkElement', 'link', null, { _conn() { if (/stylesheet|pr
 const Meta = tag('HTMLMetaElement', 'meta'); reflect(Meta, ['name', 'content', 'httpEquiv', 'charset']);
 const Style = tag('HTMLStyleElement', 'style', null, { get sheet() { return this._s || (def(this, '_s', { cssRules: [], insertRule(r, i) { this.cssRules.splice(i || 0, 0, { cssText: r }); return i || 0; }, deleteRule() {} }), this._s); } }); reflect(Style, ['type', 'media']);
 const Btn = tag('HTMLButtonElement', 'button'); reflect(Btn, ['type', 'name', 'value']); reflectB(Btn, ['disabled']);
-tag('HTMLFormElement', 'form', null, { submit() {}, reset() {}, requestSubmit() { this.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); }, get elements() { return this.querySelectorAll('input,select,textarea,button'); }, checkValidity() { return true; } }); reflect(TAGS.form, ['action', 'method', 'name', 'target']);
+tag('HTMLFormElement', 'form', null, { submit() { this._go(); }, reset() {}, requestSubmit() { if (this.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))) this._go(); },
+    _go() { if (/^post$/i.test(this._a.get('method') || '')) return; const u = new URL(abs(this._a.get('action') || loc.href)), q = new URLSearchParams(); for (const e of this.elements) { const k = e._a.get('name'); if (!k || e._a.has('disabled') || /^(submit|button|image|reset|file)$/i.test(e.type || '') || e.localName === 'button' || (/^(checkbox|radio)$/i.test(e.type || '') && !e.checked)) continue; q.append(k, e.value); } u.search = q.toString(); G.location.href = u.href; }, get elements() { return this.querySelectorAll('input,select,textarea,button'); }, checkValidity() { return true; } }); reflect(TAGS.form, ['action', 'method', 'name', 'target']);
 const field = { get value() { return this._v !== undefined ? this._v : this._a.get('value') || (this.localName === 'textarea' ? this.textContent : ''); }, set value(v) { def(this, '_v', v == null ? '' : String(v)); }, get checked() { return this._ck !== undefined ? this._ck : this._a.has('checked'); }, set checked(v) { def(this, '_ck', !!v); }, get form() { return this.closest('form'); }, select() {}, setSelectionRange() {}, checkValidity() { return true; }, setCustomValidity() {}, get defaultValue() { return this._a.get('value') || ''; }, set defaultValue(v) { this.setAttribute('value', v); } };
 for (const [n, t] of [['HTMLInputElement', 'input'], ['HTMLTextAreaElement', 'textarea']]) { const C = tag(n, t, null, field); reflect(C, ['type', 'name', 'placeholder', 'autocomplete', 'min', 'max', 'step']); reflectB(C, ['disabled', 'readOnly', 'required', 'multiple', 'defaultChecked']); }
 Object.defineProperty(TAGS.input.prototype, 'type', { get() { return this._a.get('type') || 'text'; }, set(v) { this.setAttribute('type', v); }, configurable: true });
@@ -509,6 +510,7 @@ function runScript(e, code, url) {
     const mod = (e._a.get('type') || '').trim().toLowerCase() === 'module';
     doc._cur = mod ? null : e;
     try { if (mod) runModule(code, url); else run(code, url); } catch (x) { report(x, url.replace(/^.*\/(?=[^\/]+$)/, '').slice(0, 60)); }
+    if (!was) jobs();                                     /* 1.2.8: the waiting promises run before the script is over, as in a browser: currentScript is still it (Next.js) */
     doc._cur = was;
 }
 function loadScript(e) {
@@ -641,6 +643,10 @@ class DOMParser { parseFromString(h) { const keep = doc, kb = baseHref; const d 
 class XMLSerializer { serializeToString(n) { return outer(n); } }
 function skeleton(d) { const h = make('html'); d._link(h, null); d._head = make('head'); d._body = make('body'); h._link(d._head, null); h._link(d._body, null); d.scrollingElement = h; }
 for (const [k, v] of Object.entries({ Node, Element, HTMLElement, SVGElement, CharacterData, Text, Comment, DocumentFragment, ShadowRoot, Document, HTMLDocument: Document, DOMParser, XMLSerializer, NodeList, HTMLCollection: NodeList, NamedNodeMap: NodeList, DOMTokenList, Attr, CSSStyleDeclaration: class {}, DOMRect: class { constructor(x, y, w, h) { Object.assign(this, { x, y, width: w, height: h, left: x, top: y, right: x + w, bottom: y + h }); } }, CSSStyleSheet: class { constructor() { this.cssRules = []; } replaceSync() {} replace() { return Promise.resolve(this); } insertRule() { return 0; } }, Window: Object, SVGSVGElement: SVGElement, NodeFilter: { SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 } })) def(G, k, v);
+/* 1.2.8: "oninput" in document (React asks so; without it, it treated the page as an old IE: no onChange) */
+for (const k of 'abort animationend animationiteration animationstart auxclick beforeinput blur canplay canplaythrough change click close contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange emptied ended error focus input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup paste pause play playing pointercancel pointerdown pointermove pointerout pointerover pointerup progress ratechange reset resize scroll seeked seeking select stalled submit suspend timeupdate toggle touchcancel touchend touchmove touchstart transitionend volumechange waiting wheel'.split(' '))
+    for (const P of [HTMLElement.prototype, SVGElement.prototype, Document.prototype]) def(P, 'on' + k, null);
+def(Document.prototype, 'onreadystatechange', null); def(Document.prototype, 'onselectionchange', null); def(Document.prototype, 'onvisibilitychange', null);
 class MutationObserver {
     constructor(f) { this._f = f; this._t = []; this._q = []; this._p = false; }
     observe(t, o) { this._t.push([t, o || {}]); observers.add(this); } disconnect() { this._t = []; this._q = []; observers.delete(this); } takeRecords() { const q = this._q; this._q = []; return q; }
@@ -652,6 +658,24 @@ seen('ResizeObserver', t => ({ target: t, contentRect: RECT, borderBoxSize: [{ i
 def(G, 'MutationObserver', MutationObserver); def(G, 'WebKitMutationObserver', MutationObserver); def(G, 'PerformanceObserver', class { observe() {} disconnect() {} static get supportedEntryTypes() { return []; } });
 
 /* ---- data and the network ---- */
+/* 1.2.8: streams (Next.js reads its page data through one) */
+class ReadableStream {
+    constructor(src) { const S = def; S(this, '_q', []); S(this, '_w', []); S(this, '_end', 0); S(this, '_src', src || {}); S(this, '_pull', false); this.locked = false; const t = this;
+        S(this, '_c', { enqueue(v) { if (t._end) throw new TypeError('closed'); if (t._w.length) t._w.shift().ok({ done: false, value: v }); else t._q.push(v); }, close() { t._end = 1; for (const w of t._w.splice(0)) w.ok({ done: true, value: undefined }); }, error(e) { t._end = 2; t._e = e; for (const w of t._w.splice(0)) w.no(e); }, get desiredSize() { return t._end ? 0 : 1 - t._q.length; } });
+        if (src && src.start) { const r = src.start(this._c); if (r && r.then) r.then(null, e => this._c.error(e)); } }
+    _read() { if (this._q.length) return Promise.resolve({ done: false, value: this._q.shift() }); if (this._end === 1) return Promise.resolve({ done: true, value: undefined }); if (this._end === 2) return Promise.reject(this._e);
+        return new Promise((ok, no) => { this._w.push({ ok, no }); if (this._src.pull && !this._pull) { this._pull = true; Promise.resolve().then(() => this._src.pull(this._c)).then(() => { this._pull = false; }, e => this._c.error(e)); } }); }
+    getReader() { this.locked = true; return { read: () => this._read(), releaseLock: () => { this.locked = false; }, cancel: () => this.cancel(), closed: new Promise(() => {}) }; }
+    cancel(r) { if (!this._end) this._c.close(); return Promise.resolve(this._src.cancel && this._src.cancel(r)); }
+    tee() { const a = [], mk = () => { let c; const s = new ReadableStream({ start(x) { c = x; } }); a.push(c); return s; }, out = [mk(), mk()], go = () => this._read().then(r => { for (const c of a) if (!c.desiredSize && r.done) c.close(); else if (r.done) c.close(); else c.enqueue(r.value); if (!r.done) go(); }, e => a.forEach(c => c.error(e))); go(); return out; }
+    pipeTo(w) { const k = w.getWriter(), go = () => this._read().then(r => r.done ? k.close() : Promise.resolve(k.write(r.value)).then(go)); return go(); }
+    pipeThrough(t) { this.pipeTo(t.writable); return t.readable; }
+    async *[Symbol.asyncIterator]() { for (;;) { const r = await this._read(); if (r.done) return; yield r.value; } }
+}
+class WritableStream { constructor(k) { def(this, '_k', k || {}); if (this._k.start) this._k.start({ error() {} }); } getWriter() { const k = this._k; return { ready: Promise.resolve(), write: async v => { if (k.write) await k.write(v, { error() {} }); }, close: async () => { if (k.close) await k.close(); }, abort: async () => {}, releaseLock() {}, closed: Promise.resolve() }; } }
+class TransformStream { constructor(t) { t = t || {}; let c; this.readable = new ReadableStream({ start(x) { c = x; } }); const k = { enqueue: v => c.enqueue(v), terminate: () => c.close(), error: e => c.error(e) }; if (t.start) t.start(k); this.writable = new WritableStream({ write: v => t.transform ? t.transform(v, k) : c.enqueue(v), close: async () => { if (t.flush) await t.flush(k); c.close(); } }); } }
+def(G, 'ReadableStream', ReadableStream); def(G, 'WritableStream', WritableStream); def(G, 'TransformStream', TransformStream);
+def(G, 'TextDecoderStream', class extends TransformStream { constructor() { super({ transform: (v, c) => c.enqueue(utf8(bytes(v))) }); } }); def(G, 'TextEncoderStream', class extends TransformStream { constructor() { super({ transform: (v, c) => c.enqueue(new Uint8Array(enc(String(v)))) }); } });
 const bytes = x => x instanceof ArrayBuffer ? x : ArrayBuffer.isView(x) ? x.buffer.slice(x.byteOffset, x.byteOffset + x.byteLength) : x instanceof Blob ? x._b : enc(String(x));
 class Blob { constructor(p, o) { const a = (p || []).map(x => new Uint8Array(bytes(x))); let n = 0; for (const x of a) n += x.length; const u = new Uint8Array(n); n = 0; for (const x of a) { u.set(x, n); n += x.length; } def(this, '_b', u.buffer); this.size = n; this.type = o && o.type || ''; } text() { return Promise.resolve(utf8(this._b)); } arrayBuffer() { return Promise.resolve(this._b.slice(0)); } slice(a, b, t) { return new Blob([this._b.slice(a, b)], { type: t }); } }
 def(G, 'Blob', Blob); def(G, 'File', class File extends Blob { constructor(p, n, o) { super(p, o); this.name = n; } });
@@ -681,7 +705,7 @@ function bodyOf(b, h) {
 class Body {
     _i(b) { def(this, '_b', b == null ? null : b); this.bodyUsed = false; }
     arrayBuffer() { this.bodyUsed = true; return Promise.resolve(this._b ? this._b : new ArrayBuffer(0)); } text() { return this.arrayBuffer().then(utf8); } json() { return this.text().then(JSON.parse); } blob() { return this.arrayBuffer().then(b => new Blob([b])); } bytes() { return this.arrayBuffer().then(b => new Uint8Array(b)); } formData() { return this.text().then(t => { const f = new FormData(); new URLSearchParams(t).forEach((v, k) => f.append(k, v)); return f; }); }
-    get body() { const b = this._b; if (!b) return null; let d = false; return { getReader: () => ({ read: () => Promise.resolve(d ? { done: true, value: undefined } : (d = true, { done: false, value: new Uint8Array(b) })), cancel: () => Promise.resolve(), releaseLock() {}, closed: Promise.resolve() }), cancel: () => Promise.resolve(), locked: false }; }
+    get body() { const b = this._b; return b ? this._bs || (def(this, '_bs', new ReadableStream({ start(c) { c.enqueue(new Uint8Array(b)); c.close(); } })), this._bs) : null; }
 }
 class Request extends Body { constructor(u, o) { super(); o = o || {}; const r = u instanceof Request ? u : null; this.url = r ? r.url : abs(u); this.method = String(o.method || r && r.method || 'GET').toUpperCase(); this.headers = new Headers(o.headers || r && r.headers); this.signal = o.signal || r && r.signal || null; this.credentials = o.credentials || 'same-origin'; this.mode = o.mode || 'cors'; this.cache = this.redirect = this.referrer = ''; this._i(o.body !== undefined ? bodyOf(o.body, this.headers) : r ? r._b : null); } clone() { return new Request(this); } }
 class Response extends Body { constructor(b, o) { super(); o = o || {}; this.status = o.status === undefined ? 200 : o.status; this.statusText = o.statusText || (this.status === 200 ? 'OK' : ''); this.headers = new Headers(o.headers); this.url = o.url || ''; this.type = 'basic'; this.redirected = false; this._i(b == null ? null : bodyOf(b, this.headers)); } get ok() { return this.status >= 200 && this.status < 300; } clone() { return new Response(this._b, this); } static json(d, o) { return new Response(JSON.stringify(d), o); } static error() { return new Response(null, { status: 0 }); } }
@@ -739,7 +763,7 @@ for (const n of ['TextTrack', 'TextTrackList', 'TextTrackCue', 'VTTCue', 'MediaE
 const named = id => { if (id && !(id in G)) Object.defineProperty(G, id, { get: () => doc.getElementById(id) || undefined, set: v => Object.defineProperty(G, id, { value: v, writable: true, configurable: true, enumerable: true }), configurable: true, enumerable: false }); };
 const store = () => { const m = new Map(), api = { getItem: k => m.has(String(k)) ? m.get(String(k)) : null, setItem: (k, v) => { m.set(String(k), String(v)); }, removeItem: k => { m.delete(String(k)); }, clear: () => m.clear(), key: i => [...m.keys()][i] || null }; return new Proxy(api, { get: (t, k) => k === 'length' ? m.size : k in api ? api[k] : typeof k === 'string' && m.has(k) ? m.get(k) : undefined, set: (t, k, v) => { m.set(String(k), String(v)); return true; }, has: (t, k) => k in api || m.has(k), deleteProperty: (t, k) => { m.delete(k); return true; }, ownKeys: () => [...m.keys()], getOwnPropertyDescriptor: (t, k) => m.has(k) ? { value: m.get(k), enumerable: true, configurable: true, writable: true } : undefined }); };
 def(G, 'localStorage', store()); def(G, 'sessionStorage', store()); def(G, 'Storage', class Storage {});
-const goTo = u => { const t = abs(u); if (/^https?:/i.test(t) && t.replace(/#.*/, '') !== loc.href.replace(/#.*/, '')) { log('the page wanted to go to ' + t); frame(t); } else if (/^https?:/i.test(t)) { loc = new URL(t); } };
+const goTo = u => { const t = abs(u); if (/^https?:/i.test(t) && t.replace(/#.*/, '') !== loc.href.replace(/#.*/, '')) { log('the page wanted to go to ' + t); nav(t); } else if (/^https?:/i.test(t)) { loc = new URL(t); } };
 const location = { get href() { return loc.href; }, set href(v) { goTo(v); }, assign: goTo, replace: goTo, reload() {}, toString() { return loc.href; }, get origin() { return loc.origin; }, ancestorOrigins: [] };
 for (const k of ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) Object.defineProperty(location, k, { get: () => loc[k], set: v => { const u = new URL(loc.href); u[k] = v; goTo(u.href); }, enumerable: true });
 Object.defineProperty(G, 'location', { get: () => location, set: v => goTo(v), configurable: false });
@@ -799,6 +823,31 @@ const go = {
         for (const e of doc.querySelectorAll(S)) { if (n >= 6) break; if (e.closest('a[href^="http"]')) continue; n++; try { e.click(); } catch (x) { report(x, 'click'); } }
         return n;
     },
+    /* 1.2.8: the site's own search box: the words typed into it, then Enter. 1 = done, 0 = no box (a "search" button pressed: ask again), -1 = none at all */
+    search(words) {
+        const S = 'input[type="search"],[role="searchbox"],[role="search"] input,form[action*="search" i] input[type="text"],form[action*="search" i] input:not([type]),input[name="q" i],input[name="s" i],input[name*="search" i],input[name="query" i],input[name="keyword" i],input[name="ara" i],input[name="arama" i],input[id*="search" i],input[class*="search" i],input[placeholder*="search" i],input[placeholder*="ara" i],input[placeholder*="buscar" i],input[placeholder*="suche" i],input[placeholder*="cherch" i],input[aria-label*="search" i]';
+        const box = doc.querySelectorAll(S).find(e => e.localName === 'input' && !e._a.has('disabled') && !/^(hidden|checkbox|radio|submit|button|image|file|password|email)$/i.test(e.type));
+        if (!box) {
+            const b = doc.querySelector('button[aria-label*="search" i],button[aria-label*="ara" i],[role="button"][aria-label*="search" i],button[class*="search" i],a[class*="search" i],[data-toggle*="search" i],button[id*="search" i]');
+            if (!b) return -1;
+            log('no search box yet: "' + (b._a.get('aria-label') || b._a.get('class') || '') + '" pressed'); b.click(); return 0;
+        }
+        log('search box: ' + (box._a.get('name') || box._a.get('id') || box._a.get('placeholder') || box._a.get('class') || '?'));
+        box.focus(); box.dispatchEvent(new Event('focus')); box.dispatchEvent(new Event('focusin', { bubbles: true }));
+        const set = Object.getOwnPropertyDescriptor(TAGS.input.prototype, 'value').set;   /* (not React's own setter: it must see a change) */
+        set.call(box, words);
+        box.dispatchEvent(new G.InputEvent('input', { bubbles: true, data: words, inputType: 'insertText' })); box.dispatchEvent(new Event('change', { bubbles: true }));
+        task(() => {
+            const k = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+            let go = box.dispatchEvent(new G.KeyboardEvent('keydown', k));
+            go = box.dispatchEvent(new G.KeyboardEvent('keypress', k)) && go;
+            box.dispatchEvent(new G.KeyboardEvent('keyup', k));
+            const f = box.form;
+            if (go && f) f.requestSubmit();
+        });
+        return 1;
+    },
+    url() { return loc.href; },
     html() { return doc ? outer(doc.documentElement) + [...walk(doc)].map(e => e._sh ? inner(e._sh) : '').join('') : ''; },
     rejected(e) { if (nreports++ < 40) say('promise', e); }
 };

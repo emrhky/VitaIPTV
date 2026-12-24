@@ -242,6 +242,20 @@ static void html_text(char *s)
                 size_t l = strlen(ENT[k].e);
                 if (!strncmp(p, ENT[k].e, l)) { p += l; break; }
             }
+            if (k == sizeof ENT / sizeof ENT[0] && p[1] == '#') {   /* 1.2.8: any character by its number (&#8217; &#x131;) */
+                char *e;
+                unsigned long v = p[2] == 'x' || p[2] == 'X' ? strtoul(p + 3, &e, 16) : strtoul(p + 2, &e, 10);
+                if (*e == ';' && e > p + 2 && v >= 32 && v < 0x110000 && (v & 0x1FF800) != 0xD800) {
+                    if (v == 160) v = ' ';
+                    if (v < 0x80) *o++ = (char)v;
+                    else if (v < 0x800) { *o++ = (char)(0xC0 | v >> 6); *o++ = (char)(0x80 | (v & 63)); }
+                    else if (v < 0x10000) { *o++ = (char)(0xE0 | v >> 12); *o++ = (char)(0x80 | (v >> 6 & 63)); *o++ = (char)(0x80 | (v & 63)); }
+                    else { *o++ = (char)(0xF0 | v >> 18); *o++ = (char)(0x80 | (v >> 12 & 63)); *o++ = (char)(0x80 | (v >> 6 & 63)); *o++ = (char)(0x80 | (v & 63)); }
+                    sp = v == ' ';
+                    p = e + 1;
+                    continue;
+                }
+            }
             if (k < sizeof ENT / sizeof ENT[0]) {
                 char c = ENT[k].c;
                 if (c == ' ') { if (!sp) { *o++ = ' '; sp = 1; } }
@@ -933,7 +947,13 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
             if (!tag_attr(t, te, "property", key, sizeof key)) tag_attr(t, te, "name", key, sizeof key);
             if (key[0] && tag_attr(t, te, "content", a, sizeof a)) {
                 if (!strcasecmp(key, "og:video") || !strcasecmp(key, "og:video:url") || !strcasecmp(key, "og:video:secure_url") ||
-                    !strcasecmp(key, "twitter:player:stream")) add_video(s, base, a, strlen(a), 0, NULL);
+                    !strcasecmp(key, "twitter:player:stream") || !strcasecmp(key, "twitter:player")) {
+                    char full[IPTV_URL_MAX * 2], u[IPTV_URL_MAX * 2];
+                    unescape_url(a, strlen(a), u, sizeof u);
+                    web_resolve(base, u, full, sizeof full);
+                    if (video_kind(full)) add_video(s, base, a, strlen(a), 0, NULL);
+                    else if (!strncasecmp(full, "http", 4)) web_add_frame(s, full);   /* 1.2.8: the site's player page (PeerTube and others) */
+                }
                 else if (!strcasecmp(key, "og:image") && !s->poster[0]) web_resolve(base, a, s->poster, sizeof s->poster);
                 else if (!strcasecmp(key, "og:title")) { html_text(a); snprintf(s->title, sizeof s->title, "%.*s", (int)sizeof s->title - 1, a); }
                 else if ((!strcasecmp(key, "og:description") || (!strcasecmp(key, "description") && !s->plot[0]))) {
@@ -1009,6 +1029,427 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
     for (size_t i = 0; i < sizeof DRM / sizeof DRM[0]; i++) if (ci_find(html, end, DRM[i])) s->drm = 1;
     if (ci_find(html, end, "jwplayer(") || ci_find(html, end, "videojs(") || ci_find(html, end, "new Hls(") ||
         ci_find(html, end, "new Plyr") || ci_find(html, end, "shaka.Player") || ci_find(html, end, "new Clappr")) s->js_player = 1;
+}
+
+/* ---- 1.2.8: the pages a page leads to, and its search ---- */
+static size_t host_part(const char *url, const char **h)     /* without "www." */
+{
+    const char *p = strstr(url, "://");
+    if (!p) { *h = url; return 0; }
+    p += 3;
+    size_t n = strcspn(p, "/?#");
+    for (size_t i = n; i > 0; i--) if (p[i - 1] == '@') { p += i; n -= i; break; }
+    if (n > 4 && !strncasecmp(p, "www.", 4)) { p += 4; n -= 4; }
+    *h = p;
+    return n;
+}
+static int same_site(const char *a, const char *b)           /* the same host, or one inside the other */
+{
+    const char *x, *y;
+    size_t n = host_part(a, &x), m = host_part(b, &y);
+    if (!n || !m) return 0;
+    if (n < m) { const char *t = x; size_t k = n; x = y; n = m; y = t; m = k; }
+    return !strncasecmp(x + n - m, y, m) && (n == m || x[n - m - 1] == '.');
+}
+void web_home(const char *url, char *out, size_t cap)
+{
+    const char *p = strstr(url, "://");
+    size_t n = p ? (size_t)(p + 3 - url) + strcspn(p + 3, "/?#") : strlen(url);
+    snprintf(out, cap, "%.*s/", (int)n, url);
+}
+
+/* a page of the site's own business, or a file: not a card */
+static int not_content(const char *url)
+{
+    static const char *const SEG[] = { "login", "signin", "sign-in", "log-in", "logout", "register", "signup", "sign-up", "account", "my-account", "cart",
+        "privacy", "privacy-policy", "terms", "terms-of-service", "tos", "contact", "contact-us", "about", "about-us", "dmca", "cookies", "cookie-policy",
+        "rss", "feed", "wp-login.php", "wp-admin", "help", "faq", "donate", "giris", "giris-yap", "kayit", "kayit-ol", "uye-ol", "uyelik", "iletisim",
+        "hakkimizda", "gizlilik", "gizlilik-politikasi", "kullanim-kosullari", "settings", "preferences", "embed", "share", "sharer", "lost-password" };
+    static const char *const EXT[] = { ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".css", ".js", ".zip", ".rar", ".pdf", ".apk", ".xml", ".torrent", ".srt", ".vtt", ".exe" };
+    const char *h;
+    size_t n = host_part(url, &h);
+    const char *p = h + n;
+    size_t pl = strcspn(p, "?#");
+    if (pl <= 1 && !strchr(p, '?')) return 1;                /* (the home page) */
+    for (size_t i = 0; i < sizeof EXT / sizeof EXT[0]; i++) { size_t l = strlen(EXT[i]); if (pl > l && !strncasecmp(p + pl - l, EXT[i], l)) return 1; }
+    for (const char *q = p; q < p + pl; ) {
+        if (*q == '/') { q++; continue; }
+        size_t l = 0;
+        while (q + l < p + pl && q[l] != '/') l++;
+        for (size_t i = 0; i < sizeof SEG / sizeof SEG[0]; i++) if (strlen(SEG[i]) == l && !strncasecmp(q, SEG[i], l)) return 1;
+        q += l;
+    }
+    return 0;
+}
+
+int web_card_episode(const char *title)
+{
+    char f[IPTV_NAME_MAX * 2];
+    iptv_fold(title, f, sizeof f);
+    static const char *const W[] = { "bolum", "episode", "sezon", "season", "folge", "capitulo", "epizod" };
+    int digit = 0;
+    for (const char *q = f; *q; q++) {
+        if (isdigit((unsigned char)*q)) digit = 1;
+        if (*q == 's' && (q == f || !isalnum((unsigned char)q[-1])) && isdigit((unsigned char)q[1])) {   /* s01e02 */
+            const char *r = q + 1;
+            while (isdigit((unsigned char)*r)) r++;
+            while (*r == ' ' || *r == '.') r++;
+            if (*r == 'e' && isdigit((unsigned char)r[1])) return 1;
+        }
+    }
+    for (size_t i = 0; digit && i < sizeof W / sizeof W[0]; i++) if (strstr(f, W[i])) return 1;
+    return 0;
+}
+
+int web_card_match(const char *title, const char *words)
+{
+    char f[IPTV_NAME_MAX * 2], w[192];
+    iptv_fold(title, f, sizeof f);
+    iptv_fold(words, w, sizeof w);
+    int n = 0;
+    for (char *t = strtok(w, " "); t; t = strtok(NULL, " ")) if (strstr(f, t)) n++;
+    return n;
+}
+
+/* the picture named in a tag: lazy ones first (their src is a stand-in) */
+static int tag_image(const char *t, const char *te, const char *base, char *out, size_t cap)
+{
+    static const char *const A[] = { "data-src", "data-lazy-src", "data-original", "data-lazy", "data-srcset", "data-bg", "srcset", "src" };
+    char a[IPTV_URL_MAX * 2], u[IPTV_URL_MAX * 2], full[IPTV_URL_MAX * 2];
+    for (size_t i = 0; i < sizeof A / sizeof A[0]; i++) {
+        if (!tag_attr(t, te, A[i], a, sizeof a)) continue;
+        trim(a);
+        if (strstr(A[i], "srcset")) a[strcspn(a, " ,")] = 0;
+        if (!a[0] || !strncasecmp(a, "data:", 5) || !strncasecmp(a, "blob:", 5) || ci_str(a, ".svg") || ci_str(a, "placeholder") || ci_str(a, "spacer") || ci_str(a, "blank.gif")) continue;
+        unescape_url(a, strlen(a), u, sizeof u);
+        const char *nx = strstr(u, "/_next/image?url=");     /* (Next.js: the picture itself, not its converter) */
+        if (nx) { nx += 17; url_decode(nx, strcspn(nx, "&"), a, sizeof a); snprintf(u, sizeof u, "%s", a); }
+        web_resolve(base, u, full, sizeof full);
+        if (strncasecmp(full, "http", 4) || strlen(full) >= cap) continue;
+        memcpy(out, full, strlen(full) + 1);
+        return 1;
+    }
+    if (tag_attr(t, te, "style", a, sizeof a)) {             /* style="background-image: url(...)" */
+        const char *q = ci_str(a, "url(");
+        if (q) {
+            q += 4;
+            while (*q == ' ' || *q == '"' || *q == '\'' || *q == '&') { if (*q == '&') { const char *z = strchr(q, ';'); if (!z) break; q = z + 1; } else q++; }
+            size_t n = strcspn(q, ")\"'&");
+            char v[IPTV_URL_MAX * 2];
+            if (n >= sizeof v) n = sizeof v - 1;
+            memcpy(v, q, n);
+            v[n] = 0;
+            web_resolve(base, v, full, sizeof full);
+            if (n > 4 && !strncasecmp(full, "http", 4) && strlen(full) < cap && !ci_str(full, ".svg")) { memcpy(out, full, strlen(full) + 1); return 1; }
+        }
+    }
+    return 0;
+}
+
+static void set_title(WebCard *c, const char *t, int q)      /* a surer title over a weaker one */
+{
+    char b[IPTV_NAME_MAX * 4];
+    snprintf(b, sizeof b, "%s", t);
+    html_text(b);
+    trim(b);
+    size_t n = strlen(b);
+    int letters = 0;
+    for (size_t i = 0; i < n; i++) letters += isalnum((unsigned char)b[i]) || (unsigned char)b[i] >= 0x80;
+    if (!letters || q <= c->q) return;
+    if (n >= sizeof c->title) { n = sizeof c->title - 1; while (n && ((unsigned char)b[n] & 0xC0) == 0x80) n--; b[n] = 0; }
+    memcpy(c->title, b, n + 1);
+    c->q = (unsigned char)q;
+}
+
+static const char *skip_element(const char *te, const char *end, const char *name)   /* behind </name> */
+{
+    char c[16];
+    snprintf(c, sizeof c, "</%s", name);
+    const char *e = ci_find(te, end, c);
+    if (!e) return end;
+    e = memchr(e, '>', (size_t)(end - e));
+    return e ? e + 1 : end;
+}
+
+static int page_link(const char *t)                          /* "2", "Next", "»": the way to the other pages */
+{
+    static const char *const W[] = { "next", "previous", "prev", "older posts", "newer posts", "first", "last", "sonraki", "onceki", "ileri", "geri", "sonraki sayfa", "onceki sayfa",
+                                     "read more", "more", "devami", "devamini oku", "next page", "previous page", "home", "anasayfa", "ana sayfa", "parent directory", "see all", "view all", "tumu" };
+    char f[IPTV_NAME_MAX * 2];
+    iptv_fold(t, f, sizeof f);
+    size_t n = strlen(f), a = 0, digits = 1, words = 0;
+    for (size_t i = 0; i < n; i++) if (isalnum((unsigned char)f[i])) { words++; if (!isdigit((unsigned char)f[i])) digits = 0; }
+    if (!words) return 1;
+    if (digits && n < 5) return 1;
+    while (a < n && !isalnum((unsigned char)f[a])) a++;
+    while (n > a && !isalnum((unsigned char)f[n - 1])) n--;
+    for (size_t i = 0; i < sizeof W / sizeof W[0]; i++) if (strlen(W[i]) == n - a && !strncmp(W[i], f + a, n - a)) return 1;
+    return 0;
+}
+
+int web_cards(const char *html, size_t len, const char *base, WebCard *out, int max)
+{
+    const char *end = html + len;
+    int n = 0, cur = -1, in_a = 0, any_a = 0, menu = 0, head = 0, last = -1;
+    int hq = 0;                                              /* inside a heading (or a "title" class) */
+    char a[IPTV_URL_MAX * 2], u[IPTV_URL_MAX * 2], full[IPTV_URL_MAX * 2];
+    char text[IPTV_NAME_MAX * 4], htext[IPTV_NAME_MAX * 4], pimg[IPTV_URL_MAX] = "";
+    size_t tn = 0, hn = 0;
+    const char *pimg_at = NULL;
+    text[0] = htext[0] = 0;
+    for (const char *p = html; p < end; ) {
+        if (*p != '<') {                                     /* text */
+            const char *e = memchr(p, '<', (size_t)(end - p));
+            if (!e) e = end;
+            if (in_a || hq) {
+                for (const char *q = p; q < e; q++) {
+                    char c = isspace((unsigned char)*q) ? ' ' : *q;
+                    if (in_a && tn + 2 < sizeof text && !(c == ' ' && (!tn || text[tn - 1] == ' '))) { text[tn++] = c; text[tn] = 0; }
+                    if (hq && hn + 2 < sizeof htext && !(c == ' ' && (!hn || htext[hn - 1] == ' '))) { htext[hn++] = c; htext[hn] = 0; }
+                }
+            }
+            p = e;
+            continue;
+        }
+        if (end - p > 4 && !strncmp(p, "<!--", 4)) { const char *e = ci_find(p + 4, end, "-->"); p = e ? e + 3 : end; continue; }
+        const char *te = memchr(p, '>', (size_t)(end - p));
+        if (!te) break;
+        int closing = p + 1 < te && p[1] == '/';
+        const char *t = p + 1 + closing;
+        size_t tl = 0;
+        while (t + tl < te && (isalnum((unsigned char)t[tl]) || t[tl] == '-')) tl++;
+        char tag[16];
+        snprintf(tag, sizeof tag, "%.*s", (int)(tl < 15 ? tl : 15), t);
+        for (char *q = tag; *q; q++) *q = (char)tolower((unsigned char)*q);
+        p = te + 1;
+        if (in_a && tn && text[tn - 1] != ' ' && tn + 2 < sizeof text && strcmp(tag, "b") && strcmp(tag, "em") && strcmp(tag, "strong") && strcmp(tag, "i")) { text[tn++] = ' '; text[tn] = 0; }
+        if (!closing && (!strcmp(tag, "script") || !strcmp(tag, "style") || !strcmp(tag, "svg") || !strcmp(tag, "textarea") || !strcmp(tag, "noscript") || !strcmp(tag, "select"))) {
+            if (te > t && te[-1] != '/') p = skip_element(te, end, tag);
+            continue;
+        }
+        if (!strcmp(tag, "nav") || !strcmp(tag, "footer")) { menu += closing ? (menu > 0 ? -1 : 0) : 1; continue; }
+        if (!strcmp(tag, "header")) { head = !closing; continue; }
+        int heading = tl == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6';
+        if (heading || !strcmp(tag, "figcaption")) {
+            if (!closing) { hq = 1; hn = 0; htext[0] = 0; }
+            else if (hq) {
+                hq = 0;
+                int k = cur >= 0 ? cur : last;
+                /* (a heading behind a picture's link is its title) */
+                if (k >= 0 && (cur >= 0 || (out[k].q < 3 && p - html - out[k].pos < 1500 && out[k].img[0]))) set_title(&out[k], htext, 3);
+            }
+            continue;
+        }
+        if (!strcmp(tag, "a")) {
+            if (cur >= 0) { set_title(&out[cur], text, 1); out[cur].pos = (int)(p - html); last = cur; }
+            in_a = 0;
+            cur = -1;
+            any_a = !closing;
+            if (closing) continue;
+            tn = 0;
+            text[0] = 0;
+            if (!tag_attr(t, te, "href", a, sizeof a)) continue;
+            trim(a);
+            unescape_url(a, strlen(a), u, sizeof u);
+            if (!u[0] || u[0] == '#' || !strncasecmp(u, "javascript:", 11) || !strncasecmp(u, "mailto:", 7) || !strncasecmp(u, "tel:", 4) || !strncasecmp(u, "data:", 5)) continue;
+            web_resolve(base, u, full, sizeof full);
+            full[strcspn(full, "#")] = 0;
+            if (strncasecmp(full, "http", 4) || strlen(full) >= IPTV_URL_MAX || !same_site(full, base) || !strcmp(full, base) || not_content(full) || video_kind(full)) continue;
+            int k = 0;
+            while (k < n && strcmp(out[k].url, full)) k++;
+            if (k == n) {
+                if (n >= max) continue;
+                memset(&out[n], 0, sizeof out[n]);
+                memcpy(out[n].url, full, strlen(full) + 1);
+                out[n].menu = menu > 0 || head;
+                n++;
+            } else if (!(menu > 0 || head)) out[k].menu = 0;
+            cur = k;
+            in_a = 1;
+            if (tag_attr(t, te, "title", a, sizeof a) && a[0]) set_title(&out[k], a, 3);
+            else if (tag_attr(t, te, "aria-label", a, sizeof a) && a[0]) set_title(&out[k], a, 2);
+            if (!out[k].img[0]) tag_image(t, te, base, out[k].img, sizeof out[k].img);
+            if (!out[k].img[0] && pimg[0] && p - pimg_at < 1500 && !menu && !head) { memcpy(out[k].img, pimg, sizeof pimg); }   /* (its picture stands before the link) */
+            pimg[0] = 0;
+            continue;
+        }
+        if (closing) continue;
+        int isimg = !strcmp(tag, "img") || !strcmp(tag, "amp-img");
+        if (isimg || !strcmp(tag, "source") || ci_find(t, te, "background")) {
+            char im[IPTV_URL_MAX];
+            if (tag_image(t, te, base, im, sizeof im)) {
+                if (cur >= 0) { if (!out[cur].img[0]) memcpy(out[cur].img, im, sizeof im); }
+                else if (!any_a) { memcpy(pimg, im, sizeof im); pimg_at = p; }   /* (not another site's link's) */
+            }
+            if (isimg && cur >= 0 && tag_attr(t, te, "alt", a, sizeof a) && a[0]) set_title(&out[cur], a, 2);
+        }
+    }
+    int pics = 0, o = 0;
+    for (int i = 0; i < n; i++) pics += out[i].img[0] && !out[i].menu && out[i].q;
+    for (int i = 0; i < n; i++) {
+        if (!out[i].q || out[i].menu) continue;
+        if (!out[i].img[0] && page_link(out[i].title)) continue;
+        if (pics >= 3 && !out[i].img[0] && !web_card_episode(out[i].title)) continue;
+        if (o != i) out[o] = out[i];
+        o++;
+    }
+    return o;
+}
+
+int web_next_page(const char *html, size_t len, const char *base, char *out, size_t cap)
+{
+    const char *end = html + len;
+    char a[IPTV_URL_MAX * 2], u[IPTV_URL_MAX * 2], full[IPTV_URL_MAX * 2], c[128];
+    for (const char *p = html; p < end && (p = memchr(p, '<', (size_t)(end - p))); p++) {
+        const char *te = memchr(p, '>', (size_t)(end - p));
+        if (!te) break;
+        int link = te - p > 5 && !strncasecmp(p + 1, "link", 4) && isspace((unsigned char)p[5]);
+        if (!link && !(te - p > 2 && (p[1] == 'a' || p[1] == 'A') && isspace((unsigned char)p[2]))) continue;
+        int next = tag_attr(p + 1, te, "rel", c, sizeof c) && !strcasecmp(c, "next");
+        if (!next && !link && tag_attr(p + 1, te, "class", c, sizeof c)) {
+            const char *q = ci_str(c, "next");
+            next = q && (q == c || q[-1] == ' ' || q[-1] == '-') && (!q[4] || q[4] == ' ' || q[4] == '-') && !ci_str(c, "slid") && !ci_str(c, "swiper") && !ci_str(c, "carousel");
+        }
+        if (!next || !tag_attr(p + 1, te, "href", a, sizeof a) || !a[0] || a[0] == '#' || !strncasecmp(a, "javascript:", 11)) continue;
+        unescape_url(a, strlen(a), u, sizeof u);
+        web_resolve(base, u, full, sizeof full);
+        if (strncasecmp(full, "http", 4) || !same_site(full, base) || strlen(full) >= cap || !strcmp(full, base)) continue;
+        memcpy(out, full, strlen(full) + 1);
+        return 1;
+    }
+    return 0;
+}
+
+/* "...{search_term_string}..." -> "...%s..."; other {...} parts go */
+static int braces(const char *in, const char *base, char *out, size_t cap)
+{
+    char u[IPTV_URL_MAX * 2], b[IPTV_URL_MAX * 2];
+    unescape_url(in, strlen(in), u, sizeof u);
+    size_t o = 0;
+    int got = 0;
+    for (const char *p = u; *p && o + 3 < sizeof b; ) {
+        const char *e = *p == '{' ? strchr(p, '}') : NULL;
+        if (!e) { b[o++] = *p++; continue; }
+        int opt = e > p && e[-1] == '?';
+        if (!got && !opt) { b[o++] = '%'; b[o++] = 's'; got = 1; }
+        p = e + 1;
+    }
+    b[o] = 0;
+    char full[IPTV_URL_MAX * 2];
+    web_resolve(base, b, full, sizeof full);
+    if (!got || strncasecmp(full, "http", 4) || strlen(full) >= cap) return 0;
+    memcpy(out, full, strlen(full) + 1);
+    return 1;
+}
+
+int web_search_template(const char *html, size_t len, const char *base, char *out, size_t cap)
+{
+    const char *end = html + len;
+    char a[IPTV_URL_MAX * 2], b[256];
+    /* the page's data for search engines */
+    for (const char *p = html; (p = ci_find(p, end, "SearchAction")); p += 12) {
+        const char *from = p - html > 700 ? p - 700 : html, *to = end - p > 1200 ? p + 1200 : end;
+        for (const char *q = from; (q = memchr(q, '{', (size_t)(to - q))); q++) {
+            const char *e = memchr(q, '}', (size_t)(to - q));
+            if (!e || e - q > 40 || e - q < 2) continue;
+            int word = 1;
+            for (const char *z = q + 1; z < e; z++) if (!isalnum((unsigned char)*z) && *z != '_' && *z != '-') word = 0;
+            if (!word) continue;
+            const char *s = q, *f = e;
+            while (s > from && s[-1] != '"') s--;
+            while (f < to && *f != '"') f++;
+            if (s == from || f >= to || f - s >= (int)sizeof a) continue;
+            memcpy(a, s, (size_t)(f - s));
+            a[f - s] = 0;
+            if ((ci_str(a, "http") == a || a[0] == '/') && braces(a, base, out, cap) && same_site(out, base)) return 1;
+        }
+    }
+    /* its search form */
+    int best = 0;
+    for (const char *p = html; (p = ci_find(p, end, "<form")); p += 5) {
+        const char *te = memchr(p, '>', (size_t)(end - p));
+        if (!te) break;
+        const char *fe = ci_find(te, end, "</form");
+        if (!fe) fe = end - te > 6000 ? te + 6000 : end;
+        if (tag_attr(p + 1, te, "method", b, sizeof b) && !strcasecmp(b, "post")) continue;
+        int score = 0;
+        if (tag_attr(p + 1, te, "role", b, sizeof b) && !strcasecmp(b, "search")) score += 2;
+        if ((tag_attr(p + 1, te, "class", b, sizeof b) || tag_attr(p + 1, te, "id", b, sizeof b)) && ci_str(b, "search")) score++;
+        char act[IPTV_URL_MAX * 2], field[96] = "", rest[IPTV_URL_MAX] = "";
+        tag_attr(p + 1, te, "action", act, sizeof act);
+        if (ci_str(act, "search") || ci_str(act, "/ara") || ci_str(act, "arama")) score++;
+        int fs = 0;
+        for (const char *q = te; q < fe && (q = ci_find(q, fe, "<input")); q += 6) {
+            const char *ie = memchr(q, '>', (size_t)(fe - q));
+            char type[24], name[96], val[256];
+            if (!ie) break;
+            if (!tag_attr(q + 1, ie, "name", name, sizeof name) || !name[0]) continue;
+            if (!tag_attr(q + 1, ie, "type", type, sizeof type)) snprintf(type, sizeof type, "text");
+            if (!strcasecmp(type, "hidden")) {
+                char en[300], ev[800];
+                tag_attr(q + 1, ie, "value", val, sizeof val);
+                html_text(val);
+                if (url_encode(en, sizeof en, name) == 0 && url_encode(ev, sizeof ev, val) == 0) {
+                    size_t l = strlen(rest);
+                    if (l + strlen(en) + strlen(ev) + 3 < sizeof rest) snprintf(rest + l, sizeof rest - l, "&%s=%s", en, ev);
+                }
+                continue;
+            }
+            if (strcasecmp(type, "text") && strcasecmp(type, "search")) continue;
+            static const char *const N[] = { "q", "s", "search", "query", "keyword", "keywords", "ara", "arama", "kelime", "term", "k", "searchword", "search_query", "wd", "aranan" };
+            int k = !strcasecmp(type, "search") ? 3 : 0;
+            for (size_t i = 0; i < sizeof N / sizeof N[0]; i++) if (!strcasecmp(name, N[i])) k += 3;
+            if (ci_str(name, "search") || ci_str(name, "email") || ci_str(name, "mail")) k += ci_str(name, "mail") ? -9 : 1;
+            if (k > fs || (!field[0] && k >= 0)) { fs = k; snprintf(field, sizeof field, "%s", name); }
+        }
+        if (!field[0] || score + fs < 3 || score + fs <= best) continue;
+        char enc[300], url[IPTV_URL_MAX * 4], au[IPTV_URL_MAX * 2];
+        unescape_url(act, strlen(act), au, sizeof au);
+        if (au[0]) web_resolve(base, au, a, sizeof a); else snprintf(a, sizeof a, "%s", base);
+        a[strcspn(a, "?#")] = 0;
+        if (strchr(a, '%') || url_encode(enc, sizeof enc, field) != 0 || !same_site(a, base)) continue;
+        snprintf(url, sizeof url, "%s?%s=%%s%s", a, enc, rest);
+        if (strlen(url) >= cap) continue;
+        memcpy(out, url, strlen(url) + 1);
+        best = score + fs;
+    }
+    if (best) return 1;
+    for (const char *p = html; (p = ci_find(p, end, "opensearchdescription")); p += 10) {
+        const char *s = p;
+        while (s > html && *s != '<') s--;
+        const char *te = memchr(p, '>', (size_t)(end - p));
+        if (!te || strncasecmp(s, "<link", 5) || !tag_attr(s + 1, te, "href", a, sizeof a) || !a[0]) continue;
+        char u[IPTV_URL_MAX * 2], full[IPTV_URL_MAX * 2];
+        unescape_url(a, strlen(a), u, sizeof u);
+        web_resolve(base, u, full, sizeof full);
+        if (strlen(full) >= cap) continue;
+        memcpy(out, full, strlen(full) + 1);
+        return 2;
+    }
+    return 0;
+}
+
+int web_opensearch(const char *xml, size_t len, const char *base, char *out, size_t cap)
+{
+    const char *end = xml + len;
+    char a[IPTV_URL_MAX * 2], b[96];
+    for (const char *p = xml; (p = ci_find(p, end, "<Url")); p += 4) {
+        const char *te = memchr(p, '>', (size_t)(end - p));
+        if (!te) break;
+        if (!tag_attr(p + 1, te, "type", b, sizeof b) || strcasecmp(b, "text/html")) continue;
+        if (tag_attr(p + 1, te, "method", b, sizeof b) && !strcasecmp(b, "post")) continue;
+        if (tag_attr(p + 1, te, "template", a, sizeof a) && braces(a, base, out, cap)) return 1;
+    }
+    return 0;
+}
+
+int web_search_fill(const char *tmpl, const char *words, char *out, size_t cap)
+{
+    char w[512];
+    const char *p = strstr(tmpl, "%s");
+    if (!p || url_encode(w, sizeof w, words) != 0) return -1;
+    int n = snprintf(out, cap, "%.*s%s%s", (int)(p - tmpl), tmpl, w, p + 2);
+    return n > 0 && (size_t)n < cap ? 0 : -1;
 }
 
 int web_hls_check(const char *m3u8, size_t len)

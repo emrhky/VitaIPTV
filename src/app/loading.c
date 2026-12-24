@@ -405,17 +405,22 @@ static int load_archive(const Source *s, ChannelList *out, char *err, size_t err
 }
 
 static void load_start(const Source *s);
+static int list_reload(void);
 /* from the archive list: load it again (with ia_words / ia_all / ia_sort / ia_page set); append = the next page */
 static void ia_reload(int append)
 {
     if (cur_src < 0 || cur_src >= nsources || sources[cur_src].type != SRC_ARCHIVE) return;
+    ia_append = append;
+    ia_from_list = 1;
+    list_reload();
+}
+static int list_reload(void)
+{
     channel_list_free(&ia_keep);
     ia_keep = chans;                                         /* (kept: back to it if this fails; the next page copies it) */
     channel_list_init(&chans);
     nvis = 0;
     ia_keep_on = 1;
-    ia_append = append;
-    ia_from_list = 1;
     load_start(&sources[cur_src]);
     if (!job_active && !job_pending) {                       /* (not started: no network) */
         channel_list_free(&chans);
@@ -423,7 +428,88 @@ static void ia_reload(int append)
         channel_list_init(&ia_keep);
         ia_keep_on = 0;
         build_groups();
+        return -1;
     }
+    return 0;
+}
+
+/* ---- 1.2.8: a web page's links as a list ----
+ * A page without a video gives the pages it leads to (web_cards: picture + title). Their rows' addresses say what they
+ * are: "web:URL" a page (its video plays; no video: its links), "web-search:" the site's own search, "web-more:URL" the
+ * next page of the list, "web-links:URL" the links of a page that has a video too, "web-video:URL" its scripts run for a
+ * video. The lists on the way are kept: O goes back to them at once. */
+enum { WEB_OPEN, WEB_LINKS, WEB_MORE, WEB_FIND, WEB_SEARCH };
+static struct {
+    int what;                               /* WEB_... */
+    char url[IPTV_URL_MAX];
+    char words[96];                         /* WEB_SEARCH */
+} web_req;
+static int web_from_list;                   /* the load comes from a row of the list, not from the playlists */
+static char web_at[IPTV_URL_MAX], web_from[IPTV_URL_MAX];   /* the page the shown list is of; the one before it */
+static char web_tmpl[IPTV_URL_MAX], web_os[IPTV_URL_MAX];   /* the site's search ("%s"), its description still to be read */
+static int web_single;                      /* the shown list is one video that a row led to: O from the player goes back */
+typedef struct { ChannelList list; int sel; char at[IPTV_URL_MAX]; } WebBack;
+#define WEB_BACKS 8
+static WebBack web_backs[WEB_BACKS];
+static int web_nback, web_sel;
+static int web_row(const Channel *c) { return !strncmp(c->url, "web:", 4) || !strncmp(c->url, "web-", 4); }
+static int web_is_card(const Channel *c) { return !strncmp(c->url, "web:", 4); }
+static int web_on(void) { return section == SEC_LIVE && cur_src >= 0 && cur_src < nsources && sources[cur_src].type == SRC_WEB; }
+static int web_can_search(void) { return web_on() && chans.count > 0 && !strncmp(chans.items[0].url, "web-search:", 11); }
+static void web_clear(void)                 /* (the playlists again, or another list) */
+{
+    for (int i = 0; i < web_nback; i++) channel_list_free(&web_backs[i].list);
+    web_nback = web_single = 0;
+    web_at[0] = web_tmpl[0] = web_os[0] = 0;
+}
+static int web_go(int what, const char *url, const char *words)
+{
+    if (!web_on() || job_active) return -1;
+    web_req.what = what;
+    snprintf(web_req.url, sizeof web_req.url, "%s", url ? url : "");
+    snprintf(web_req.words, sizeof web_req.words, "%s", words ? words : "");
+    web_sel = sel;
+    web_from_list = 1;
+    int r = list_reload();
+    if (r != 0) { web_from_list = 0; rebuild_visible(); sel = web_sel < nvis ? web_sel : 0; focus = 1; }
+    return r;
+}
+static void web_row_open(int vi)            /* X on such a row (the search is asked for by the caller) */
+{
+    const char *u = chans.items[vis[vi]].url, *a = strchr(u, ':') + 1;
+    sel = vi;
+    web_go(!strncmp(u, "web-links:", 10) ? WEB_LINKS : !strncmp(u, "web-more:", 9) ? WEB_MORE : !strncmp(u, "web-video:", 10) ? WEB_FIND : WEB_OPEN, a, NULL);
+}
+static void web_push(const ChannelList *l)  /* the list before a new one (this takes it over) */
+{
+    if (web_nback == WEB_BACKS) {
+        channel_list_free(&web_backs[0].list);
+        memmove(&web_backs[0], &web_backs[1], sizeof web_backs[0] * (WEB_BACKS - 1));
+        web_nback--;
+    }
+    WebBack *b = &web_backs[web_nback++];
+    b->list = *l;
+    b->sel = web_sel;
+    snprintf(b->at, sizeof b->at, "%s", web_from);
+}
+static int web_back(void)                   /* O: the list before. 0 = there was none */
+{
+    if (!web_nback || !web_on()) return 0;
+    WebBack *b = &web_backs[--web_nback];
+    guide_reset();
+    poster_drop();
+    channel_list_free(&chans);
+    chans = b->list;
+    memset(&b->list, 0, sizeof b->list);
+    snprintf(web_at, sizeof web_at, "%s", b->at);
+    web_single = 0;
+    build_groups();
+    cur_group = g_all;
+    rebuild_visible();
+    sel = b->sel < nvis ? b->sel : 0;
+    focus = 1;
+    guide_setup();
+    return 1;
 }
 
 /* 1.5.1: web pages are asked for as a browser does (some sites refuse other programs: the 403s of the 1.5.0 log);
@@ -541,8 +627,15 @@ static int js_request(JsRun *j)                              /* one request of t
     a->status = st;
     return 0;
 }
+typedef struct {                                             /* 1.2.8: the page as its scripts left it */
+    char *html;
+    size_t len;
+    char url[IPTV_URL_MAX], nav[IPTV_URL_MAX];
+    int searched;
+} WebKeep;
 /* a page's scripts run; what they gave goes into sc as if it were written in the page. 0 = they ran */
-static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url, const char *referer, FILE *rf, JsWebResult *res)
+static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url, const char *referer, FILE *rf, JsWebResult *res,
+                      WebKeep *keep, const char *search)   /* 1.2.8: keep: for its links (alone when sc is NULL); search: words for its search box */
 {
     unsigned room = mem_free_kb() / 1024;                    /* MB: the rest of the app keeps 24 of them */
     memset(res, 0, sizeof *res);
@@ -551,7 +644,7 @@ static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url
     if (!j) return -1;
     j->html = html; j->len = len; j->url = url; j->referer = referer; j->res = res; j->rf = rf;
     j->cfg = (JsWebCfg){ .ua = WEB_UA, .referer = referer, .fetch = js_fetch, .stop = js_stop, .log = js_line, .cookie = js_cookie, .ctx = j,
-                         .max_ms = 75000, .mem = (size_t)(room - 24 > 48 ? 48 : room - 24) << 20, .stack = JS_STACK - 300 * 1024 };
+                         .max_ms = 75000, .mem = (size_t)(room - 24 > 48 ? 48 : room - 24) << 20, .stack = JS_STACK - 300 * 1024, .look = !sc, .search = search };
     set_stage("Running the page's scripts...");
     SceUID th = sceKernelCreateThread("pagejs", js_thread, 0x10000118, JS_STACK, 0, 0, NULL);
     if (th < 0) { plog("web: scripts: no thread (0x%08X)", (unsigned)th); free(j); res->ended = "memory"; return -1; }
@@ -571,10 +664,17 @@ static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url
     free(j);
     plog("web: scripts: %s; %d run, %d errors, %d requests, %u.%u s, %u MB; %d videos, %d inner pages%s%s", res->ended, res->scripts, res->errors,
          res->requests, res->ms / 1000, res->ms % 1000 / 100, res->mem_kb >> 10, res->n, res->nframes, res->error[0] ? "; " : "", res->error);
-    if (rf) fprintf(rf, "scripts of %s: %s; %d run, %d errors, %d requests, %u ms, %u KB; %d videos, %d inner pages%s%s%s\n", url, res->ended, res->scripts,
-                    res->errors, res->requests, res->ms, res->mem_kb, res->n, res->nframes, res->drm ? ", DRM asked for" : "",
+    if (rf) fprintf(rf, "scripts of %s: %s; %d run, %d errors, %d requests, %u ms (%u of them the network's), %u KB; %d videos, %d inner pages%s%s%s\n", url, res->ended, res->scripts,
+                    res->errors, res->requests, res->ms, res->net_ms, res->mem_kb, res->n, res->nframes, res->drm ? ", DRM asked for" : "",
                     res->robot ? ", a robot test (not loaded)" : "", res->blob ? ", a playlist made inside the page" : "");
-    if (ret == 0) {
+    if (ret == 0 && keep && res->html && !keep->html) {      /* (the page's own, not the inner pages') */
+        if (!sc) { keep->html = res->html; keep->len = res->html_len; res->html = NULL; }
+        else if ((keep->html = malloc(res->html_len + 1))) { memcpy(keep->html, res->html, res->html_len + 1); keep->len = res->html_len; }
+        snprintf(keep->url, sizeof keep->url, "%s", res->url[0] ? res->url : url);
+        snprintf(keep->nav, sizeof keep->nav, "%s", res->nav);
+        keep->searched = res->searched;
+    }
+    if (ret == 0 && sc) {
         for (int i = 0; i < res->n; i++) web_add_video(sc, res->v[i].url, res->v[i].kind);
         if (!sc->n && res->data) web_scan(res->data, res->data_len, url, sc);   /* (the data it loaded, the page as it became) */
         if (!sc->n && res->html) web_scan(res->html, res->html_len, url, sc);
@@ -585,26 +685,260 @@ static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url
 }
 static int web_has_video(const WebScan *sc) { for (int i = 0; i < sc->n; i++) if (sc->v[i].kind != WV_DASH) return 1; return 0; }
 
-static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, char *note, size_t notesz)
+/* ---- 1.2.8: the page's links and the site's search ---- */
+static int web_found_one;                   /* the page of the chosen row gave one video: it plays at once */
+static int web_add_row(ChannelList *out, const char *group, const char *name, const char *kind, const char *url, const char *img)
+{
+    Channel c;
+    memset(&c, 0, sizeof c);
+    if (strlen(kind) + strlen(url) >= sizeof c.url) return -1;
+    snprintf(c.name, sizeof c.name, "%s", strcmp(kind, "web:") ? T(name) : name);
+    snprintf(c.group, sizeof c.group, "%s", group);
+    snprintf(c.url, sizeof c.url, "%s%s", kind, url);
+    c.kind = CH_LIVE;                                        /* (not a film: no download, no place to go on from) */
+    const char *vals[1] = { img && img[0] ? img : NULL };
+    return channel_list_add(out, &c, "p", vals, 420);
+}
+/* the rows: the search, (a look for a video), the links, the next page */
+static void web_put(ChannelList *out, const char *group, const WebCard *cd, int n, const char *video, const char *next, const char *words)
+{
+    char g[IPTV_NAME_MAX];
+    if (words) snprintf(g, sizeof g, "%s: %.60s", T("Search"), words); else snprintf(g, sizeof g, "%s", group);
+    web_add_row(out, g, "Search the site", "web-search:", "", NULL);
+    ia_sel_after = n ? out->count : 0;
+    for (int i = 0; i < n; i++) web_add_row(out, g, cd[i].title, "web:", cd[i].url, cd[i].img);
+    if (next) web_add_row(out, g, "Next page", "web-more:", next, NULL);
+    if (video && settings.web_js && js_web_available()) web_add_row(out, g, "Look for a video on this page", "web-video:", video, NULL);
+}
+static int web_known(const ChannelList *l, const char *url)
+{
+    for (int i = 0; i < l->count; i++) if (web_is_card(&l->items[i]) && !strcmp(l->items[i].url + 4, url)) return 1;
+    return 0;
+}
+static int web_new_cards(WebCard *cd, int n)                 /* the ones the lists on the way do not have */
+{
+    int o = 0;
+    for (int i = 0; i < n; i++) {
+        int k = !strcmp(cd[i].url, web_req.url) || (ia_keep_on && web_known(&ia_keep, cd[i].url));
+        for (int b = 0; b < web_nback && !k; b++) k = web_known(&web_backs[b].list, cd[i].url);
+        if (!k) { if (o != i) cd[o] = cd[i]; o++; }
+    }
+    return o;
+}
+/* sorted by a score, the page's order kept within the same one */
+static void web_order(WebCard *cd, int n, const char *words)
+{
+    WebCard *t = malloc(sizeof *t * (size_t)n);
+    int *sc = malloc(sizeof *sc * (size_t)n), top = 0, o = 0;
+    if (t && sc) {
+        for (int i = 0; i < n; i++) { sc[i] = words ? web_card_match(cd[i].title, words) : web_card_episode(cd[i].title); if (sc[i] > top) top = sc[i]; }
+        for (int v = top; v >= 0; v--) for (int i = 0; i < n; i++) if (sc[i] == v) t[o++] = cd[i];
+        memcpy(cd, t, sizeof *t * (size_t)n);
+    }
+    free(t);
+    free(sc);
+}
+static int web_episodes_first(WebCard *cd, int n) { web_order(cd, n, NULL); return n; }
+static int web_card_pics(const char *html, size_t len, const char *base)
+{
+    WebCard *cd = malloc(sizeof *cd * WEB_MAX_CARDS);
+    int n = cd ? web_cards(html, len, base, cd, WEB_MAX_CARDS) : 0, k = 0;
+    for (int i = 0; i < n; i++) k += cd[i].img[0] != 0;
+    free(cd);
+    return k;
+}
+static void web_learn_search(const char *html, size_t len, const char *base)   /* (the first page that says it) */
+{
+    char t[IPTV_URL_MAX];
+    if (web_tmpl[0] || !html) return;
+    int k = web_search_template(html, len, base, t, sizeof t);
+    if (k == 1) snprintf(web_tmpl, sizeof web_tmpl, "%s", t);
+    else if (k == 2 && !web_os[0]) snprintf(web_os, sizeof web_os, "%s", t);
+}
+/* a page asked for as it is. m: its text (the caller frees), base: where it answered from */
+static int web_fetch(const char *url, const char *referer, Mem *m, char *base, size_t cap, FILE *rf, char *err, size_t errsz)
+{
+    base[0] = 0;
+    memset(m, 0, sizeof *m);
+    http_final = base;
+    http_final_cap = cap;
+    http_referer = referer && referer[0] ? referer : NULL;
+    int r = http_get(url, NULL, NULL, m, err, errsz);
+    http_final = NULL;
+    http_referer = NULL;
+    if (!base[0]) snprintf(base, cap, "%s", url);
+    if (rf) fprintf(rf, "%s: %s, %u KB\n", url, r == 0 ? "ok" : err, (unsigned)(m->len >> 10));
+    if (r == 0) web_learn_search(m->buf, m->len, base);
+    return r;
+}
+static int web_hits(const WebCard *cd, int n, const char *words)   /* how many titles have one of the words */
+{
+    int k = 0;
+    for (int i = 0; i < n; i++) k += web_card_match(cd[i].title, words) > 0;
+    return k;
+}
+/* the links of a page; few of them (or none with the words): as its scripts make it. Returns how many */
+static int web_links_of(const char *url, const char *referer, const char *words, FILE *rf, WebCard *cd, char *at, size_t cap, char *next, int *robot, char *err, size_t errsz)
+{
+    Mem m;
+    int n = 0;
+    next[0] = 0;
+    if (web_fetch(url, referer, &m, at, cap, rf, err, errsz) != 0) { *robot |= !strcmp(err, CIO_CHECK_MSG); free(m.buf); return 0; }
+    n = web_cards(m.buf, m.len, at, cd, WEB_MAX_CARDS);
+    if (!web_next_page(m.buf, m.len, at, next, IPTV_URL_MAX)) next[0] = 0;
+    int check = n < 3 && cio_check_page(m.buf, m.len);
+    if (check) *robot = 1;
+    if (rf) fprintf(rf, "links of %s: %d%s\n", at, n, check ? ", a robot test" : "");
+    if (settings.web_js && js_web_available() && !net_cancel && !check && (n < 3 || (words && !web_hits(cd, n, words)))) {
+        JsWebResult *jr = calloc(1, sizeof *jr);
+        WebCard *c2 = malloc(sizeof *c2 * WEB_MAX_CARDS);
+        WebKeep k;
+        memset(&k, 0, sizeof k);
+        if (jr && c2 && web_run_js(NULL, m.buf, m.len, at, referer, rf, jr, &k, NULL) == 0 && k.html) {
+            int n2 = web_cards(k.html, k.len, k.url, c2, WEB_MAX_CARDS);
+            if (rf) fprintf(rf, "links after its scripts: %d\n", n2);
+            if (n2 > n || (words && web_hits(c2, n2, words))) {
+                n = n2;
+                memcpy(cd, c2, sizeof *cd * (size_t)n);
+                if (!web_next_page(k.html, k.len, k.url, next, IPTV_URL_MAX)) next[0] = 0;
+            }
+        }
+        free(k.html);
+        free(c2);
+        free(jr);
+    }
+    free(m.buf);
+    return n;
+}
+#define WEB_NO_SEARCH "The site's search was not found. Edit the playlist and write its search address"
+/* the site searched as a visitor would: (1) the address in the playlist, else the one the site itself gives, (2) with
+ * JavaScript on: the words typed into its search box */
+static int web_search_site(const Source *s, const char *words, FILE *rf, WebCard *cd, char *at, size_t cap, char *next, int *way, int *robot, char *err, size_t errsz)
+{
+    char url[IPTV_URL_MAX], home[IPTV_URL_MAX], t[IPTV_URL_MAX * 2];
+    Mem m = {0};
+    int n = 0, own = strstr(s->user, "%s") != NULL;
+    *way = 0;
+    web_home(s->url, home, sizeof home);
+    if (!own && !web_tmpl[0] && !web_os[0]) {   /* (not seen on the pages so far) */
+        if (web_fetch(home, NULL, &m, url, sizeof url, rf, err, errsz) != 0) *robot |= !strcmp(err, CIO_CHECK_MSG);
+        free(m.buf);
+        memset(&m, 0, sizeof m);
+    }
+    if (!own && !web_tmpl[0] && web_os[0]) {
+        char os[IPTV_URL_MAX];
+        if (web_fetch(web_os, home, &m, os, sizeof os, rf, err, errsz) == 0) web_opensearch(m.buf, m.len, os, web_tmpl, sizeof web_tmpl);
+        web_os[0] = 0;
+        free(m.buf);
+        memset(&m, 0, sizeof m);
+    }
+    if (own) web_resolve(home, s->user, t, sizeof t); else snprintf(t, sizeof t, "%s", web_tmpl);
+    if (t[0] && web_search_fill(t, words, url, sizeof url) == 0) {
+        *way = 1;
+        if (rf) fprintf(rf, "search address: %s\n", url);
+        n = web_links_of(url, web_at, words, rf, cd, at, cap, next, robot, err, errsz);
+        if (n && web_hits(cd, n, words)) return n;
+    }
+    if (own || *robot || net_cancel || !settings.web_js || !js_web_available()) return n;
+    WebCard *c2 = malloc(sizeof *c2 * WEB_MAX_CARDS);
+    JsWebResult *jr = calloc(1, sizeof *jr);
+    WebKeep k;
+    memset(&k, 0, sizeof k);
+    char pg[IPTV_URL_MAX], nx[IPTV_URL_MAX] = "";
+    for (int i = 0; i < 2 && c2 && jr && !k.searched && !net_cancel; i++) {   /* the playlist's page, then the site's home page */
+        const char *p = i ? home : s->url;
+        if (i && !strcmp(home, s->url)) break;
+        free(k.html);
+        memset(&k, 0, sizeof k);
+        if (web_fetch(p, NULL, &m, pg, sizeof pg, rf, err, errsz) == 0) web_run_js(NULL, m.buf, m.len, pg, NULL, rf, jr, &k, words);
+        free(m.buf);
+        memset(&m, 0, sizeof m);
+    }
+    if (k.html) {
+        if (k.searched) *way = 2;
+        if (rf) fprintf(rf, "search box: %s%s%s\n", k.searched ? "used" : "not found", k.nav[0] ? ", it leads to " : "", k.nav);
+        int n2 = 0;
+        if (k.searched && k.nav[0]) n2 = web_links_of(k.nav, pg, words, rf, c2, pg, sizeof pg, nx, robot, err, errsz);
+        else if (k.searched) { n2 = web_cards(k.html, k.len, k.url, c2, WEB_MAX_CARDS); snprintf(pg, sizeof pg, "%s", k.url); }
+        if (n2 && (!n || web_hits(c2, n2, words))) {
+            n = n2;
+            memcpy(cd, c2, sizeof *cd * (size_t)n);
+            snprintf(at, cap, "%s", pg);
+            memcpy(next, nx, sizeof nx);
+        }
+    }
+    free(m.buf);
+    free(k.html);
+    free(jr);
+    free(c2);
+    return n;
+}
+/* WEB_LINKS / WEB_MORE / WEB_SEARCH */
+static int web_page_links(const Source *s, int what, const char *from_page, FILE *rf, ChannelList *out, char *err, size_t errsz, char *note, size_t notesz)
+{
+    WebCard *cd = malloc(sizeof *cd * WEB_MAX_CARDS);
+    char next[IPTV_URL_MAX] = "", at[IPTV_URL_MAX] = "";
+    const char *words = what == WEB_SEARCH ? web_req.words : NULL;
+    int n, way = 1, robot = 0;
+    if (!cd) { snprintf(err, errsz, "No memory"); return -1; }
+    if (words) {
+        set_stage("Searching the site...");
+        n = web_search_site(s, words, rf, cd, at, sizeof at, next, &way, &robot, err, errsz);
+    } else n = web_links_of(web_req.url, from_page, NULL, rf, cd, at, sizeof at, next, &robot, err, errsz);
+    int hits = words && n ? web_hits(cd, n, words) : 0;
+    if (words && hits) web_order(cd, n, words);
+    if (rf) fprintf(rf, "result: %d links%s\n", n, words ? hits ? ", with the words" : ", none with the words" : "");
+    plog("web: %s: %d links (%d with the words, way %d)", words ? "search" : web_req.url, n, hits, way);
+    if (!n) {
+        free(cd);
+        if (robot) snprintf(err, errsz, "%s", CIO_CHECK_MSG);
+        else if (words && !way) snprintf(err, errsz, WEB_NO_SEARCH);
+        else if (words) snprintf(err, errsz, "Nothing found");
+        else if (!err[0]) snprintf(err, errsz, "No links on this page");
+        return -1;
+    }
+    err[0] = 0;
+    if (what == WEB_MORE && ia_keep_on) {                    /* the ones shown so far, then the new ones */
+        const char *g = ia_keep.count ? ia_keep.items[0].group : s->name;
+        for (int i = 0; i < ia_keep.count; i++) {
+            const Channel *c = &ia_keep.items[i];
+            if (!strncmp(c->url, "web-more:", 9)) continue;
+            const char *vals[1] = { channel_extra(&ia_keep, c, CX_POSTER) };
+            channel_list_add(out, c, "p", vals, 420);
+        }
+        int first = out->count;
+        for (int i = 0; i < n; i++) if (!web_known(out, cd[i].url)) web_add_row(out, g, cd[i].title, "web:", cd[i].url, cd[i].img);
+        if (out->count > first && next[0]) web_add_row(out, g, "Next page", "web-more:", next, NULL);
+        ia_sel_after = first;
+        if (out->count == first) snprintf(note, notesz, "No more pages");
+    } else {
+        if (!words) web_episodes_first(cd, n);
+        web_put(out, s->name, cd, n, NULL, next[0] ? next : NULL, words);
+        if (words && !hits) snprintf(note, notesz, "No title has these words: the links the site showed");
+    }
+    snprintf(web_at, sizeof web_at, "%s", at);
+    free(cd);
+    return 0;
+}
+
+/* a page (pu): its videos; without one, its links. from_page: the page whose row led here (NULL = the playlist itself);
+ * force: its scripts run even if it has enough links as it is */
+static int web_page_videos(const Source *s, const char *pu, const char *from_page, int force, FILE *rf, ChannelList *out, char *err, size_t errsz, char *note, size_t notesz)
 {
     WebScan *sc = calloc(1, sizeof *sc);
     if (!sc) { snprintf(err, errsz, "No memory"); return -1; }
-    FILE *rf = fopen(WEB_REPORT, "w");
-    if (rf) {
-        int64_t t = now_unix();
-        fprintf(rf, "Vita IPTV %s: web page check (%lld)\npage: %s\n", APP_VERSION, (long long)t, s->url);
-    }
-    set_stage("Reading the page...");
-    http_ua = WEB_UA;                                        /* 1.5.1 */
-    http_jar = cio_web_jar();                                /* 1.2.4z: the site's cookies, as a browser */
+    int ret = -1, cred = !from_page && s->pass[0] != 0;      /* (user: the search address since 1.2.8) */
+    if (rf) fprintf(rf, "page: %s\n", pu);
     Mem m = {0};
     char herr[160] = "", base[IPTV_URL_MAX] = "";
     http_final = base;                                       /* 1.2.1: links are relative to the address that answered */
     http_final_cap = sizeof base;                            /* (archive.org/download/ID -> .../ID/ : its files) */
-    int rc = http_get(s->url, s->user, s->pass, &m, herr, sizeof herr);
+    http_referer = from_page && from_page[0] ? from_page : NULL;   /* 1.2.8 */
+    int rc = http_get(pu, cred ? s->user : NULL, cred ? s->pass : NULL, &m, herr, sizeof herr);
+    http_referer = NULL;
     http_final = NULL;
-    if (!base[0]) snprintf(base, sizeof base, "%s", s->url);
-    else if (strcmp(base, s->url) && rf) fprintf(rf, "the page answered from: %s\n", base);
+    if (!base[0]) snprintf(base, sizeof base, "%s", pu);
+    else if (strcmp(base, pu) && rf) fprintf(rf, "the page answered from: %s\n", base);
     if (rc == 0 && base[0] && base[strlen(base) - 1] != '/' && (strstr(base, "archive.org/download/") ||
         (m.buf && m.len > 16 && ci_find(m.buf, m.len < 4096 ? m.len : 4096, "<title>Index of")))) {
         const char *last = strrchr(base, '/');               /* a folder's list without its last "/": the links are
@@ -617,13 +951,23 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
     if (rf && rc == 0 && robot) fprintf(rf, "robot test: the page has '%s'\n", cio_check_why(m.buf, m.len));   /* 1.2.6 */
     if (rf) fprintf(rf, "answer: %s, %u KB; title '%s'; scripts %d, JavaScript player %d, DRM named %d; %d videos, %d inner pages\n",
                     rc == 0 ? "ok" : herr, (unsigned)(m.len >> 10), sc->title, sc->scripts, sc->js_player, sc->drm, sc->n, sc->nframes);
+    WebKeep keep;                                            /* 1.2.8 */
+    memset(&keep, 0, sizeof keep);
+    int home = 0, held = 0;                                  /* a home page with enough links as it is: its scripts wait for the user's word */
+    if (rc == 0) {
+        char h[IPTV_URL_MAX];
+        web_learn_search(m.buf, m.len, base);
+        web_home(base, h, sizeof h);
+        home = !strcmp(h, base);
+        held = home && !force && web_card_pics(m.buf, m.len, base) >= 6;
+    }
     /* the pages shown inside it (1.2.4y: and those inside them: two steps), each asked as a browser does, with
      * the page it is in as its Referer (embedded players answered 403 without it) */
     /* 1.2.7: first all of them as they are; when there is no video and the user allows it, the page's scripts run, then
      * those of the inner pages (the new ones too), until one gives a video */
     Mem fpage[WEB_MAX_FRAMES];
     char (*fat)[IPTV_URL_MAX] = calloc(WEB_MAX_FRAMES, sizeof *fat);
-    JsWebResult *jr = settings.web_js && js_web_available() ? calloc(1, sizeof *jr) : NULL;
+    JsWebResult *jr = settings.web_js && js_web_available() && !held ? calloc(1, sizeof *jr) : NULL;
     int js_runs = 0, js_drm = 0, js_robot = 0, js_blob = 0;
     const char *js_ended = "";
     memset(fpage, 0, sizeof fpage);
@@ -632,13 +976,13 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
         if (js_runs && web_has_video(sc)) break;
         if (k >= sc->nframes) {                              /* (all read) */
             if (!jr || robot || web_has_video(sc) || js_runs >= 5) break;
-            if (js_k < 0) { web_run_js(sc, m.buf, m.len, base, NULL, rf, jr); JS_SEEN(); js_k = 0; }
+            if (js_k < 0) { web_run_js(sc, m.buf, m.len, base, from_page, rf, jr, &keep, NULL); JS_SEEN(); js_k = 0; }
             else {
                 while (js_k < sc->nframes && !fpage[js_k].buf) js_k++;
                 if (js_k >= sc->nframes) break;
                 int from = sc->frame_from[js_k];
                 sc->cur_page = js_k + 1;
-                web_run_js(sc, fpage[js_k].buf, fpage[js_k].len, fat[js_k], from ? sc->frames[from - 1] : base, rf, jr);
+                web_run_js(sc, fpage[js_k].buf, fpage[js_k].len, fat[js_k], from ? sc->frames[from - 1] : base, rf, jr, NULL, NULL);
                 sc->cur_page = 0;
                 JS_SEEN();
                 js_k++;
@@ -674,14 +1018,13 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
     for (int k = 0; k < WEB_MAX_FRAMES; k++) free(fpage[k].buf);
     free(fat);
     free(jr);
-    free(m.buf);
     int vbits[WEB_MAX_VIDEOS] = {0}, all_bits = 0, checked = 0;
     for (int k = 0; k < sc->n && checked < 3 && !net_cancel; k++) {   /* the HLS playlists: what the Vita cannot */
         if (sc->v[k].kind != WV_HLS) continue;
         checked++;
         Mem hm = {0};
         char he[160] = "";
-        http_referer = sc->v[k].page ? sc->frames[sc->v[k].page - 1] : s->url;   /* (1.2.4y: as it will be asked) */
+        http_referer = sc->v[k].page ? sc->frames[sc->v[k].page - 1] : pu;   /* (1.2.4y: as it will be asked) */
         int hrc = http_get(sc->v[k].url, NULL, NULL, &hm, he, sizeof he);
         http_referer = NULL;
         if (hrc == 0) { vbits[k] = web_hls_check(hm.buf, hm.len); all_bits |= vbits[k]; }
@@ -707,7 +1050,7 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
         if (playable > 1 && !v->title[0]) snprintf(c.name, sizeof c.name, "%.80s (%d)", t, added + 1);
         else snprintf(c.name, sizeof c.name, "%s", t);
         snprintf(c.group, sizeof c.group, "%s", s->name);
-        web_with_headers(v->url, v->page ? sc->frames[v->page - 1] : s->url, c.url, sizeof c.url);   /* 1.5.1: as a browser, from the page
+        web_with_headers(v->url, v->page ? sc->frames[v->page - 1] : pu, c.url, sizeof c.url);   /* 1.5.1: as a browser, from the page
                                                              * (1.2.4y: the inner page it was found in) */
         c.kind = v->kind == WV_FILE ? CH_FILM : CH_LIVE;     /* (HLS plays as a stream: no jumps) */
         const char *vals[2] = { sc->poster, sc->plot };
@@ -728,20 +1071,75 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
             snprintf(err, errsz, "%s", w);
         }
         if (rf) fprintf(rf, "result: nothing to play: %s\n", err);
+        /* 1.2.8: no video: the pages it leads to */
+        if (rc == 0 && !net_cancel) {
+            WebCard *cd = malloc(sizeof *cd * WEB_MAX_CARDS);
+            char next[IPTV_URL_MAX] = "";
+            int nc = cd && keep.html ? web_cards(keep.html, keep.len, keep.url, cd, WEB_MAX_CARDS) : 0;
+            if (cd && nc < 3) nc = web_cards(m.buf, m.len, base, cd, WEB_MAX_CARDS);
+            if (keep.html) web_learn_search(keep.html, keep.len, keep.url);
+            if (!web_next_page(m.buf, m.len, base, next, sizeof next) && !(keep.html && web_next_page(keep.html, keep.len, keep.url, next, sizeof next))) next[0] = 0;
+            int all = nc;
+            if (from_page) nc = web_new_cards(cd, nc);       /* (from a row: not what the list before had) */
+            if (nc > 0) nc = web_episodes_first(cd, nc);
+            if (nc >= (from_page ? 1 : 2) || (!from_page && (web_tmpl[0] || web_os[0] || strstr(s->user, "%s")) && !robot)) {
+                web_put(out, s->name, cd, nc, held ? base : NULL, next[0] && nc ? next : NULL, NULL);
+                snprintf(web_at, sizeof web_at, "%s", base);
+                if (held) snprintf(note, notesz, T("%d links on this page"), nc);
+                else snprintf(note, notesz, T("No video here, the page's links are listed. (%s)"), T(err));
+                err[0] = 0;
+                added = nc ? nc : 1;
+                ret = 0;
+            }
+            if (rf) fprintf(rf, "links: %d%s, %d listed; its search: %s\n", all, from_page ? " with the known ones" : "", ret == 0 ? nc : 0, s->user[0] ? s->user : web_tmpl[0] ? web_tmpl : web_os[0] ? web_os : "not described");
+            free(cd);
+        }
     } else {
+        ret = 0;
+        snprintf(web_at, sizeof web_at, "%s", base);
+        web_found_one = from_page && added == 1;   /* 1.2.8: it plays at once */
+        if (!from_page) {                           /* (a page with a video and a list: the list too) */
+            WebCard *cd = malloc(sizeof *cd * WEB_MAX_CARDS);
+            int nc = cd ? web_cards(keep.html ? keep.html : m.buf, keep.html ? keep.len : m.len, keep.html ? keep.url : base, cd, WEB_MAX_CARDS) : 0;
+            if (nc >= 3) web_add_row(out, s->name, "Links on this page", "web-links:", base, NULL);
+            if (rf) fprintf(rf, "links: %d\n", nc);
+            free(cd);
+        }
         if (left) snprintf(note, notesz, "%d videos left out (the Vita cannot play them: see webcheck.txt)", left);
         if (rf) fprintf(rf, "result: %d to play, %d left out\n", added, left);
     }
+    free(keep.html);
+    free(m.buf);
+    plog("web: %s: %d videos (%d left out), %d rows%s%s", pu, sc->n, left, out->count, ret == 0 ? "" : ": ", ret == 0 ? "" : err);
+    free(sc);
+    return ret;
+}
+static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, char *note, size_t notesz)
+{
+    if (!web_from_list) { web_clear(); memset(&web_req, 0, sizeof web_req); }
+    int row = web_from_list, w = web_req.what, r;
+    static char before[IPTV_URL_MAX];
+    web_from_list = 0;
+    web_found_one = 0;
+    snprintf(before, sizeof before, "%s", web_at);
+    snprintf(web_from, sizeof web_from, "%s", web_at);
+    FILE *rf = fopen(WEB_REPORT, "w");
+    if (rf) fprintf(rf, "Vita IPTV %s: web page check (%lld)\n", APP_VERSION, (long long)now_unix());
+    set_stage("Reading the page...");
+    http_ua = WEB_UA;                                        /* 1.5.1 */
+    http_jar = cio_web_jar();                                /* 1.2.4z: the site's cookies, as a browser */
+    if (!row || w == WEB_OPEN || w == WEB_FIND) r = web_page_videos(s, row ? web_req.url : s->url, row ? before : NULL, row && w == WEB_FIND, rf, out, err, errsz, note, notesz);
+    else r = web_page_links(s, w, before, rf, out, err, errsz, note, notesz);
     if (rf) fclose(rf);
     http_ua = NULL;
     http_jar = NULL;
-    plog("web: %s: %d videos (%d left out)%s%s", s->url, added, left, added ? "" : ": ", added ? "" : err);
-    free(sc);
-    return added ? 0 : -1;
+    if (r != 0) snprintf(web_at, sizeof web_at, "%s", before);
+    return r;
 }
 
 /* 1.5: an archive film opened ("ia:ID"): which file (asked once, then kept). Runs between frames (draws its own). */
-static int ia_pending_vi = -1, ia_pending_act;      /* an archive film to open (1) / download (2) after this frame */
+static int ia_pending_vi = -1, ia_pending_act;      /* an archive film to open (1) / download (2) after this frame;
+                                                     * 1.2.8: a web page's video to play (3), the site's search to ask for (4) */
 static int ia_resolve(Channel *c)
 {
     if (strncmp(c->url, "ia:", 3)) return 0;
@@ -977,6 +1375,7 @@ static void load_begin(const Source *s, int what, const char *arg, int group)
     if (s->type != SRC_M3U_FILE && s->type != SRC_MYLIST && !(what == LOAD_LIVE && cache_exists(s)))
         dl_hold_for(s->url, DL_HOLD_LIST);                   /* 1.3.2: a download from this server waits for the list */
     if (what != LOAD_EPISODES) {
+        if (!web_from_list) web_clear();                     /* 1.2.8 */
         guide_reset();                                       /* 0.8.0 (the guide belongs to the old list) */
         poster_drop();
         /* the old list is not shown while loading: free it first, so the new one has the memory */
@@ -1030,6 +1429,8 @@ static int load_poll(unsigned p)
             if (ia_append) ia_page--;
             ia_append = 0;
             build_groups();
+            if (web_on()) { cur_group = g_all; rebuild_visible(); sel = web_sel < nvis ? web_sel : 0; focus = 1; }   /* 1.2.8: on the same row */
+            ia_sel_after = -1;
             frames_after_fail = 0;
             if (!strcmp(job.err, "Nothing found")) { set_status(0, "Nothing found", NULL); return 1; }
             set_status(1, "Failed: %s", job.err);
@@ -1047,13 +1448,16 @@ static int load_poll(unsigned p)
         section = SEC_LIVE;
         build_groups();
         if (ia_keep_on) {                                    /* 1.5.1: an archive search / the next page: in the list, on */
-            channel_list_free(&ia_keep);                     /*  the first new film */
+            if (web_on() && web_req.what != WEB_MORE) web_push(&ia_keep);   /*  the first new film (1.2.8: a web page's: kept for O) */
+            else channel_list_free(&ia_keep);
             channel_list_init(&ia_keep);
             ia_keep_on = 0;
             cur_group = g_all;
             rebuild_visible();
             sel = ia_sel_after >= 0 && ia_sel_after < nvis ? ia_sel_after : 0;
             focus = 1;
+            web_single = web_on() && web_found_one && nvis == 1;
+            if (web_single) { ia_pending_vi = 0; ia_pending_act = 3; }   /* 1.2.8: the one video of the chosen page plays */
         }
         ia_sel_after = -1;
         ia_append = 0;

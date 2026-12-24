@@ -221,11 +221,18 @@ static void recent_push(const char *q)
 /* what was typed (or chosen from the last searches) in a list */
 static void search_submit(const char *b)
 {
-    int digits = b[0] != 0;                                  /* 0.8.0: a number in a live list: that channel */
+    if (web_can_search()) {                                  /* 1.2.8: the site's own search */
+        if (!b[0]) return;
+        recent_push(b);
+        web_go(WEB_SEARCH, NULL, b);
+        return;
+    }
+    int arch = section == SEC_LIVE && cur_src >= 0 && cur_src < nsources && sources[cur_src].type == SRC_ARCHIVE;   /* (1.2.8: a film called "1917") */
+    int digits = b[0] != 0 && !arch;                                  /* 0.8.0: a number in a live list: that channel */
     for (const char *q = b; *q; q++) if (*q < '0' || *q > '9') digits = 0;
     if (digits && section == SEC_LIVE && !in_episodes && strlen(b) <= 5) { clear_search(); zap_number(atoi(b)); return; }
     if (b[0] && !digits) recent_push(b);                     /* 1.5 */
-    if (section == SEC_LIVE && cur_src >= 0 && cur_src < nsources && sources[cur_src].type == SRC_ARCHIVE) {   /* 1.5.1 */
+    if (arch) {                                              /* 1.5.1 */
         snprintf(ia_words, sizeof ia_words, "%s", b);        /* (empty: the whole list again) */
         ia_all = ia_search_all;
         ia_search_all = 0;
@@ -330,6 +337,7 @@ static void set_form_type(int type)
 
 static int source_field_enabled(int i)
 {
+    if (f_type == 4 && i == 3) return 1;                     /* 1.2.8: the site's search address */
     return !(f_type >= 3 && (i == 3 || i == 4));             /* (1.5: the archive and web pages need no account) */
 }
 
@@ -412,6 +420,11 @@ static void save_source_form(void)
         snprintf(f_pass, sizeof f_pass, "%s", p);
         converted = f_type != 0;
         f_type = 0;
+    }
+    if (f_type == 4) {                                       /* 1.2.8 */
+        if (!strcmp(f_user, "https://")) f_user[0] = 0;
+        f_pass[0] = 0;
+        if (f_user[0] && !strstr(f_user, "%s")) { set_status(1, "Write %s where the search words are", "%s"); form_sel = 3; return; }
     }
     if (f_type == 0 && (!f_user[0] || !f_pass[0])) { set_status(1, "Xtream needs a username and a password", NULL); form_sel = f_user[0] ? 4 : 3; return; }
     s.type = f_type == 0 ? SRC_XTREAM : f_type == 1 ? SRC_M3U_URL : f_type == 3 ? SRC_ARCHIVE : f_type == 4 ? SRC_WEB : SRC_STREAM;
@@ -572,7 +585,8 @@ static void form_activate(void)
         case 1: ime_open("Name", f_name, 0, IME_FIELD, f_name, sizeof f_name); break;
         case 2: ime_open(f_type == 0 ? "Server address (e.g. http://host:8080)" : f_type == 3 ? "archive.org address or words" : f_type == 4 ? "Page link" : "Link",
                          f_url, 0, IME_FIELD, f_url, sizeof f_url); break;
-        case 3: if (f_type >= 3) break;
+        case 3: if (f_type == 4) { ime_open("Search address (%s = the words)", f_user[0] ? f_user : "https://", 0, IME_FIELD, f_user, sizeof f_user); break; }   /* 1.2.8 */
+                if (f_type >= 3) break;
                 ime_open(f_type == 2 ? "Referer (e.g. https://site/page)" : "Username", f_user, 0, IME_FIELD, f_user, sizeof f_user); break;
         case 4: if (f_type >= 3) break;
                 ime_open(f_type == 2 ? "User-Agent" : "Password", f_pass, f_type != 2, IME_FIELD, f_pass, sizeof f_pass); break;
@@ -625,8 +639,8 @@ static void draw_form(void)
         f[1] = (ScrField){ T("Name"), f_name, SCR_F_TEXT, 1, 0 };
         f[2] = (ScrField){ T(f_type == 0 ? "Server address" : f_type == 1 ? "Playlist link" : f_type == 3 ? "Address or words" :
                              f_type == 4 ? "Page link" : "Stream link"), f_url, SCR_F_TEXT, 1, 0 };
-        f[3] = (ScrField){ T(f_type == 2 ? "Referer (if needed)" : f_type == 1 ? "Username (if needed)" : f_type >= 3 ? "Username (not needed)" : "Username"),
-                           f_type >= 3 ? "" : f_user, SCR_F_TEXT, f_type < 3, 0 };
+        f[3] = (ScrField){ T(f_type == 2 ? "Referer (if needed)" : f_type == 1 ? "Username (if needed)" : f_type == 4 ? "Search address (if needed)" : f_type >= 3 ? "Username (not needed)" : "Username"),
+                           f_type == 3 ? "" : f_user, SCR_F_TEXT, f_type != 3, 0 };
         f[4] = (ScrField){ T(f_type == 2 ? "User-Agent (if needed)" : f_type == 1 ? "Password (if needed)" : f_type >= 3 ? "Password (not needed)" : "Password"),
                            f_type >= 3 ? "" : f_type == 2 ? f_pass : stars, SCR_F_TEXT, f_type < 3, 0 };
         f[5] = (ScrField){ T("Delete playlist"), NULL, SCR_F_DANGER, 1, 0 };
@@ -638,7 +652,7 @@ static void draw_form(void)
                        f_type == 3 ? T("archive.org/details/... (a collection or a film), archive.org/search?query=... or words (e.g. charlie chaplin).") :
                        f_type == 4 ? T("A page with a video in it. A site that makes its video with JavaScript needs \"JavaScript on web pages\" in Settings.") :
                        T("The address, http:// or https:// (short links work)."); break;
-        case 3: case 4: info = f_type == 0 ? T("The account's username and password.") : T("Only if the server or the stream asks for it."); break;
+        case 3: case 4: info = f_type == 4 ? T("Only if \"Search the site\" finds nothing: search on the site in a browser, copy the address and write %s where the words are.") : f_type == 0 ? T("The account's username and password.") : T("Only if the server or the stream asks for it."); break;
         default: info = T("Removes this playlist (asks first)."); break;
         }
         scr_settings(T(edit_index >= 0 ? "Edit playlist" : "Add playlist"), f, src_field_count(), form_sel, &set_scroll, H, NH(H),

@@ -54,6 +54,9 @@ P = {
          "const ok=[q('ul>li')===3,q('li.a.b:first-child')===1,q('li:nth-child(2n+1)')===2,q('#two~li')===1,q('li:not(.a)')===2,q('p')===2,q('td+td')===1,q('[id^=tw i]')===1,e.firstChild.href==='https://site.test/x?y',e.textContent==='<t>',e.childNodes.length===3,e.outerHTML==='<div><a href=\"/x?y\">&lt;t&gt;</a><!--c--><br></div>',"
          "new URL('../c?d#e','https://h.test/a/b/x').href==='https://h.test/a/c?d#e',new URLSearchParams('a=1&b=%20x').get('b')===' x',atob(btoa('hey'))==='hey',e.cloneNode(true).querySelector('a').closest('div')!==e,new TextDecoder().decode(new TextEncoder().encode('çğ€'))==='çğ€'];console.warn(JSON.stringify(ok));if(ok.every(Boolean))v.src='https://cdn.test/v/master.m3u8'</script>", [HLS], []),
  "gate": ("<script>const s=document.createElement('script');s.src='/need.js';s.onerror=()=>{const v=document.createElement('video');v.src='/m/film.mp4?a=1&b=2'};document.head.append(s)</script>", [MP4], []),
+ # 1.2.8: as Next.js: a promise's job still sees the script it came from; page data through a stream
+ "current": ("<video id=v></video><script id=me>Promise.resolve().then(()=>{const c=document.currentScript;if(c instanceof HTMLScriptElement&&c.id==='me')v.src='https://cdn.test/v/master.m3u8'});if(document.currentScript.id!=='me')throw 1</script>", [HLS], []),
+ "stream": ("<video id=v></video><script>const e=new TextEncoder;let c;const s=new ReadableStream({start(x){c=x;c.enqueue(e.encode('{\"f\":\"/api/'))}});setTimeout(()=>{c.enqueue(e.encode('s.json\"}'));c.close()},50);(async()=>{let t='';const r=s.pipeThrough(new TextDecoderStream).getReader();for(;;){const{done,value}=await r.read();if(done)break;t+=value}const b=(await fetch(JSON.parse(t).f)).body.getReader(),d=new TextDecoder;let o='';for(;;){const{done,value}=await b.read();if(done)break;o+=d.decode(value,{stream:true})}v.src=JSON.parse(o).stream})()</script>", [HLS], []),
  "drm": ("<script>navigator.requestMediaKeySystemAccess('com.widevine.alpha',[{}]).catch(()=>{})</script>", ["drm"], ["video"]),
  "robot": ("<script src='https://challenges.cloudflare.com/turnstile/v0/api.js'></script><script>fetch('/cdn-cgi/challenge-platform/scripts/jsd/main.js').catch(()=>{})</script>", ["robot", "requests 0"], ["video"]),
  "lan": ("<script>for(const h of ['192.168.1.1','127.0.0.1:8090','10.0.0.2','localhost','[::1]','0x7f.1','2130706433','router','u@172.16.0.1'])fetch('http://'+h+'/a.json').catch(()=>{});const v=document.createElement('video');v.src='http://192.168.1.9/x.m3u8'</script>", ["requests 0"], ["video"]),
@@ -84,7 +87,7 @@ if D:
 # ---- load_web ----
 MCF, MLIB = mbedtls_pc.build()
 src = open(f"{ROOT}/src/app/loading.c", encoding="utf-8").read()
-a, b = src.index("#define WEB_UA"), src.index("/* 1.5: an archive film opened")
+a, b = src.index("/* ---- 1.2.8: a web page's links as a list"), src.index("/* 1.5: an archive film opened")
 open(f"{T}/loadweb_part.h", "w").write(src[a:b])
 cc(f"gcc {SAN} {MCF} -DHAVE_TLS -I{T} -I{Q} -I{ROOT}/src {ROOT}/tests/test_loadweb.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/jsweb.c {ROOT}/src/websrc.c {ROOT}/src/iptv.c {QO} {MLIB} -lm -lpthread -o {T}/lw")
 LOG = []
@@ -95,6 +98,29 @@ class H(BaseHTTPRequestHandler):
         b = b.encode(); self.send_response(code)
         for k, v in hd: self.send_header(k, v)
         self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def site(self, p):                                       # 1.2.8: small sites as they are usually built
+        card = lambda u, t, i: f'<article><a href="{u}"><img src="/p/{i}.jpg"></a><h3><a href="{u}">{t}</a></h3></article>'
+        head = "<title>S</title><header><a href=/login>Login</a><nav><a href=/s/genre/x>X</a></nav></header>"
+        form = '<form action="/s/find"><input type=search name=q><input type=hidden name=t value=v></form>'
+        foot = "<footer><a href=/s/privacy>Privacy</a></footer>"
+        if p == "/s/": self.out(head + form + card("/s/film/1", "Film One", 1) + card("/s/film/2", "Film Two", 2) + card("/s/show", "Dizi", 3) + card("/s/js", "Kapalı", 4) + "<a rel=next href='/s/?page=2'>2</a>" + foot)
+        elif p == "/s/?page=2": self.out(head + form + card("/s/film/1", "Film One", 1) + card("/s/film/9", "Film Nine", 9) + foot)
+        elif p == "/s/film/1": self.out("<title>Film One</title>" + form + "<video src=/v/1.mp4></video>" + card("/s/film/2", "Film Two", 2) + foot)
+        elif p == "/s/film/7" or p == "/watch/7": self.out("<title>Kara Deniz</title><video src=/v/7.mp4></video>")
+        elif p == "/s/show": self.out(head + form + card("/s/film/2", "Film Two", 2) + card("/s/extra", "Extra", 5) + "<ul><li><a href=/s/show/1>1. Bölüm</a><li><a href=/s/show/2>2. Bölüm</a></ul>" + card("/s/film/1", "Film One", 1) + foot)
+        elif p == "/s/show/1": self.out("<title>B1</title><video src=/v/e1.m3u8></video><a href=/s/show/2>2. Bölüm</a>")
+        elif p == "/s/js": self.out(head + "<script>1</script>" * 5 + card("/s/film/1", "Film One", 1) + card("/s/film/2", "Film Two", 2))
+        elif p.startswith("/s/find?q=kara%20deniz"): self.out(head + form + card("/s/film/3", "Popüler", 3) + card("/s/film/4", "Karaman", 4) + card("/s/film/7", "Kara Deniz", 7) + card("/s/film/5", "Other", 5))
+        elif p.startswith("/s/find"): self.out(head + form + "<p>No results</p>" + foot)
+        elif p == "/none/": self.out("<a href=/none/a>Sayfa A</a><a href=/none/b>Sayfa B</a>")
+        elif p == "/os/": self.out("<link rel=search type='application/opensearchdescription+xml' href=/os.xml><a href=/none/a>Sayfa A</a><a href=/none/b>Sayfa B</a>")
+        elif p == "/os.xml": self.out(f'<OpenSearchDescription><Url type="text/html" template="http://{self.headers["Host"]}/s/find?q={{searchTerms}}"/></OpenSearchDescription>')
+        elif p == "/spa/": self.out("<div id=a></div><script>const L=(x)=>a.innerHTML='<input class=search-in>'+x.map(i=>`<a href=/watch/${i[0]}><img src=/p/${i[0]}.jpg><h3>${i[1]}</h3></a>`).join('');fetch('/spa/l.json').then(r=>r.json()).then(L);document.addEventListener('keydown',e=>{if(e.key==='Enter')fetch('/spa/q.json?q='+encodeURIComponent(e.target.value)).then(r=>r.json()).then(L)})</script>")
+        elif p == "/spa/l.json": self.out('[[1,"Bir"],[2,"Iki"],[3,"Uc"]]')
+        elif p == "/spa/q.json?q=kara%20deniz": self.out('[[7,"Kara Deniz"],[8,"Karaman"]]')
+        elif p == "/": self.out("".join(card(f"/big/{i}", f"Film {chr(65 + i)}", i) for i in range(8)) + "<script src=/app.js></script>")
+        elif p == "/both/": self.out("<title>Fragman</title><video src=/v/t.mp4></video>" + "".join(card(f"/s/film/{i}", f"Film {i}", i) for i in range(1, 5)))
+        else: self.out("no", 404)
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         LOG.append(("POST", self.path, body, dict(self.headers)))
@@ -110,6 +136,7 @@ class H(BaseHTTPRequestHandler):
         elif p == "/player": self.out("<video id=v></video><script>fetch('/api',{method:'POST',headers:{'X-Key':'k','Content-Type':'application/json'},body:JSON.stringify({id:7})}).then(r=>r.json()).then(j=>{v.src=j.hls})</script>")
         elif p == "/live/x.m3u8": self.out("#EXTM3U\n#EXTINF:6,\ns.ts\n#EXT-X-ENDLIST\n")
         elif p == "/plain": self.out("<title>P</title><video src=/a.mp4></video><script src=/app.js></script>")
+        elif p == "/" or p.startswith(("/s/", "/none", "/os", "/spa", "/big", "/both", "/watch/")): self.site(p)
         elif p == "/empty": self.out("<title>E</title>" + "<script>1</script>" * 5)
         else: self.out("no", 404)
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -127,5 +154,37 @@ c, o, a = lw("/plain", "1")
 check("load_web: a video written in the page: no scripts run", c == 0 and "/a.mp4" in o and [x[1] for x in LOG] == ["/plain"], a)
 c, o, a = lw("/empty", "1")
 check("load_web: scripts without a video", c == 0 and "scripts ran, but no video" in o, a)
+# ---- 1.2.8: a page's links, the site's search, O ----
+def site(*a, js="0", tmpl="-", path="/s/"):
+    LOG.clear()
+    r = subprocess.run([f"{T}/lw", B + path, js, tmpl, *map(str, a)], capture_output=True, text=True, cwd=T, timeout=200)
+    parts = [x.split("\n") for x in r.stdout.split("== ")]
+    items = [[l[5:] for l in p if l.startswith("ITEM ")] for p in parts]
+    return r.returncode, items, r.stdout + r.stderr + open(f"{T}/webcheck.txt").read(), [x[1] for x in LOG]
+c, it, a, lg = site(1, "o", "o")
+check("links: the home page's cards, X plays the page's one video, O goes back without loading", c == 0 and it[0][:2] == ["Search the site | web-search:", f"Film One | web:{B}/s/film/1 | poster {B}/p/1.jpg"]
+      and it[0][-1] == f"Next page | web-more:{B}/s/?page=2" and len(it[0]) == 6 and len(it[1]) == 1 and it[1][0].startswith(f"Film One | {B}/v/1.mp4|") and "SINGLE 1" in a and it[2] == it[0] and "NOBACK" in a and lg == ["/s/", "/s/film/1"], a)
+c, it, a, lg = site(3, 1, "o", "o")
+check("links: a series: its episodes first, without the links known already", c == 0 and [x.split(" | ")[0] for x in it[1]] == ["Search the site", "1. Bölüm", "2. Bölüm", "Extra"] and "/v/e1.m3u8|" in it[2][0] and it[3] == it[1] and it[4] == it[0], a)
+c, it, a, lg = site(4)
+check("links: a page with neither: says why, the list stays", c == 0 and "RESULT -1 The site makes its video with JavaScript: turn on" in a and it[1] == it[0], a)
+c, it, a, lg = site(5)
+check("links: the next page is added to the list", c == 0 and [x.split(" | ")[0] for x in it[1]] == ["Search the site", "Film One", "Film Two", "Dizi", "Kapalı", "Film Nine"] and "SEL 5" in a, a)
+c, it, a, lg = site("s=kara deniz", 1, "o", "o")
+check("search: the site's own form, titles with the words first", c == 0 and "/s/find?q=kara%20deniz&t=v" in lg and it[1][1].startswith("Kara Deniz |") and it[1][2].startswith("Karaman") and len(it[1]) == 5 and "/v/7.mp4|" in it[2][0] and it[4] == it[0], a)
+c, it, a, lg = site("s=zzz")
+check("search: nothing", c == 0 and "RESULT -1 Nothing found" in a and it[1] == it[0], a)
+c, it, a, lg = site("s=kara deniz", path="/none/")
+check("search: a site without one", c == 0 and "search was not found" in a, a)
+c, it, a, lg = site("s=kara deniz", path="/none/", tmpl="/s/find?q=%s")
+check("search: the address written in the playlist", c == 0 and it[1][1].startswith("Kara Deniz |"), a)
+c, it, a, lg = site("s=kara deniz", path="/os/")
+check("search: OpenSearch", c == 0 and "/os.xml" in lg and it[1][1].startswith("Kara Deniz |"), a)
+c, it, a, lg = site("s=kara deniz", 1, js="1", path="/spa/")
+check("search: a page made by scripts: its links, its search box, the result's video", c == 0 and [x.split(" | ")[0] for x in it[0]] == ["Search the site", "Bir", "Iki", "Uc"] and it[1][1].startswith("Kara Deniz |") and "/v/7.mp4|" in it[2][0], a)
+c, it, a, lg = site(js="1", path="/")
+check("a home page with enough links: no scripts, the look for a video offered", c == 0 and "/app.js" not in lg and it[0][-1].startswith("Look for a video on this page | web-video:") , a)
+c, it, a, lg = site(2, path="/both/")
+check("a page with a video and a list: both", c == 0 and it[0][1].startswith("Links on this page | web-links:") and len(it[1]) == 2 or len(it[0]) == 2, a)
 print("all jsweb tests passed" if not bad else f"{bad} jsweb tests FAILED")
 sys.exit(1 if bad else 0)

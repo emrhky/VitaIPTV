@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.8 (test)
+- **A web page without a video lists its links** (*Web page* playlists): the pages it leads to, each with its title and
+  picture, episodes first. X opens one: its video plays at once; several videos, or no video but more links (a series'
+  page), come as the next list. O goes back to the list before at once. *Next page* adds the site's next page. A page
+  that has a video too gets *Links on this page* at the end of its list.
+- **Search the site** (the first row, or Square): in this order: the search address written in the playlist (*Edit* >
+  *Search address*, `%s` where the words are), the search the site itself describes (its data for search engines, its
+  search form, OpenSearch), and with JavaScript on: the words typed into the page's own search box, then Enter. Titles
+  with the words come first. Menus, login and policy pages, files and other sites' links are left out. General rules: no
+  site is known by name.
+- With JavaScript on, a home page that has enough links as it is lists them without running its scripts; *Look for a
+  video on this page* runs them.
+- **Next.js sites**: a script's waiting promises run before the script is over (`document.currentScript`), and pages
+  can read streams (`ReadableStream` and the others). React's `onChange` works.
+- The player page a site names in its head (`twitter:player`, as PeerTube does) is looked into.
+- webcheck.txt gives the scripts and tasks that took 150 ms or more, each request's time, and the network's share.
+- Titles with characters written as numbers (`&#8217;`) are shown right. Searching the archive for a number ("1917")
+  searches; it was taken as a channel number.
+
 ## 1.2.7 (test)
 - **JavaScript on web pages** (*Settings*, off until the user turns it on). A *Web page* playlist whose site makes its
   video with JavaScript: the page's own scripts now run in the app, in QuickJS with a small browser around it (a

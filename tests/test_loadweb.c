@@ -63,22 +63,71 @@ static int sceKernelStartThread(int t, SceSize n, void *a) { (void)t; (void)n; t
 static int sceKernelWaitThreadEnd(int t, void *a, void *b) { (void)t; (void)a; (void)b; return pthread_join(th, NULL); }
 #define sceKernelDeleteThread(t) (void)(t)
 #define sceKernelDelayThread(us) usleep(us)
+/* the app's list (1.2.8: a page's links, the search, O) */
+#define T(x) (x)
+enum { SEC_LIVE, SEC_FILMS };
+static int section, cur_src, nsources = 1, job_active, focus, sel, nvis, vis[2000], cur_group, g_all, ia_sel_after = -1, ia_keep_on;
+static Source sources[1];
+static ChannelList chans, ia_keep;
+static void guide_reset(void) {}
+static void guide_setup(void) {}
+static void poster_drop(void) {}
+static void rebuild_visible(void) { nvis = 0; for (int i = 0; i < chans.count && i < 2000; i++) vis[nvis++] = i; }
+static void build_groups(void) { sel = 0; rebuild_visible(); }
+static int list_reload(void);
 #include "loadweb_part.h"
+static char err[200], note[200];
+static int show(int r)
+{
+    printf("RESULT %d %s\nNOTE %s\nSEL %d SINGLE %d\n", r, err, note, sel, web_single);
+    for (int i = 0; i < chans.count; i++) {
+        const char *p = channel_extra(&chans, &chans.items[i], CX_POSTER);
+        printf("ITEM %s | %s%s%s\n", chans.items[i].name, chans.items[i].url, p ? " | poster " : "", p ? p : "");
+    }
+    return r;
+}
+static int list_reload(void)                /* (as load_run and load_poll do) */
+{
+    ia_keep = chans;
+    channel_list_init(&chans);
+    ia_keep_on = 1;
+    err[0] = note[0] = 0;
+    ia_sel_after = -1;
+    int r = load_web(&sources[0], &chans, err, sizeof err, note, sizeof note);
+    if (r != 0) { channel_list_free(&chans); chans = ia_keep; build_groups(); sel = web_sel; }
+    else {
+        if (web_req.what != WEB_MORE) web_push(&ia_keep); else channel_list_free(&ia_keep);
+        build_groups();
+        sel = ia_sel_after >= 0 ? ia_sel_after : 0;
+        web_single = web_found_one && nvis == 1;
+    }
+    channel_list_init(&ia_keep);
+    ia_keep_on = 0;
+    show(r);
+    return 0;
+}
+/* test_loadweb URL JS(0/1) [search address or -] [what to do: a row's number, "s=words", "o" (O)]... */
 int main(int argc, char **argv)
 {
-    (void)argc;
-    static Source s;
-    ChannelList l;
-    memset(&l, 0, sizeof l);
-    char err[200] = "", note[200] = "";
+    Source *s = &sources[0];
     cio_init();
     settings.web_js = atoi(argv[2]);
-    snprintf(s.url, sizeof s.url, "%s", argv[1]);
-    snprintf(s.name, sizeof s.name, "Test");
-    int r = load_web(&s, &l, err, sizeof err, note, sizeof note);
-    printf("RESULT %d %s\n", r, err);
-    for (int i = 0; i < l.count; i++) printf("ITEM %s | %s\n", l.items[i].name, l.items[i].url);
-    channel_list_free(&l);
+    snprintf(s->url, sizeof s->url, "%s", argv[1]);
+    snprintf(s->name, sizeof s->name, "Test");
+    if (argc > 3 && strcmp(argv[3], "-")) snprintf(s->user, sizeof s->user, "%s", argv[3]);
+    s->type = SRC_WEB;
+    int r = load_web(s, &chans, err, sizeof err, note, sizeof note);
+    build_groups();
+    show(r);
+    for (int i = 4; i < argc; i++) {
+        printf("== %s\n", argv[i]);
+        if (argv[i][0] == 's') web_go(WEB_SEARCH, NULL, argv[i] + 2);
+        else if (argv[i][0] == 'o') { if (web_back()) show(0); else puts("NOBACK"); }
+        else if (atoi(argv[i]) < nvis && web_row(&chans.items[vis[atoi(argv[i])]])) web_row_open(atoi(argv[i]));
+        else puts("PLAY");
+    }
+    web_clear();
+    channel_list_free(&chans);
     cio_pool_close();
     return 0;
 }

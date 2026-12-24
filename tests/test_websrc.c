@@ -295,8 +295,77 @@ static void multi(void)
     assert(n == 5);
 }
 
+/* 1.2.8: the cards of a page, its search and its next page (the usual ways sites are built) */
+static WebCard cards[WEB_MAX_CARDS];
+static int cards_of(const char *h, const char *base)
+{
+    int n = web_cards(h, strlen(h), base, cards, WEB_MAX_CARDS);
+    printf("  %s: %d cards\n", base, n);
+    for (int i = 0; i < n; i++) printf("    %s | %s | %s\n", cards[i].title, cards[i].url, cards[i].img);
+    return n;
+}
+static void site_lists(void)
+{
+    /* WordPress-like: menu, footer, two links a card, lazy pictures, numbered entities */
+    static const char WP[] = "<html><head><title>Site</title><link rel=\"search\" type=\"application/opensearchdescription+xml\" href=\"/os.xml\"></head><body>"
+        "<header><a href=\"/\"><img src=\"/logo.png\" alt=\"Logo\"></a><nav><a href=\"/genre/drama\">Drama</a><a href=\"/login\">Login</a></nav></header>"
+        "<form role=\"search\" method=\"get\" class=\"search-form\" action=\"https://films.test/\"><input type=\"search\" name=\"s\"><input type=\"hidden\" name=\"lang\" value=\"tr TR\"></form>"
+        "<article><a href=\"https://films.test/film-one/\"><img src=\"data:image/gif;base64,R0\" data-src=\"/p/one.jpg\" alt=\"one\"></a><h2><a href=\"https://films.test/film-one/\">Film &#8211; Bir&#8217;in</a></h2><p>Text <a href=\"/film-one/#more\">more</a></p></article>"
+        "<article><a href=\"/film-two/\" title=\"Film Two\"><img srcset=\"/p/two-300.jpg 300w, /p/two.jpg 600w\"></a></article>"
+        "<article><a href=\"/film-three/\"><div style=\"background-image: url('/p/three.jpg')\"></div><span>Film Three</span></a></article>"
+        "<article><a href=\"/film-two/\">Film Two again</a> <a href=\"/tag/old/\">old</a></article>"
+        "<script>var x = '<a href=\"/not-this\">no</a>';</script><!-- <a href=\"/nor-this\">no</a> -->"
+        "<a href=\"https://ads.example/x\"><img src=\"https://ads.example/x.jpg\" alt=\"Win\"></a>"
+        "<a class=\"next page-numbers\" href=\"/page/2/\">Next</a><footer><a href=\"/privacy-policy/\">Privacy</a><a href=\"/partner\"><img src=\"/z.jpg\" alt=\"Z\"></a></footer></body></html>";
+    char u[IPTV_URL_MAX], v[IPTV_URL_MAX];
+    int n = cards_of(WP, "https://films.test/");
+    assert(n == 3);
+    assert(!strcmp(cards[0].title, "Film \xE2\x80\x93 Bir\xE2\x80\x99in") && !strcmp(cards[0].img, "https://films.test/p/one.jpg") && !strcmp(cards[0].url, "https://films.test/film-one/"));
+    assert(!strcmp(cards[1].title, "Film Two") && !strcmp(cards[1].img, "https://films.test/p/two-300.jpg"));
+    assert(!strcmp(cards[2].title, "Film Three") && !strcmp(cards[2].img, "https://films.test/p/three.jpg"));
+    assert(web_search_template(WP, strlen(WP), "https://films.test/", u, sizeof u) == 1 && !strcmp(u, "https://films.test/?s=%s&lang=tr%20TR"));
+    assert(web_search_fill(u, "kara deniz", v, sizeof v) == 0 && !strcmp(v, "https://films.test/?s=kara%20deniz&lang=tr%20TR"));
+    assert(web_next_page(WP, strlen(WP), "https://films.test/", u, sizeof u) == 1 && !strcmp(u, "https://films.test/page/2/"));
+    /* a series: the episodes have no pictures, the "similar" ones have */
+    static const char SER[] = "<h1>Dizi</h1><ul><li><a href=\"/dizi/1-sezon-1-bolum\">1. Sezon 1. B\xC3\xB6l\xC3\xBCm</a></li><li><a href=\"/dizi/1-sezon-2-bolum\"><b>S01E02</b> Pilot</a></li><li><a href=\"/yazi\">Yaz\xC4\xB1</a></li></ul>"
+        "<a href=\"/a\"><img src=\"/a.jpg\"><h3>A</h3></a><a href=\"/b\"><img src=\"/b.jpg\"><h3>B</h3></a><a href=\"/c\"><img src=\"/c.jpg\"><h3>C</h3></a>";
+    n = cards_of(SER, "https://www.films.test/dizi/");
+    assert(n == 5 && web_card_episode(cards[0].title) && web_card_episode(cards[1].title) && !strcmp(cards[1].title, "S01E02 Pilot") && !web_card_episode(cards[2].title));
+    /* a page of plain links (a folder of an open server) */
+    n = cards_of("<h1>Index</h1><a href=\"/x/a%20b/\">a b/</a><br><a href=\"c/\">c/</a><a href=\"mailto:x@y\">m</a><a href=\"#t\">t</a><a href=\"/f.zip\">f</a>", "https://films.test/x/");
+    assert(n == 2);
+    /* PeerTube: the player page is named in the head; its search is described for search engines */
+    static const char PT[] = "<meta property=\"og:title\" content=\"Clip\"><meta property=\"og:video:url\" content=\"https://pt.test/videos/embed/ab12\"><meta name=\"twitter:player\" content=\"/videos/embed/ab12\">"
+        "<script type=\"application/ld+json\">{\"@type\":\"WebSite\",\"url\":\"https:\\/\\/pt.test\",\"potentialAction\":{\"@type\":\"SearchAction\",\"target\":{\"@type\":\"EntryPoint\",\"urlTemplate\":\"https:\\/\\/pt.test\\/search?q={search_term_string}\"},\"query-input\":\"required name=search_term_string\"}}</script>";
+    static WebScan sc;
+    web_scan(PT, strlen(PT), "https://pt.test/w/x", &sc);
+    assert(sc.nframes == 1 && !strcmp(sc.frames[0], "https://pt.test/videos/embed/ab12"));
+    assert(web_search_template(PT, strlen(PT), "https://pt.test/", u, sizeof u) == 1 && !strcmp(u, "https://pt.test/search?q=%s"));
+    /* OpenSearch */
+    static const char LK[] = "<link rel=\"search\" type=\"application/opensearchdescription+xml\" href=\"/os.xml\">";
+    assert(web_search_template(LK, strlen(LK), "https://os.test/a", u, sizeof u) == 2 && !strcmp(u, "https://os.test/os.xml"));
+    static const char OS[] = "<OpenSearchDescription><Url type=\"application/json\" template=\"https://os.test/j?q={searchTerms}\"/><Url type=\"text/html\" template=\"https://os.test/s?q={searchTerms}&amp;p={startPage?}\"/></OpenSearchDescription>";
+    assert(web_opensearch(OS, strlen(OS), "https://os.test/", u, sizeof u) == 1 && !strcmp(u, "https://os.test/s?q=%s&p="));
+    /* not a search: a newsletter's form, a login */
+    static const char NO[] = "<form action=\"/subscribe\"><input type=\"text\" name=\"email\"></form><form method=\"post\" action=\"/search\"><input name=\"q\"></form>";
+    assert(web_search_template(NO, strlen(NO), "https://no.test/", u, sizeof u) == 0);
+    assert(web_search_fill("https://no.test/", "x", u, sizeof u) == -1);
+    assert(web_card_match("KARA Deniz (2020)", "kara deniz") == 2 && web_card_match("Mavi", "kara deniz") == 0);
+    /* cut in the middle anywhere: no reading past the end */
+    for (size_t k = 0; k < sizeof WP; k++) {
+        char *z = malloc(k + 1);
+        memcpy(z, WP, k); z[k] = 0;
+        web_cards(z, k, "https://films.test/", cards, WEB_MAX_CARDS);
+        web_search_template(z, k, "https://films.test/", u, sizeof u);
+        web_next_page(z, k, "https://films.test/", u, sizeof u);
+        free(z);
+    }
+    assert(web_cards(WP, strlen(WP), "https://films.test/", cards, 1) <= 1);
+}
+
 int main(void)
 {
+    site_lists();
     multi();
     resolve();
     archive();

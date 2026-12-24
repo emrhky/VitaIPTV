@@ -857,6 +857,11 @@ static void activate_item(int vi)
         series_ci_saved = vis[vi];                           /* 0.6.0: START in the episodes: this series */
         snprintf(cur_series_id, sizeof cur_series_id, "%s", id);   /* 0.7.0: its watched episodes */
         load_begin(&sources[cur_src], LOAD_EPISODES, id, cur_group);
+    } else if (!strncmp(c->url, "web-search:", 11)) {       /* 1.2.8 */
+        ia_pending_vi = vi;
+        ia_pending_act = 4;
+    } else if (web_row(c)) {
+        web_row_open(vi);
     } else if (!strncmp(c->url, "ia-more:", 8)) {           /* 1.5.1: the archive's next page */
         ia_page = atoi(c->url + 8);
         ia_reload(1);

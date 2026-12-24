@@ -173,7 +173,8 @@ static void draw_channels(void)
     d.status = foot_line(&d.status_err);                     /* 1.5.2: a note, else the download going on */
     static ScrVodCard card;                                  /* 0.8.0: films / series: the chosen one's card beside the list */
     int src_films = !vod && cur_src >= 0 && cur_src < nsources && (sources[cur_src].type == SRC_ARCHIVE || sources[cur_src].type == SRC_WEB);
-    if (src_films && (focus == 1 || searching) && nvis && sel < nvis && !fav_moving && strncmp(chans.items[vis[sel]].url, "ia-more:", 8)) {   /* 1.5 */
+    if (src_films && (focus == 1 || searching) && nvis && sel < nvis && !fav_moving && strncmp(chans.items[vis[sel]].url, "ia-more:", 8) &&
+        (!web_row(&chans.items[vis[sel]]) || channel_extra(&chans, &chans.items[vis[sel]], CX_POSTER))) {   /* 1.5 (1.2.8: a page's row: with a picture) */
         vod_card_of(&chans, &chans.items[vis[sel]], &card, 0);
         d.preview = &card;
     } else if (vod && !in_episodes && focus == 1 && !searching && nvis && sel < nvis && !fav_moving) {

@@ -32,7 +32,7 @@ static int fetch(void *c, const char *m, const char *u, const char *h, const voi
     else snprintf(p, sizeof p, "%s/@%.*s%.*s", dir, hn, s, pn, path);
     if (verbose) printf("  > %s %s [%s] %.*s\n", m, u, h, (int)bl, body ? (const char *)body : "");
     size_t n;
-    snprintf(q, sizeof q, "%s.need", p);
+    snprintf(q, sizeof q, "%.1190s.need", p);
     char *need = rd(q, &n);
     if (need) {
         need[strcspn(need, "\n")] = 0;
@@ -54,6 +54,7 @@ static void cook(void *c, const char *u, const char *s, char *o, size_t cap)
     else snprintf(o, cap, "%s", jar);
 }
 static JsWebResult R;
+static int c_search(void) { return getenv("SEARCH") != NULL; }
 static const char *page;
 static void *go(void *x)
 {
@@ -67,6 +68,7 @@ static void *go(void *x)
     JsWebCfg c = { .ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36", .fetch = fetch, .log = logline, .stop = stopf, .cookie = cook, .stack = 700 * 1024 };
     if (getenv("MAXMS")) c.max_ms = atoi(getenv("MAXMS"));
     if (getenv("MEMMB")) c.mem = (size_t)atoi(getenv("MEMMB")) << 20;
+    c.search = getenv("SEARCH");                             /* 1.2.8 */
     if (getenv("STOPAT")) stop_at = atoi(getenv("STOPAT"));
     int r = js_web_run(h, n, u, &c, &R);
     free(h);
@@ -85,6 +87,8 @@ int main(int argc, char **argv)
     pthread_join(t, NULL);
     for (int i = 0; i < R.n; i++) printf("video %s %s\n", R.v[i].kind == WV_HLS ? "hls" : R.v[i].kind == WV_DASH ? "dash" : "file", R.v[i].url);
     for (int i = 0; i < R.nframes; i++) printf("frame %s\n", R.frames[i]);
+    if (R.nav[0]) printf("nav %s\n", R.nav);
+    if (c_search()) printf("searched %d url %s\n", R.searched, R.url);
     if (R.drm) puts("drm");
     if (R.robot) puts("robot");
     if (R.blob) puts("blob");

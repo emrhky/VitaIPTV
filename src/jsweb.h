@@ -30,6 +30,10 @@ typedef struct {
     int max_ms;                             /* real time at most (0 = 45 s) */
     size_t mem;                             /* memory at most (0 = 40 MB) */
     size_t stack;                           /* the thread's stack this may use (0 = 256 KB) */
+    int look;                               /* 1.2.8: only for the page as its scripts make it (its links): "play" is not
+                                             * pressed, a video does not end it */
+    const char *search;                     /* 1.2.8: words typed into the page's own search box when it is ready (NULL = none);
+                                             * then html / nav are the results' (a video does not end it) */
 } JsWebCfg;
 
 typedef struct {
@@ -39,6 +43,10 @@ typedef struct {
     int nframes;
     int drm, robot;
     int scripts, errors, requests;          /* scripts run, errors in them, requests made */
+    char nav[IPTV_URL_MAX];                 /* 1.2.8: the page its scripts wanted to go to last ("" = none) */
+    char url[IPTV_URL_MAX];                 /* 1.2.8: its address at the end (scripts change it) */
+    int searched;                           /* 1.2.8: the search box was found and used */
+    unsigned net_ms;                        /* 1.2.8: of ms: waiting for the network */
     int blob;                               /* a playlist made inside the page */
     unsigned ms, mem_kb;                    /* how long, the most memory */
     const char *ended;                      /* why it ended ("finished", "found", "time", "memory", "stopped") */

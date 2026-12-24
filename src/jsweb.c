@@ -44,6 +44,7 @@ typedef struct {
     int nlists;
     int polls;
 } Run;
+#define SLOW_MS 150                         /* 1.2.8: scripts and tasks at least this long are logged */
 
 int js_web_available(void) { return 1; }
 
@@ -217,6 +218,7 @@ static JSValue f_net(JSContext *cx, JSValueConst self, int c, JSValueConst *a)
     const void *body = JS_IsNull(a[3]) || JS_IsUndefined(a[3]) ? NULL : JS_GetArrayBuffer(cx, &bl, a[3]);
     JsAnswer *an = calloc(1, sizeof *an);
     int status = 0;
+    unsigned took = 0;
     const char *why = NULL;
     if (m && u && h && k && an) {
         int script = !strcmp(k, "script"), uk = script ? 0 : url_kind(u, NULL);
@@ -229,7 +231,10 @@ static JSValue f_net(JSContext *cx, JSValueConst self, int c, JSValueConst *a)
         else if (!over(r)) {
             r->out->requests++;
             snprintf(an->url, sizeof an->url, "%s", u);
+            int64_t f0 = ms_now();
             if (r->cfg->fetch(r->cfg->ctx, m, u, h, body, bl, an) == 0) status = an->status;
+            took = (unsigned)(ms_now() - f0);
+            r->out->net_ms += took;
             r->got += an->len;
             const char *b = an->buf;
             size_t n = an->len;
@@ -244,7 +249,7 @@ static JSValue f_net(JSContext *cx, JSValueConst self, int c, JSValueConst *a)
             } else if (uk == WV_HLS && !script) add_found(r, u, WV_HLS, k);   /* (it said no to this request: listed, tried by the player) */
         }
         char l[300];
-        snprintf(l, sizeof l, "%s %s %.200s: %s%d%s, %u KB", k, m, u, why ? why : "", status, why ? " (not asked)" : "", (unsigned)(an->len / 1024));
+        snprintf(l, sizeof l, "%s %s %.200s: %s%d%s, %u KB, %u ms", k, m, u, why ? why : "", status, why ? " (not asked)" : "", (unsigned)(an->len / 1024), took);
         say(r, l);
     }
     JS_SetPropertyStr(cx, o, "status", JS_NewInt32(cx, status));
@@ -282,6 +287,15 @@ static JSValue f_frame(JSContext *cx, JSValueConst self, int c, JSValueConst *a)
     JS_FreeCString(cx, u);
     return JS_UNDEFINED;
 }
+/* 1.2.8: the page goes somewhere else (location = ..., a form sent) */
+static JSValue f_nav(JSContext *cx, JSValueConst self, int c, JSValueConst *a)
+{
+    RUN;
+    const char *u = c ? JS_ToCString(cx, a[0]) : NULL;
+    if (u && !strncasecmp(u, "http", 4) && strlen(u) < IPTV_URL_MAX && (r->page_private || !host_private(u))) snprintf(r->out->nav, sizeof r->out->nav, "%s", u);
+    JS_FreeCString(cx, u);
+    return f_frame(cx, self, c, a);
+}
 static JSValue f_flag(JSContext *cx, JSValueConst self, int c, JSValueConst *a)
 {
     (void)self;
@@ -317,6 +331,16 @@ static JSValue f_log(JSContext *cx, JSValueConst self, int c, JSValueConst *a)
     JS_FreeCString(cx, u);
     return JS_UNDEFINED;
 }
+/* 1.2.8: where the time goes (without the network's) */
+static void slow(Run *r, const char *what, const char *name, int64_t t0, unsigned n0)
+{
+    unsigned t = (unsigned)(ms_now() - t0), n = r->out->net_ms - n0;
+    t = t > n ? t - n : 0;
+    if (t < SLOW_MS) return;
+    char l[300];
+    snprintf(l, sizeof l, "%s %.200s ran %u ms", what, name, t);
+    say(r, l);
+}
 static JSValue f_run(JSContext *cx, JSValueConst self, int c, JSValueConst *a, int module)
 {
     (void)self;
@@ -327,6 +351,8 @@ static JSValue f_run(JSContext *cx, JSValueConst self, int c, JSValueConst *a, i
     JSValue v = JS_UNDEFINED;
     if (s && u) {
         r->out->scripts++;
+        int64_t t0 = ms_now();
+        unsigned n0 = r->out->net_ms;
         if (!module) v = JS_Eval(cx, s, n, u, JS_EVAL_TYPE_GLOBAL);
         else {
             v = JS_Eval(cx, s, n, u, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
@@ -337,6 +363,7 @@ static JSValue f_run(JSContext *cx, JSValueConst self, int c, JSValueConst *a, i
                 v = JS_EvalFunction(cx, v);
             }
         }
+        slow(r, "script", u, t0, n0);
     }
     JS_FreeCString(cx, s); JS_FreeCString(cx, u);
     if (JS_IsException(v)) return v;
@@ -344,6 +371,8 @@ static JSValue f_run(JSContext *cx, JSValueConst self, int c, JSValueConst *a, i
     return JS_UNDEFINED;
 }
 static JSValue f_script(JSContext *cx, JSValueConst s, int c, JSValueConst *a) { return f_run(cx, s, c, a, 0); }
+static void jobs(Run *r);
+static JSValue f_jobs(JSContext *cx, JSValueConst s, int c, JSValueConst *a) { (void)s; (void)c; (void)a; RUN; jobs(r); return JS_UNDEFINED; }   /* 1.2.8 */
 static JSValue f_module(JSContext *cx, JSValueConst s, int c, JSValueConst *a) { return f_run(cx, s, c, a, 1); }
 
 /* import ... from "x" */
@@ -369,7 +398,9 @@ static JSModuleDef *mod_load(JSContext *cx, const char *name, void *o)
     if (an && !over(r) && r->out->requests < MAX_REQUESTS && r->got < MAX_BYTES && !strncasecmp(name, "http", 4) &&
         strlen(name) < IPTV_URL_MAX && (r->page_private || !host_private(name))) {
         r->out->requests++;
+        int64_t f0 = ms_now();
         ok = r->cfg->fetch(r->cfg->ctx, "GET", name, "", NULL, 0, an) == 0 && an->status >= 200 && an->status < 300 && an->buf;
+        r->out->net_ms += (unsigned)(ms_now() - f0);
         r->got += an->len;
         char l[300];
         snprintf(l, sizeof l, "module %.200s: %d, %u KB", name, an->status, (unsigned)(an->len / 1024));
@@ -432,8 +463,12 @@ static double loop(Run *r, JSValue go, double until)
         jobs(r);
         if (over(r)) return -1;
         JSValue a = JS_NewFloat64(r->cx, until), f = JS_GetPropertyStr(r->cx, go, "step");
+        int64_t t0 = ms_now();
+        unsigned n0 = r->out->net_ms;
+        int sc0 = r->out->scripts;
         JSValue v = JS_Call(r->cx, f, go, 1, (JSValueConst *)&a);
         JS_FreeValue(r->cx, f);
+        if (r->out->scripts == sc0) slow(r, "a task", "of the page", t0, n0);   /* 1.2.8 */
         double t = -1;
         if (JS_IsException(v)) { note_error(r, "error in a task"); if (r->end) return -1; continue; }
         JS_ToFloat64(r->cx, &t, v);
@@ -468,7 +503,7 @@ int js_web_run(const char *html, size_t len, const char *url, const JsWebCfg *cf
     {
         static const struct { const char *n; JSCFunction *f; int c; } F[] = {
             { "__net", f_net, 5 }, { "__utf8", f_utf8, 1 }, { "__enc", f_enc, 1 }, { "__found", f_found, 3 }, { "__frame", f_frame, 1 },
-            { "__flag", f_flag, 1 }, { "__cookie", f_cookie, 2 }, { "__log", f_log, 1 }, { "__run", f_script, 2 }, { "__runModule", f_module, 2 } };
+            { "__flag", f_flag, 1 }, { "__cookie", f_cookie, 2 }, { "__log", f_log, 1 }, { "__run", f_script, 2 }, { "__runModule", f_module, 2 }, { "__jobs", f_jobs, 0 }, { "__nav", f_nav, 1 } };
         JSValue g = JS_GetGlobalObject(cx);
         for (size_t i = 0; i < sizeof F / sizeof F[0]; i++) JS_SetPropertyStr(cx, g, F[i].n, JS_NewCFunction(cx, F[i].f, F[i].n, F[i].c));
         JS_SetPropertyStr(cx, g, "__ua", JS_NewString(cx, cfg->ua ? cfg->ua : ""));
@@ -490,8 +525,27 @@ int js_web_run(const char *html, size_t len, const char *url, const JsWebCfg *cf
         for (int i = 0; i < 3; i++) JS_FreeValue(cx, a[i]);
         /* 12 s of the page's time (its waits are skipped); then "play" is pressed; a video found: 1.5 s more of it */
         double at = 0;
-        for (int t = 500; t <= 12000 && at >= 0 && !out->n; t += 500) at = loop(r, go, t);
-        for (int k = 0; k < 2 && at >= 0 && !out->n && !out->drm; k++) {
+        if (cfg->search) {                                   /* 1.2.8: 2.5 s of it, the words into its search box, 10 s more */
+            at = loop(r, go, 2500);
+            for (int k = 0; k < 3 && at >= 0 && !out->searched; k++) {
+                int32_t n = -1;
+                a[0] = JS_NewString(cx, cfg->search);
+                f = JS_GetPropertyStr(cx, go, "search");
+                v = JS_Call(cx, f, go, 1, (JSValueConst *)a);
+                if (JS_IsException(v)) note_error(r, "search");
+                else JS_ToInt32(cx, &n, v);
+                JS_FreeValue(cx, v);
+                JS_FreeValue(cx, f);
+                JS_FreeValue(cx, a[0]);
+                if (n == 1) out->searched = 1;
+                out->nav[0] = 0;
+                double until = 3000 + 1500 * k;
+                if (n != 1) { at = loop(r, go, until + 1000); if (n < 0 && k) break; continue; }
+                for (int t = 500; t <= 10000 && at >= 0 && !out->nav[0]; t += 500) at = loop(r, go, until + t);
+            }
+        }
+        for (int t = 500; !cfg->search && t <= (cfg->look ? 8000 : 12000) && at >= 0 && (!out->n || cfg->look); t += 500) at = loop(r, go, t);
+        for (int k = 0; k < 2 && !cfg->search && !cfg->look && at >= 0 && !out->n && !out->drm; k++) {
             int32_t n = 0;
             f = JS_GetPropertyStr(cx, go, "press");
             v = JS_Call(cx, f, go, 0, NULL);
@@ -503,7 +557,7 @@ int js_web_run(const char *html, size_t len, const char *url, const JsWebCfg *cf
             for (int t = 500; t <= 6000 && at >= 0 && !out->n; t += 500) at = loop(r, go, 12000 + 6000 * k + t);
             if (!n) break;
         }
-        if (out->n && at >= 0) loop(r, go, 1500 + at);
+        if (out->n && at >= 0 && !cfg->search && !cfg->look) loop(r, go, 1500 + at);
         out->ended = r->end == 1 ? "time" : r->end == 2 ? "stopped" : r->end == 3 ? "memory" : out->n ? "found" : "finished";
         if (r->end != 2) {                                   /* the page as it is now (some time and memory more for it) */
             r->end = 0;
@@ -515,6 +569,14 @@ int js_web_run(const char *html, size_t len, const char *url, const JsWebCfg *cf
             size_t n = 0;
             const char *s = JS_IsException(v) ? NULL : JS_ToCStringLen(cx, &n, v);
             if (s && (out->html = malloc(n + 1))) { memcpy(out->html, s, n); out->html[n] = 0; out->html_len = n; }
+            if (!s) JS_FreeValue(cx, JS_GetException(cx));
+            JS_FreeCString(cx, s);
+            JS_FreeValue(cx, v);
+            JS_FreeValue(cx, f);
+            f = JS_GetPropertyStr(cx, go, "url");            /* 1.2.8 */
+            v = JS_Call(cx, f, go, 0, NULL);
+            s = JS_IsException(v) ? NULL : JS_ToCString(cx, v);
+            if (s && strlen(s) < sizeof out->url) memcpy(out->url, s, strlen(s) + 1);
             if (!s) JS_FreeValue(cx, JS_GetException(cx));
             JS_FreeCString(cx, s);
             JS_FreeValue(cx, v);

@@ -151,7 +151,11 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   with JavaScript needs **Settings > *JavaScript on web pages*** (off unless you turn it on): the page's own scripts
   then run in the app until they name the video. It takes some seconds and does not work with every site. What hides
   or protects its video gives nothing, and the app says why (also: DRM, DASH, H.265, WebM / Ogg). A site that first wants a browser check (a robot test) is told
-  as such; the app does not try to pass it. A page to try it with:
+  as such; the app does not try to pass it.
+  **A page without a video lists its links** (title and picture; episodes first): X opens one and plays its video, O
+  goes back. **Search the site** (the first row, or Square) uses the site's own search. When it finds nothing: search
+  on the site in a browser, copy the address, and write it in the playlist's *Search address* with `%s` where the words
+  are (`https://example.com/search?q=%s`). In `sources.txt` it is the fourth field. A page to try it with:
   `https://www.w3schools.com/html/html5_video.asp`. `ux0:data/VitaIPTV/webcheck.txt` lists what the last page gave. **Only for pages whose videos
   you may watch this way.**
 - **Search:** Square shows the last five searches first (and *New search...*).

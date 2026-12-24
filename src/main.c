@@ -862,6 +862,10 @@ int main(void)
             ia_pending_vi = -1;
             if (vi < nvis && ia_resolve(&chans.items[vis[vi]]) == 0) {
                 if (act == 1) open_film(vi);
+                else if (act == 3) {                         /* 1.2.8: the one video of a web page's row */
+                    if (adult_locked(&chans.items[vis[vi]])) pin_ask(PA_ACTIVATE, vi);
+                    else activate_item(vi);
+                } else if (act == 4) ime_open("Search the site", "", 0, IME_SEARCH, NULL, 0);
                 else { int ci = vis[vi]; dl_queue_items(&ci, 1); }
             }
             p = 0;
@@ -1013,7 +1017,8 @@ int main(void)
                         strncmp(chans.items[vis[sel]].url, "ia-more:", 8) ? vis[sel] : -1;
             int ek = state == ST_CHANNELS ? edit_possible() : 0;
             int my_ci = state == ST_CHANNELS && section == SEC_LIVE && !in_episodes && focus == 1 && nvis > 0 && sel < nvis &&
-                        chans.items[vis[sel]].kind == CH_LIVE && cur_src >= 0 && cur_src < nsources && sources[cur_src].type != SRC_STREAM ? vis[sel] : -1;
+                        chans.items[vis[sel]].kind == CH_LIVE && cur_src >= 0 && cur_src < nsources && sources[cur_src].type != SRC_STREAM &&
+                        !web_row(&chans.items[vis[sel]]) ? vis[sel] : -1;
             /* 1.3.1: a single film link on the home screen: Download */
             int dl_si = state == ST_SOURCES && !dl_open && !dev_open && nsources && sources[src_at(sel)].type == SRC_STREAM && !sources[src_at(sel)].auto_added &&
                         iptv_is_film_url(sources[src_at(sel)].url) && !iptv_is_local_path(sources[src_at(sel)].url) ? src_at(sel) : -1;
@@ -1254,7 +1259,7 @@ int main(void)
                 if (p & SCE_CTRL_CROSS) {
                     recent_open = 0;
                     if (recent_sel == 0)
-                        ime_open((!vod && cur_src >= 0 && cur_src < nsources && sources[cur_src].type == SRC_ARCHIVE) ? "Search the archive" : !vod || in_episodes ? "Search channels" : section == SEC_FILMS ? "Search every film" : "Search every series",
+                        ime_open(web_can_search() ? "Search the site" : (!vod && cur_src >= 0 && cur_src < nsources && sources[cur_src].type == SRC_ARCHIVE) ? "Search the archive" : !vod || in_episodes ? "Search channels" : section == SEC_FILMS ? "Search every film" : "Search every series",
                                  search_q, 0, IME_SEARCH, NULL, 0);
                     else { char q[64]; snprintf(q, sizeof q, "%s", recent_q[recent_sel - 1]); search_submit(q); }
                 }
@@ -1315,6 +1320,7 @@ int main(void)
                 }
                 else if (p & SCE_CTRL_CIRCLE) {
                     if (searching) clear_search();          /* first O leaves the search */
+                    else if (web_back()) { }                /* 1.2.8: the page before */
                     else if (in_episodes) leave_episodes();
                     else if (ngroups > 1 || vod) focus = 0;
                     else { state = ST_SOURCES; sel = src_disp(cur_src); scroll = 0; }
@@ -1350,7 +1356,7 @@ int main(void)
             if (state == ST_CHANNELS && !job_active && (p & SCE_CTRL_SQUARE) && (!vod || !in_episodes || nvis || searching) &&
                 (recent_load(), nrecent > 0)) { recent_open = 1; recent_sel = 0; }   /* 1.5: the last searches first */
             else if (state == ST_CHANNELS && !job_active && (p & SCE_CTRL_SQUARE) && (!vod || !in_episodes || nvis || searching))   /* 0.8.0: films everywhere */
-                ime_open((!vod && cur_src >= 0 && cur_src < nsources && sources[cur_src].type == SRC_ARCHIVE) ? "Search the archive" : !vod || in_episodes ? "Search channels" : section == SEC_FILMS ? "Search every film" : "Search every series",
+                ime_open(web_can_search() ? "Search the site" : (!vod && cur_src >= 0 && cur_src < nsources && sources[cur_src].type == SRC_ARCHIVE) ? "Search the archive" : !vod || in_episodes ? "Search channels" : section == SEC_FILMS ? "Search every film" : "Search every series",
                          search_q, 0, IME_SEARCH, NULL, 0);
             if (state == ST_CHANNELS && !job_active && (p & SCE_CTRL_SELECT)) { menu_open = 1; menu_sel = 0; }   /* the menu */
             if (state == ST_CHANNELS && !job_active && (p & SCE_CTRL_START)) {   /* 0.5.0: favourite channel */
@@ -1681,6 +1687,7 @@ int main(void)
                     if (vod_fav_stale && section != SEC_LIVE && !in_episodes) vod_fav_changed();   /* 0.6.0 */
                     if (back_to >= 1 && section == SEC_LIVE) guide_show(1, play_vis < nvis ? play_vis : 0);
                     if (back_to == 2 && section == SEC_LIVE) chan_guide_show(play_vis < nvis ? play_vis : 0, 1);
+                    if (web_single && !back_to) web_back();  /* 1.2.8: from the page's video to the list it was chosen in */
                     draw_channels();
                 }
                 else { sel = src_disp(cur_src); draw_sources(); }   /* (a single stream: its row, also after START) */
@@ -1838,6 +1845,8 @@ int main(void)
                 int next = (p & SCE_CTRL_DOWN) ? 1 : (p & SCE_CTRL_UP) ? -1 : 0;
                 if (arch_on && next) { arch_step(next); next = 0; film = film_playing(); fs = play_mode == 2 ? tsp_status() : NULL; }   /* 0.8.0: programmes */
                 int target = next && zap ? (play_vis + nvis + next) % nvis : -1;
+                for (int k = 0; k < nvis && target >= 0 && web_row(&chans.items[vis[target]]); k++) target = (target + nvis + next) % nvis;   /* 1.2.8: (not a page's row) */
+                if (target == play_vis) target = -1;
                 if ((p & SCE_CTRL_LTRIGGER) && zap) {         /* 0.4.0: L goes back to the channel before */
                     target = prev_visible();
                     if (target < 0) {

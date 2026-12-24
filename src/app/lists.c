@@ -814,6 +814,7 @@ static int fav_toggle_channel(int ci)
 {
     if (section != SEC_LIVE || in_episodes || ci < 0 || ci >= chans.count || cur_src < 0 || cur_src >= nsources) return -1;
     const Channel *c = &chans.items[ci];
+    if (!strncmp(c->url, "web:", 4) || !strncmp(c->url, "web-", 4)) return -2;   /* 1.2.8: a page, not a video */
     char sk[FAV_SRC_MAX], ck[IPTV_URL_MAX];
     fav_source_key(&sources[cur_src], sk, sizeof sk);
     fav_channel_key(&sources[cur_src], c, ck, sizeof ck);
@@ -829,7 +830,7 @@ static int fav_toggle_channel(int ci)
 
 static const char *fav_note(int r)
 {
-    return T(r == 1 ? "Added to favorites" : r == 0 ? "Removed from favorites" : "The favorites list is full");
+    return T(r == -2 ? "Open the page first: its video can be a favourite" : r == 1 ? "Added to favorites" : r == 0 ? "Removed from favorites" : "The favorites list is full");
 }
 
 /* 0.5.0: Settings > "Clear Recently Watched": every playlist's list goes; returns how many were removed */
