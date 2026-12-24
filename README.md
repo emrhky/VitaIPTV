@@ -158,6 +158,9 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   are (`https://example.com/search?q=%s`). In `sources.txt` it is the fourth field. A page to try it with:
   `https://www.w3schools.com/html/html5_video.asp`. `ux0:data/VitaIPTV/webcheck.txt` lists what the last page gave. **Only for pages whose videos
   you may watch this way.**
+- **PeerTube, feeds, podcasts:** also as a *Web page* playlist: a PeerTube site's address (its home page, a channel, an
+  account, a playlist) lists its videos through the site's open interface, with its search; an RSS / Atom address lists
+  the feed's videos and sound files. Sound files (.mp3, .m4a) have a time line and jumps, as films do.
 - **Search:** Square shows the last five searches first (and *New search...*).
 - **Optional transcoding server** (`tools/vita_iptv_proxy.py`, needs Python 3 and ffmpeg on a PC or an Android
   phone): plays what the Vita cannot - HEVC, interlaced video, 1080p at 50/60 fps - by converting it to 720p
@@ -214,7 +217,7 @@ Kodi style as `link|User-Agent=...&Referer=...`. The app sends them with every r
 | H.264 up to 1920x1080 (see below), AAC, HE-AAC, MP2, MP3 | Above 1080p (4K) |
 | MPEG-2, MPEG-4 Part 2 (DivX / Xvid), DivX 3: in software (above the screen's size at half size when behind) | DivX 3 above SD may stutter |
 | MPEG-TS, HLS, FLV, MKV, MP4, AVI, MPEG-PS (.mpg, .vob), Video CD (.dat) | HEVC / H.265 |
-| Films: MKV, MP4, TS, AVI, MPG / VOB, VCD .dat, FLV files (FLV: from the start, no jumping) | WMV, RealVideo |
+| Films: MKV, MP4, TS, AVI, MPG / VOB, VCD .dat, FLV files (FLV: from the start, no jumping); MP3, M4A sound files | WMV, RealVideo |
 | AC-3 / E-AC-3, DTS, 5.1 / 7.1 AAC, Opus, Vorbis audio (as stereo) | Interlaced broadcasts (576i, 1080i may stutter) |
 | http and https | TrueHD audio (DTS-HD: its DTS core plays) |
 | AES-128 HLS, HLS with fMP4 / CMAF segments (also as parts of one file) | SAMPLE-AES / DRM |

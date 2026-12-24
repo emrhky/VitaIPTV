@@ -596,6 +596,11 @@ static VRun play_vod_url(const char *url, const char *file, int start_ms, double
             tsp_pause(0); pausing = 0;
         }
         const TspStatus *s = tsp_status();
+        if (s->audio_only && s->audio_frames > 4) {        /* 1.2.11: sound only: its time, as the picture's */
+            int pos, d;
+            tsp_vod_pos(&pos, &d);
+            if (v.first_pos < 0) v.first_pos = pos;
+        }
         if (s->slow_network && !r->slow_at) r->slow_at = now_s() - t0;
         if (s->buffering && !r->wait_t0) r->wait_t0 = now_s();
         if (!s->buffering && r->wait_t0) { if (now_s() - r->wait_t0 > r->wait_max) r->wait_max = now_s() - r->wait_t0; r->wait_t0 = 0; }
@@ -666,6 +671,12 @@ int main(int argc, char **argv)
         v = play_vod_url(u, NULL, 7200, 15, 0, 0);
         vshow("https mkv", &v);
         assert(v.r.st.state == TSP_ENDED && v.first_pos >= 6900 && v.first_pos <= 7300 && v.r.changes >= 100);
+        for (int k = 0; k < 2 && getenv("HTTPS_KEEP"); k++) {   /* 1.2.11: HLS films over kept connections */
+            snprintf(u, sizeof u, "%s/%s/index.m3u8", getenv("HTTPS_KEEP"), k ? "one" : "hls");
+            v = play_vod_url(u, NULL, 0, 12, 0, 0);
+            vshow("https hls film, kept", &v);
+            assert(v.r.st.state == TSP_ENDED && v.r.changes >= 130 && abs(v.dur - 5000) < 200);
+        }
         puts("all https tests passed");
         if (!getenv("HTTP_BASE")) return 0;
     }
@@ -733,6 +744,7 @@ int main(int argc, char **argv)
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "sw")) goto sw;         /* 1.2.2b */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "pgs")) goto pgs;       /* 1.2.2b */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "fmp4")) goto fmp4;     /* 1.2.2b */
+    if (getenv("ONLY") && !strcmp(getenv("ONLY"), "pod")) goto pod;       /* 1.2.11 */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "slots")) goto slots;
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "heaac")) goto heaac;   /* 1.2.5 */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "slow")) goto slow;
@@ -976,6 +988,27 @@ fmp4:
             assert(k == 2 || mock_http_range_requests >= 3);
         }
         if (getenv("ONLY") && !strcmp(getenv("ONLY"), "fmp4")) { printf("fmp4 tests passed\n"); return 0; }
+    }
+pod:
+    {   /* 1.2.11: podcasts: sound files with a length and jumps */
+        static char dir[512], pa[700];
+        snprintf(dir, sizeof dir, "%s", argv[12]);
+        char *sl = strrchr(dir, '/');
+        if (sl) *sl = 0;
+        static const char *const F[] = { "cbr.mp3", "vbr.mp3", "a.m4a" };
+        for (int k = 0; k < 6; k++) {
+            snprintf(pa, sizeof pa, "%s/pod/%s", dir, F[k / 2]);
+            struct stat fs;
+            if (stat(pa, &fs) != 0) { printf("pod: %s missing, skipped\n", pa); continue; }
+            VRun v = play_vod(pa, k & 1 ? 7000 : 0, 16, 0, 0);
+            vshow(F[k / 2], &v);
+            assert(v.r.st.state == TSP_ENDED && v.r.st.audio_only && v.r.st.seekable && abs(v.dur - 12000) < 200);
+            assert(k & 1 ? v.first_pos >= 6500 && v.first_pos <= 7400 : v.first_pos < 500);
+            assert(v.last_pos >= 11000 && v.last_pos <= 12600);
+            unsigned per = k / 2 == 1 ? 38 : k / 2 ? 43 : 38;     /* frames a second */
+            assert(v.r.st.audio_frames >= per * (k & 1 ? 4 : 11) && v.r.st.audio_frames <= per * (k & 1 ? 6 : 13) + 8);
+        }
+        if (getenv("ONLY") && !strcmp(getenv("ONLY"), "pod")) { printf("pod tests passed\n"); return 0; }
     }
 pgs:
     {   /* 1.2.2b: picture subtitles (PGS) in MKV: where and when they are, their colours */

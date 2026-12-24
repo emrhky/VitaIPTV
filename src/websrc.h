@@ -113,6 +113,21 @@ void web_home(const char *url, char *out, size_t cap);   /* "https://host/" of a
 int  web_next_page(const char *html, size_t len, const char *base, char *out, size_t cap);   /* 1 = there is one */
 /* an address made whole against base ("/a.mp4", "//host/a", "../a" ...) */
 void web_resolve(const char *base, const char *rel, char *out, size_t cap);
+/* 1.2.11: the open, documented ways in (no site is known by name; PeerTube is a program that many sites run):
+ * providers' embed addresses, PeerTube's interface, feeds (RSS / Atom, podcasts) */
+int  web_provider(const char *url, char *out, size_t cap);   /* 0 none, 1 out = an HLS playlist, 2 out = the provider's data (JSON) */
+int  pt_site(const char *html, size_t len);         /* the page says it is a PeerTube site's */
+int  pt_api(const char *url, char *out, size_t cap);         /* a page's address there: 0 none, 1 out = its list's, 2 out = its video's */
+int  pt_search(const char *url, char *out, size_t cap);      /* the search's, with "%s" */
+int  pt_is_list(const char *json, size_t len);
+int  pt_list(const char *json, size_t len, const char *url, WebCard *out, int max, char *next, size_t ncap);   /* how many; next "" = the end */
+int  pt_video(const char *json, size_t len, const char *url, WebScan *s);       /* 1 = its video is in s */
+void pt_captions(const char *json, size_t len, const char *url, WebScan *s);
+typedef struct { char url[IPTV_URL_MAX], title[IPTV_NAME_MAX], img[IPTV_URL_MAX], plot[400], date[24]; int kind, dur_s; } WebFeedItem;   /* kind: WV_*, 0 = url is a page */
+#define WEB_MAX_FEED 200
+int  web_is_feed(const char *b, size_t len);
+int  web_feed(const char *xml, size_t len, const char *base, WebFeedItem *out, int max, char *title, size_t tcap);   /* how many */
+int  web_feed_link(const char *html, size_t len, const char *base, char *out, size_t cap);   /* 1 = the page names one */
 /* an HLS playlist's problems for the Vita (WH_* bits; 0 = none seen) */
 enum { WH_AES = 1, WH_DRM = 2, WH_HEVC = 4, WH_FMP4 = 8, WH_MASTER = 16, WH_VOD = 32 };
 int  web_hls_check(const char *m3u8, size_t len);

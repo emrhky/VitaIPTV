@@ -107,6 +107,15 @@ os.makedirs(f"{T}/fmp4", exist_ok=True)
 sh(f"ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 6 "
    f"-c:v libx264 -bf 2 -g 25 -pix_fmt yuv420p -c:a aac -ac 2 -f hls -hls_segment_type fmp4 -hls_time 2 -hls_playlist_type vod "
    f"-hls_fmp4_init_filename init.mp4 -hls_segment_filename {T}/fmp4/s%03d.m4s {T}/fmp4/index.m3u8")
+# 1.2.11: podcasts: MP3 (one bit rate after a tag with a picture; VBR with its table) and M4A
+SND = "-f lavfi -i sine=frequency=440:sample_rate=44100 -t 12"
+os.makedirs(f"{T}/pod", exist_ok=True)
+sh(f"ffmpeg -loglevel error -y {SND} -ac 2 -c:a libmp3lame -b:a 64k -write_xing 0 -id3v2_version 0 {T}/pod/raw.mp3")
+if not os.path.exists(f"{T}/pod/cbr.mp3"):
+    n = 700001
+    open(f"{T}/pod/cbr.mp3", "wb").write(b"ID3\x04\0\0" + bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127]) + (b"APIC\xff\xfb\x90\x00" * 90000)[:n] + open(f"{T}/pod/raw.mp3", "rb").read())
+sh(f"ffmpeg -loglevel error -y -f lavfi -i 'aevalsrc=if(lt(t\\,6)\\,0\\,0.5*random(0)):s=22050:d=12' -ac 1 -c:a libmp3lame -q:a 4 {T}/pod/vbr.mp3")
+sh(f"ffmpeg -loglevel error -y {SND} -ac 2 -c:a aac -movflags +faststart {T}/pod/a.m4a")
 # 1.2.10: the same as parts of one file (#EXT-X-BYTERANGE, as PeerTube gives its films)
 os.makedirs(f"{T}/fmp4one", exist_ok=True)
 sh(f"ffmpeg -loglevel error -y -i {T}/fmp4/index.m3u8 -c copy -f hls -hls_segment_type fmp4 -hls_flags single_file -hls_time 2 -hls_playlist_type vod "

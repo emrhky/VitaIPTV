@@ -10,6 +10,19 @@ static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t
 static uint64_t be64(const uint8_t *p) { return (uint64_t)be32(p) << 32 | be32(p + 4); }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 
+/* 1.2.11: an MPEG audio frame's header at b (Layer III): its length in bytes, 0 = none. f: its data */
+int mp3_frame(const uint8_t *b, size_t n, Mp3Frame *f)
+{
+    static const short BR[2][15] = { { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 }, { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 } };
+    static const int SR[3] = { 44100, 48000, 32000 };
+    if (n < 4 || b[0] != 0xFF || (b[1] & 0xE0) != 0xE0) return 0;
+    int ver = b[1] >> 3 & 3, layer = b[1] >> 1 & 3, bi = b[2] >> 4, si = b[2] >> 2 & 3;
+    if (ver == 1 || layer != 1 || bi == 0 || bi == 15 || si == 3) return 0;
+    int low = ver != 3, rate = SR[si] >> (ver == 3 ? 0 : ver == 2 ? 1 : 2), br = BR[low][bi], spf = low ? 576 : 1152;
+    if (f) { f->rate = rate; f->kbps = br; f->samples = spf; f->mono = (b[3] >> 6) == 3; f->low = low; }
+    return spf / 8 * br * 1000 / rate + (b[2] >> 1 & 1);
+}
+
 int vod_container(const uint8_t *b, size_t n)
 {
     if (n >= 4 && b[0] == 0x1A && b[1] == 0x45 && b[2] == 0xDF && b[3] == 0xA3) return VOD_MKV;
@@ -19,8 +32,13 @@ int vod_container(const uint8_t *b, size_t n)
                    !memcmp(b + 4, "free", 4) || !memcmp(b + 4, "wide", 4) || !memcmp(b + 4, "skip", 4))) return VOD_MP4;
     if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "CDXA", 4)) return VOD_PS;   /* 1.2.4l: Video CD (.dat) */
     if (n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0xBA) return VOD_PS;     /* 1.2.4l: .mpg / .vob */
+    if (n >= 10 && !memcmp(b, "ID3", 3) && b[3] < 0xFF && b[4] < 0xFF) return VOD_MP3;   /* 1.2.11: podcasts */
     for (size_t k = 0; k < 188 && k + 2 * 188 < n; k++)
         if (b[k] == 0x47 && b[k + 188] == 0x47 && b[k + 376] == 0x47) return VOD_TS;
+    if (mp3_frame(b, n, NULL) > 0) {                         /* two frames, one after the other */
+        int k = mp3_frame(b, n, NULL);
+        if ((size_t)k + 4 <= n && mp3_frame(b + k, n - (size_t)k, NULL) > 0) return VOD_MP3;
+    }
     return VOD_UNKNOWN;
 }
 
@@ -33,6 +51,7 @@ const char *vod_container_name(int c)
     case VOD_TS:  return "MPEG-TS";
     case VOD_AVI: return "AVI";
     case VOD_PS:  return "MPEG-PS";
+    case VOD_MP3: return "MP3";
     default:      return "unknown";
     }
 }

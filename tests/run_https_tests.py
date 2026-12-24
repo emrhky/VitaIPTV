@@ -75,12 +75,22 @@ threading.Thread(target=srv.serve_forever, daemon=True).start()
 # 0.6.0: the same files over plain http:// (through our own socket too)
 psrv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=T))
 threading.Thread(target=psrv.serve_forever, daemon=True).start()
+# 1.2.11: a server that keeps its connections open: an HLS film's requests go over a few of them
+CONNS = []
+class Keep(Quiet):
+    protocol_version = "HTTP/1.1"
+    def setup(self): CONNS.append(0); super().setup()
+    def do_GET(self): CONNS[-1] += 1; super().do_GET()
+ksrv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Keep, directory=T)); ksrv.daemon_threads = True
+ksrv.socket = ctx.wrap_socket(ksrv.socket, server_side=True)
+threading.Thread(target=ksrv.serve_forever, daemon=True).start()
 M = f"{ROOT}/tests/mock_rt"
 sh(f"gcc -O1 -g -fsanitize=address,undefined -Wall -Wextra -pthread {MCF} -DSTALL_US=1500000ULL -I{ROOT}/src -I{M} "
    f"{ROOT}/tests/test_tsplayer.c {ROOT}/src/tsplayer.c {ROOT}/src/spsfix.c {ROOT}/src/tsdemux.c {ROOT}/src/mkvdemux.c {ROOT}/src/flvdemux.c {ROOT}/src/mpadec.c {ROOT}/src/a52dec.c {ROOT}/src/audiofx.c {ROOT}/src/aac51.c {ROOT}/src/vsurr.c {ROOT}/src/hls.c {ROOT}/src/hlsaes.c {ROOT}/src/swvdec.c {ROOT}/src/avidemux.c {ROOT}/src/psdemux.c {ROOT}/src/pgs.c "
    f"{ROOT}/src/curlio.c {ROOT}/src/vod.c {ROOT}/src/srt.c {M}/mock_rt.c {MLIB} -lm -o {T}/test_https")
 env = dict(os.environ, HTTPS_BASE=f"https://127.0.0.1:{srv.server_address[1]}",
-           HTTP_BASE=f"http://127.0.0.1:{psrv.server_address[1]}")
+           HTTPS_KEEP=f"https://127.0.0.1:{ksrv.server_address[1]}", HTTP_BASE=f"http://127.0.0.1:{psrv.server_address[1]}")
 r = subprocess.run([f"{T}/test_https"], capture_output=True, text=True, env=env, timeout=300)
 print(r.stdout); print(r.stderr[-3000:])
-sys.exit(r.returncode)
+print(f"HLS film over kept connections: {sum(CONNS)} requests, {len(CONNS)} connections")
+sys.exit(r.returncode or not (sum(CONNS) >= 10 and len(CONNS) <= 4))

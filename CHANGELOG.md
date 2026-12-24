@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.11 (test)
+- **PeerTube sites** (and their channels, accounts, playlists and search) are read through the open interface every
+  PeerTube site has, without running their scripts: the list, *Next page*, *Search the site*, a video with its subtitles.
+- **Feeds and podcasts**: a *Web page* playlist can be an RSS / Atom address: its videos and sound files are listed with
+  date, length and description; an item without a file leads to its page. A page that names a feed gets a row for it; a
+  page with nothing else shows the feed.
+- **Sound files** (.mp3, .m4a) play with a time line, pause, jumps and "go on from where it was".
+- **Video providers** in a page's player are opened by the playlist address their documents give: Cloudflare Stream, Mux,
+  JW Player, Wistia, Kaltura, api.video. Only open videos: one its owner locked stays locked.
+- **HLS films** open sooner: their requests go over a connection that stays open (one for each before).
+- A page whose scripts never rest ends when its list stands (looked at every 2 s).
+- A page's sound player (`<audio>`), and the subtitles named to a JavaScript player, are found.
+
 ## 1.2.10 (test)
 - **HLS made of parts of one file** (`#EXT-X-BYTERANGE`, as PeerTube gives its films) plays, with jumps; also from a
   server that sends the whole file each time.

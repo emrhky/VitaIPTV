@@ -212,6 +212,7 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     PsDemux *ps;                        /* 1.2.4l: ... or an MPEG program stream / Video CD file (into dmx as TS) */
     /* films and episodes (files that can be paused and searched) */
     VodChapter *ch;                     /* 1.2.6: the film's chapters (set once, before st.ch_n) */
+    int64_t apos_last;                  /* 1.2.11: the sound's last known time + 1 (sound only; 0: none yet) */
     int vod, vod_start_ms, vod_norange, vod_last_status;
     int vod_file;                       /* 1.3: a film on the memory card (vod_get reads the file, a range = a seek) */
     uint64_t file_total;                /* 1.3.2: > the file's size: it is still being downloaded to this size */
@@ -4724,7 +4725,17 @@ static int hls_get_once(Tsp *t, const char *url, char *out, size_t cap, uint8_t 
         if (out && loc) { rq.final_url = loc; rq.final_cap = lcap; }
         if (t->rg_len) { rq.range = 1; rq.range_from = t->rg_from; rq.range_to = t->rg_from + t->rg_len - 1; }   /* 1.2.10 */
         char err[96];
+        /* 1.2.11: a film's playlists and parts over the connection the last one left open (a new one for each: on the
+         * device 3.6 s until the first picture data, and small parts at a third of the line's speed) */
+        CioKeep *kp = t->vod ? __sync_lock_test_and_set(&t->vod_keep, NULL) : NULL;
+        if (t->vod && !kp) kp = cio_keep_new();
+        rq.keep = kp;
         int r = cio_get(&rq, status, err, sizeof err);
+        if (kp) {
+            if (cio_keep_reused(kp) && !t->vod_kept_logged++) plog("tsp: HLS: the next request over the kept connection");
+            CioKeep *old = __sync_lock_test_and_set(&t->vod_keep, kp);
+            if (old) cio_keep_free(old);
+        }
         note_robot(t, *status, err);                         /* 1.2.4z */
         if (out) out[h.total] = 0;
         if (r < 0 && r != -2 && !h.total && cio_http_failed(t, url, *status, err)) goto system_http;
@@ -5912,6 +5923,19 @@ static void read_vod(Tsp *t, uint8_t *buf)
         plog("tsp: %s: %d s, video %s, sound %s, start at %d s (byte %llu)", L.cdxa ? "Video CD file (CDXA sectors)" : L.mpeg2 ? "MPEG-2 program stream" : "MPEG-1 program stream",
              t->st.dur_ms / 1000, L.video_id ? "MPEG-1/2" : "none",
              L.audio_id == 0xBD ? "AC-3" : L.audio_id ? "MPEG audio" : "none", (int)(at / 1000), (unsigned long long)off);
+    } else if (kind == VOD_MP3) {                           /* 1.2.11: a podcast: sound only, with jumps */
+        PsLayout L;
+        if (mp3_layout(vio_read, &io, t->vod_total, &L) != 0) {
+            free(io.win);
+            if (!stopping(t)) set_error_kind(t, TSP_ERRK_FORMAT, "%s", "Unknown file type");
+            return;
+        }
+        mp3_seek(&L, start, &off, &at);
+        L.start_ms = at;
+        if (!(t->ps = ps_create(&L, t->dmx))) { free(io.win); set_error(t, "Out of memory"); return; }
+        t->vod_base = 0;
+        t->st.dur_ms = (int)L.duration_ms;
+        plog("tsp: MP3 file: %d s, %d Hz%s, start at %d s (byte %llu)", t->st.dur_ms / 1000, L.mp3_rate, L.has_toc ? ", with a table for jumps" : "", (int)(at / 1000), (unsigned long long)off);
     } else if (kind == VOD_AVI) {                           /* 1.2.2b */
         TsSink sink = { on_video, on_audio, t, on_sub, on_bsub };
         char err[96];
@@ -6822,7 +6846,10 @@ int tsp_vod_pos(int *pos_ms, int *dur_ms)
     if (t->skip_floor >= 0) p = t->skip_floor;               /* 1.2.4y: a jump ahead in the queues: its point at once */
     else if (t->shown >= 0) p = t->shown_pts;
     sceKernelUnlockMutex(t->lock, 1);
-    if (p < 0 && t->st.audio_only && audio_now(t, now_us(), &a)) p = a;
+    if (p < 0 && t->st.audio_only) {
+        if (audio_now(t, now_us(), &a)) { p = a; t->apos_last = a < 0 ? 1 : a + 1; }
+        else if (t->apos_last > 0) p = t->apos_last - 1;     /* 1.2.11: a wait, a pause, the end: where the sound stopped */
+    }
     if (p < 0) { *pos_ms = t->vod_start_ms; return 1; }
     if (t->vod_stream || t->hls_vod) {                      /* counts from the first picture of the stream (1.2.4s: and of an HLS film's jump) */
         int64_t d = t->vod_first_pts >= 0 ? p - t->vod_first_pts : 0;

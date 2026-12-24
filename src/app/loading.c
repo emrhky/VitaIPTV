@@ -788,6 +788,7 @@ static void web_learn_search(const char *html, size_t len, const char *base)   /
 {
     char t[IPTV_URL_MAX];
     if (web_tmpl[0] || !html) return;
+    if (pt_site(html, len) && pt_search(base, web_tmpl, sizeof web_tmpl)) return;   /* 1.2.11 */
     if (!web_spage[0]) web_search_page(html, len, base, web_spage, sizeof web_spage);   /* 1.2.10 */
     int k = web_search_template(html, len, base, t, sizeof t);
     if (k == 1) snprintf(web_tmpl, sizeof web_tmpl, "%s", t);
@@ -822,6 +823,12 @@ static int web_links_of(const char *url, const char *referer, const char *words,
     int n = 0;
     next[0] = 0;
     if (web_fetch(url, referer, &m, at, cap, rf, err, errsz) != 0) { *robot |= !strcmp(err, CIO_CHECK_MSG); free(m.buf); return 0; }
+    if (strstr(url, "/api/v1/") && m.buf && pt_is_list(m.buf, m.len)) {   /* 1.2.11: PeerTube's answer (a list, the search, the next part) */
+        n = pt_list(m.buf, m.len, url, cd, WEB_MAX_CARDS, next, IPTV_URL_MAX);
+        if (rf) fprintf(rf, "PeerTube's list: %d videos%s\n", n, next[0] ? ", more after them" : "");
+        free(m.buf);
+        return n;
+    }
     n = web_cards(m.buf, m.len, at, cd, WEB_MAX_CARDS);
     if (!web_next_page(m.buf, m.len, at, next, IPTV_URL_MAX)) next[0] = 0;
     int check = n < 3 && cio_check_page(m.buf, m.len);
@@ -888,6 +895,7 @@ static int web_search_site(const Source *s, const char *words, FILE *rf, WebCard
         if (rf) fprintf(rf, "search address: %s\n", url);
         n = web_links_of(url, web_at, words, rf, cd, at, cap, next, robot, err, errsz);
         if (n && web_hits(cd, n, words)) return n;
+        if (strstr(url, "/api/v1/search/") && !err[0]) return n;   /* 1.2.11: (its answer is the site's own) */
     }
     if (own || *robot || net_cancel || !settings.web_js || !js_web_available()) return n;
     WebCard *c2 = malloc(sizeof *c2 * WEB_MAX_CARDS);
@@ -974,6 +982,48 @@ static int web_page_links(const Source *s, int what, const char *from_page, FILE
     return 0;
 }
 
+/* 1.2.11: a PeerTube page / player: its video from the site's interface, with its subtitles. 1 = sc has it */
+static int web_pt_video(WebScan *sc, const char *page, const char *referer, FILE *rf)
+{
+    char api[IPTV_URL_MAX], base[IPTV_URL_MAX], e[160] = "", cap[IPTV_URL_MAX + 12];
+    if (pt_api(page, api, sizeof api) != 2) return 0;
+    Mem m;
+    int ok = web_fetch(api, referer, &m, base, sizeof base, rf, e, sizeof e) == 0 && m.buf && pt_video(m.buf, m.len, api, sc);
+    free(m.buf);
+    if (rf) fprintf(rf, "PeerTube's video data: %s\n", ok ? "found" : "nothing to play in it");
+    if (ok && !net_cancel) {
+        snprintf(cap, sizeof cap, "%s/captions", api);
+        if (web_fetch(cap, referer, &m, base, sizeof base, rf, e, sizeof e) == 0 && m.buf) pt_captions(m.buf, m.len, api, sc);
+        free(m.buf);
+    }
+    return ok;
+}
+/* 1.2.11: a feed's items: the ones with a file play at once, the others lead to their pages. How many */
+static int web_feed_rows(const Source *s, const char *b, size_t len, const char *base, FILE *rf, ChannelList *out)
+{
+    WebFeedItem *it = malloc(sizeof *it * WEB_MAX_FEED);
+    char title[IPTV_NAME_MAX] = "";
+    int n = it ? web_feed(b, len, base, it, WEB_MAX_FEED, title, sizeof title) : 0, files = 0;
+    if (rf) fprintf(rf, "a feed: '%s', %d items\n", title, n);
+    for (int i = 0; i < n; i++) {
+        if (!it[i].kind) { web_add_row(out, title[0] ? title : s->name, it[i].title, "web:", it[i].url, it[i].img); continue; }
+        Channel c;
+        char d[24] = "", y[460];
+        memset(&c, 0, sizeof c);
+        snprintf(c.name, sizeof c.name, "%s", it[i].title);
+        snprintf(c.group, sizeof c.group, "%s", title[0] ? title : s->name);
+        web_with_headers(it[i].url, base, c.url, sizeof c.url);
+        c.kind = it[i].kind == WV_FILE ? CH_FILM : CH_LIVE;
+        if (it[i].dur_s >= 60) snprintf(d, sizeof d, "%d min", it[i].dur_s / 60);
+        snprintf(y, sizeof y, "%s%s%s%s%s", it[i].date, it[i].date[0] && d[0] ? " \xC2\xB7 " : "", d, it[i].date[0] || d[0] ? " \xC2\xB7 " : "", it[i].plot);
+        const char *vals[2] = { it[i].img, y };
+        if (channel_list_add(out, &c, "pd", vals, 420) == 0) files++;
+    }
+    free(it);
+    if (rf) fprintf(rf, "result: %d rows, %d of them play\n", out->count, files);
+    return out->count;
+}
+
 /* a page (pu): its videos; without one, its links. from_page: the page whose row led here (NULL = the playlist itself);
  * force: its scripts run even if it has enough links as it is */
 static int web_page_videos(const Source *s, const char *pu, const char *from_page, int force, FILE *rf, ChannelList *out, char *err, size_t errsz, char *note, size_t notesz)
@@ -984,10 +1034,16 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
     if (rf) fprintf(rf, "page: %s\n", pu);
     Mem m = {0};
     char herr[160] = "", base[IPTV_URL_MAX] = "";
+    int direct = 0;                                          /* 1.2.11: a row of a PeerTube site's list: its video's data at once */
+    if (from_page && !force && web_tmpl[0] && strstr(web_tmpl, "/api/v1/search/")) {
+        char h[IPTV_URL_MAX];
+        web_home(pu, h, sizeof h);
+        if (!strncmp(web_tmpl, h, strlen(h))) direct = web_pt_video(sc, pu, from_page, rf);
+    }
     http_final = base;                                       /* 1.2.1: links are relative to the address that answered */
     http_final_cap = sizeof base;                            /* (archive.org/download/ID -> .../ID/ : its files) */
     http_referer = from_page && from_page[0] ? from_page : NULL;   /* 1.2.8 */
-    int rc = http_get(pu, cred ? s->user : NULL, cred ? s->pass : NULL, &m, herr, sizeof herr);
+    int rc = direct ? 0 : http_get(pu, cred ? s->user : NULL, cred ? s->pass : NULL, &m, herr, sizeof herr);
     http_referer = NULL;
     http_final = NULL;
     if (!base[0]) snprintf(base, sizeof base, "%s", pu);
@@ -999,13 +1055,43 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         if (last && !strchr(last, '.') && !strchr(last, '?') && strlen(base) + 1 < sizeof base) strcat(base, "/");
     }
     sc->max_depth = 2;                                       /* 1.2.4y: a player page inside an embed page too */
-    if (rc == 0) web_scan(m.buf, m.len, base, sc);
+    if (rc == 0 && !direct && m.buf && web_is_feed(m.buf, m.len)) {   /* 1.2.11: a feed: its items */
+        int n = web_feed_rows(s, m.buf, m.len, base, rf, out);
+        free(m.buf);
+        free(sc);
+        if (!n) { snprintf(err, errsz, "Nothing to play in this feed"); return -1; }
+        snprintf(web_at, sizeof web_at, "%s", base);
+        plog("web: %s: a feed, %d rows", pu, n);
+        return 0;
+    }
+    int pt = rc == 0 && !direct && m.buf && !force ? pt_site(m.buf, m.len) : 0;   /* 1.2.11: PeerTube: through its interface, without its scripts */
+    if (pt) {
+        char api[IPTV_URL_MAX], next[IPTV_URL_MAX], at[IPTV_URL_MAX];
+        int k = pt_api(base, api, sizeof api), rob = 0;
+        if (rf) fprintf(rf, "a PeerTube site: %s\n", k ? api : "a page without videos");
+        if (k == 2) direct = web_pt_video(sc, base, base, rf);
+        WebCard *cd = k == 1 ? malloc(sizeof *cd * WEB_MAX_CARDS) : NULL;
+        int n = cd ? web_links_of(api, base, NULL, rf, cd, at, sizeof at, next, &rob, err, errsz) : 0;
+        err[0] = 0;
+        if (n) {
+            web_learn_search(m.buf, m.len, base);
+            web_put(out, s->name, cd, n, NULL, next[0] ? next : NULL, NULL);
+            snprintf(web_at, sizeof web_at, "%s", base);
+            plog("web: %s: PeerTube, %d videos", pu, n);
+        }
+        free(cd);
+        if (n) { free(m.buf); free(sc); return 0; }
+    }
+    if (rc == 0 && !direct) web_scan(m.buf, m.len, base, sc);
+    else if (direct && m.buf) { free(m.buf); memset(&m, 0, sizeof m); }   /* (its video is known) */
+    if (direct && !m.buf && !(m.buf = calloc(1, 1))) rc = -1;
     int robot = rc == 0 ? cio_check_page(m.buf, m.len) : !strcmp(herr, CIO_CHECK_MSG);   /* 1.2.4z */
     if (rf && rc == 0 && robot) fprintf(rf, "robot test: the page has '%s'\n", cio_check_why(m.buf, m.len));   /* 1.2.6 */
     if (rf) fprintf(rf, "answer: %s, %u KB; title '%s'; scripts %d, JavaScript player %d, DRM named %d; %d videos, %d inner pages\n",
                     rc == 0 ? "ok" : herr, (unsigned)(m.len >> 10), sc->title, sc->scripts, sc->js_player, sc->drm, sc->n, sc->nframes);
     WebKeep keep;                                            /* 1.2.8 */
     memset(&keep, 0, sizeof keep);
+    int film = 0;                                            /* 1.2.11: a list, but it names a player / says it is a film's page: its scripts run on */
     int home = 0, held = 0;                                  /* a home page with enough links as it is: its scripts wait for the user's word */
     if (rc == 0) {
         char h[IPTV_URL_MAX];
@@ -1015,6 +1101,7 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         /* 1.2.9: any page that is mostly a list (12 pictures the lists before do not have), unless it names a player or
          * says it is one film's page */
         int pics = force || sc->n ? 0 : web_card_pics(m.buf, m.len, base, from_page != NULL);
+        film = !home && pics >= 12;
         held = pics >= 6 && (home || (pics >= 12 && !sc->js_player && !web_item_page(m.buf, m.len)));
         if (rf) fprintf(rf, "%d pictured links as it is%s\n", pics, held ? ": listed without its scripts" : "");
     }
@@ -1034,7 +1121,7 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         if (k >= sc->nframes) {                              /* (all read) */
             if (!jr || robot || web_has_video(sc) || js_runs >= 5) break;
             if (js_k < 0) {
-                web_js_list = force ? 0 : home ? 6 : 12;     /* 1.2.10: a page that turns out to be a list */
+                web_js_list = force || film ? 0 : home ? 6 : 12;     /* 1.2.10: a page that turns out to be a list */
                 web_js_home = home;
                 web_run_js(sc, m.buf, m.len, base, from_page, rf, jr, &keep, NULL);
                 web_js_list = 0;
@@ -1060,6 +1147,12 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         char fu[IPTV_URL_MAX], fe[160] = "";
         snprintf(fu, sizeof fu, "%s", sc->frames[k]);
         int from = sc->frame_from[k];
+        if (strstr(fu, "/videos/embed/")) {                  /* 1.2.11: a PeerTube site's player: its data (else as any other) */
+            sc->cur_page = k + 1;
+            int ok = web_pt_video(sc, fu, from ? sc->frames[from - 1] : base, rf);
+            sc->cur_page = 0;
+            if (ok) continue;
+        }
         Mem fm = {0};
         int before = sc->n, fbefore = sc->nframes;
         char fbase[IPTV_URL_MAX] = "";
@@ -1166,6 +1259,29 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
                 err[0] = 0;
                 added = nc ? nc : 1;
                 ret = 0;
+            }
+            char feed[IPTV_URL_MAX];                         /* 1.2.11: the page's feed: instead of a poor list, beside a good one */
+            if (!from_page && web_feed_link(keep.html && keep.len ? keep.html : m.buf, keep.html && keep.len ? keep.len : m.len, base, feed, sizeof feed)) {
+                if (ret == 0 && nc >= 3) web_add_row(out, s->name, T("The site's feed (RSS)"), "web:", feed, NULL);
+                else {
+                    Mem f2;
+                    char fb[IPTV_URL_MAX], fe2[160] = "";
+                    ChannelList l2;
+                    memset(&l2, 0, sizeof l2);
+                    int k = web_fetch(feed, base, &f2, fb, sizeof fb, rf, fe2, sizeof fe2) == 0 && web_is_feed(f2.buf, f2.len) ? web_feed_rows(s, f2.buf, f2.len, fb, rf, &l2) : 0;
+                    if (k) {
+                        channel_list_free(out);
+                        *out = l2;
+                        memset(&l2, 0, sizeof l2);
+                        snprintf(web_at, sizeof web_at, "%s", base);
+                        snprintf(note, notesz, "%s", T("No video on the page itself: its feed is listed"));
+                        err[0] = 0;
+                        added = k;
+                        ret = 0;
+                    }
+                    channel_list_free(&l2);
+                    free(f2.buf);
+                }
             }
             if (rf) fprintf(rf, "links: %d%s, %d listed; its search: %s\n", all, from_page ? " with the known ones" : "", ret == 0 ? nc : 0, s->user[0] ? s->user : web_tmpl[0] ? web_tmpl : web_os[0] ? web_os : "not described");
             free(cd);

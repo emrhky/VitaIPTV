@@ -375,8 +375,80 @@ static void site_lists(void)
     assert(web_cards(WP, strlen(WP), "https://films.test/", cards, 1) <= 1);
 }
 
+/* 1.2.11 */
+static int prov(const char *u, const char *want)
+{
+    char o[512] = "";
+    int k = web_provider(u, o, sizeof o);
+    if (want ? strcmp(o, want) : k) { printf("%s -> %d %s\n", u, k, o); return 0; }
+    return want ? k > 0 : 1;
+}
+static void apis(void)
+{
+#define CF "0123456789abcdef0123456789abcdef"
+    assert(prov("https://customer-ab12.cloudflarestream.com/" CF "/iframe?poster=x", "https://customer-ab12.cloudflarestream.com/" CF "/manifest/video.m3u8"));
+    assert(prov("https://iframe.videodelivery.net/" CF, "https://videodelivery.net/" CF "/manifest/video.m3u8"));
+    assert(prov("https://player.mux.com/abcdefghijklmnopqrstuvwxyz?a=1&token=t.k#x", "https://stream.mux.com/abcdefghijklmnopqrstuvwxyz.m3u8?token=t.k"));
+    assert(prov("https://cdn.jwplayer.com/players/AbCd1234-xYz98765.html", "https://cdn.jwplayer.com/v2/media/AbCd1234"));
+    assert(prov("https://cdn.jwplayer.com/libraries/AbCd1234.js", NULL));
+    assert(prov("https://embed.api.video/vod/vi5abc12", "https://vod.api.video/vod/vi5abc12/hls/manifest.m3u8"));
+    assert(prov("https://fast.wistia.net/embed/iframe/abcde12345?x", "https://fast.wistia.com/embed/medias/abcde12345.m3u8") && prov("https://fast.wistia.com/assets/external/E-v1.js", NULL));
+    assert(prov("https://cdnapisec.kaltura.com/p/123/sp/12300/embedIframeJs/uiconf_id/5/partner_id/123?iframeembed=true&entry_id=1_abc2def3",
+                "https://cdnapisec.kaltura.com/p/123/sp/12300/playManifest/entryId/1_abc2def3/format/applehttp/protocol/https/a.m3u8"));
+    assert(prov("https://films.test/players/AbCd1234-x.html", NULL) && prov("https://notkaltura.com/p/1/x?entry_id=1_abc2def3", NULL));
+    static const char TAGS[] = "<mux-player stream-type=x playback-id='abcdefghijklmnopqrstuvwxyz'></mux-player><div class='a wistia_async_abcde12345 b'></div><script src=//cdn.jwplayer.com/players/AbCd1234-xYz98765.js></script>";
+    static WebScan s;
+    web_scan(TAGS, strlen(TAGS), "https://films.test/x", &s);
+    assert(s.n == 2 && s.v[0].kind == WV_HLS && s.nframes == 1 && !strcmp(s.frames[0], "https://cdn.jwplayer.com/v2/media/AbCd1234"));
+    static const char JW[] = "{\"title\":\"T\",\"playlist\":[{\"sources\":[{\"file\":\"https://cdn.jwplayer.com/videos/A-1.mp4\"},{\"file\":\"https://cdn.jwplayer.com/manifests/A.m3u8\"},{\"file\":\"https://cdn.jwplayer.com/videos/A-2.mp4\"}],"
+                             "\"tracks\":[{\"file\":\"https://cdn.jwplayer.com/strips/A-120.vtt\"},{\"file\":\"https://cdn.jwplayer.com/tracks/B.vtt\"}]}]}";
+    memset(&s, 0, sizeof s);
+    web_scan(JW, strlen(JW), "https://cdn.jwplayer.com/v2/media/A", &s);
+    assert(s.n == 1 && s.v[0].kind == WV_HLS && s.nsubs == 1);
+    static const char AU[] = "<audio controls><source src=/a.ogg type=audio/ogg><source src=/a.mp3 type=audio/mpeg></audio>";
+    memset(&s, 0, sizeof s);
+    web_scan(AU, strlen(AU), "https://films.test/x", &s);
+    assert(s.n == 1 && !strcmp(s.v[0].url, "https://films.test/a.mp3") && s.v[0].kind == WV_FILE);
+
+    char o[512];
+    assert(pt_api("https://t.org/", o, sizeof o) == 1 && !strcmp(o, "https://t.org/api/v1/videos?start=0&count=50&sort=-publishedAt&nsfw=false"));
+    assert(pt_api("https://t.org/videos/browse?scope=local&sort=-trending", o, sizeof o) == 1 && strstr(o, "sort=-trending&") && strstr(o, "isLocal=true"));
+    assert(pt_api("https://t.org/a/ali/video-channels", o, sizeof o) == 1 && strstr(o, "/api/v1/accounts/ali/videos?"));
+    assert(pt_api("https://t.org/w/p/xY1?playlistPosition=1", o, sizeof o) == 1 && strstr(o, "/api/v1/video-playlists/xY1/videos?"));
+    assert(pt_api("https://t.org/videos/embed/abc-1?api=1", o, sizeof o) == 2 && !strcmp(o, "https://t.org/api/v1/videos/abc-1"));
+    assert(pt_api("https://t.org/search?search=a%20b&x=1", o, sizeof o) == 1 && strstr(o, "&search=a%20b") && !strstr(o, "x=1"));
+    assert(pt_api("https://t.org/about/instance", o, sizeof o) == 0 && pt_api("https://t.org/w/", o, sizeof o) == 0);
+
+    static const char ATOM[] = "\xEF\xBB\xBF<?xml version='1.0'?><feed xmlns='a'><title>F</title><entry><title type='html'>A &amp;lt;b&amp;gt; c</title><link rel='alternate' href='/p/1'/><published>2026-12-24T10:00:00Z</published></entry>"
+        "<entry><title>V</title><link href='/p/2' /><link rel='enclosure' type='video/mp4' href='/v/2.mp4' /><summary>S</summary></entry>"
+        "<entry><title>Y</title><link rel='alternate' href='https://www.youtube.com/watch?v=x'/></entry></feed>";
+    static const char MED[] = "<rss><channel><title>P</title><image><url>/c.png</url><title>no</title></image><item><title>M</title><media:group><media:content url='/1080.mp4' type='video/mp4' height='1080'/>"
+        "<media:content url='/720.mp4' type='video/mp4' height='720'/><media:content url='/360.mp4' type='video/mp4' height='360'/></media:group><enclosure type='application/x-bittorrent' url='/x.torrent'/></item></channel></rss>";
+    static WebFeedItem f[8];
+    char t[96];
+    assert(web_is_feed(ATOM, strlen(ATOM)) && web_is_feed(MED, strlen(MED)) && !web_is_feed("<!doctype html><html><rss>", 26) && !web_is_feed("", 0));
+    assert(web_feed(ATOM, strlen(ATOM), "https://b.test/f", f, 8, t, sizeof t) == 2 && !strcmp(t, "F"));
+    assert(!f[0].kind && !strcmp(f[0].url, "https://b.test/p/1") && !strcmp(f[0].date, "2026-12-24"));
+    assert(f[1].kind == WV_FILE && !strcmp(f[1].url, "https://b.test/v/2.mp4") && !strcmp(f[1].plot, "S"));
+    assert(web_feed(MED, strlen(MED), "https://b.test/f", f, 8, t, sizeof t) == 1 && !strcmp(f[0].url, "https://b.test/720.mp4") && !strcmp(f[0].img, "https://b.test/c.png"));
+    static const char PL[] = "{\"total\":2,\"data\":[{\"shortUUID\":\"a\",\"name\":\"\\u0130\",\"duration\":3700,\"thumbnailPath\":\"/t\"},{\"uuid\":\"b\",\"name\":\"L\",\"isLive\":true}]}";
+    static WebCard c[4];
+    assert(pt_is_list(PL, strlen(PL)) && pt_list(PL, strlen(PL), "https://t.org/api/v1/videos?start=0&count=2", c, 4, o, sizeof o) == 2 && !o[0] && strstr(c[0].title, "1:01:40") && strstr(c[1].title, "LIVE"));
+    const char *ALL[] = { ATOM, MED, PL, JW, TAGS };
+    for (int i = 0; i < 5; i++) for (size_t k = 0; k <= strlen(ALL[i]); k++) {   /* cut anywhere */
+        char *z = malloc(k + 1);
+        memcpy(z, ALL[i], k); z[k] = 0;
+        web_is_feed(z, k); web_feed(z, k, "https://b.test/", f, 8, t, sizeof t); web_feed_link(z, k, "https://b.test/", o, sizeof o);
+        pt_is_list(z, k); pt_list(z, k, "https://t.org/x?start=0", c, 4, o, sizeof o); pt_site(z, k);
+        memset(&s, 0, sizeof s); pt_video(z, k, "https://t.org/", &s); pt_captions(z, k, "https://t.org/", &s);
+        memset(&s, 0, sizeof s); web_scan(z, k, "https://b.test/", &s);
+        free(z);
+    }
+}
+
 int main(void)
 {
+    apis();
     site_lists();
     multi();
     resolve();

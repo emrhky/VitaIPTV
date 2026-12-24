@@ -19,8 +19,10 @@
 #include <stdint.h>
 #include "tsdemux.h"
 
-enum { VOD_UNKNOWN = 0, VOD_MKV, VOD_MP4, VOD_TS, VOD_AVI, VOD_FLV, VOD_PS };   /* (1.2.4l: PS: MPEG program stream, VCD .dat) */
+enum { VOD_UNKNOWN = 0, VOD_MKV, VOD_MP4, VOD_TS, VOD_AVI, VOD_FLV, VOD_PS, VOD_MP3 };   /* (1.2.4l: PS: MPEG program stream, VCD .dat) */
 
+typedef struct { int rate, kbps, samples, mono, low; } Mp3Frame;   /* 1.2.11 */
+int mp3_frame(const uint8_t *b, size_t n, Mp3Frame *f);
 /* Returns the number of bytes read at off (fewer at the end of the file), or < 0 on error. */
 typedef int (*VodRead)(void *ctx, uint64_t off, uint8_t *buf, size_t len);
 

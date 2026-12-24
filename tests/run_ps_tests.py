@@ -15,7 +15,7 @@ sh(f"ffmpeg -loglevel error -y {SRC.format(s='352x288', a=44100, t=20)} -target 
 open(f"{T}/vcd.dat", "wb").write(cdxa.wrap(open(f"{T}/vcd.mpg", "rb").read()))
 sh(f"ffmpeg -loglevel error -y {SRC.format(s='352x288', a=44100, t=16)} -c:v mpeg1video -b:v 1500k -g 15 -bf 2 -c:a mp2 -b:a 192k -f mpeg {T}/m1.mpg")
 sh(f"ffmpeg -loglevel error -y {SRC.format(s='720x576', a=48000, t=16)} -c:v mpeg2video -b:v 4M -g 12 -bf 2 -c:a ac3 -b:a 192k -f vob {T}/dvd.vob")
-r = subprocess.run(f"gcc -O1 -g -fsanitize=address,undefined -Wall -Wextra -I{ROOT}/src {ROOT}/tests/test_ps.c {ROOT}/src/psdemux.c "
+r = subprocess.run(f"gcc -O1 -g -fsanitize=address,undefined -Wall -Wextra -I{ROOT}/src {ROOT}/tests/test_ps.c {ROOT}/src/psdemux.c {ROOT}/src/vod.c "
                    f"{ROOT}/src/tsdemux.c -o {T}/test_ps", shell=True, capture_output=True, text=True)
 if r.returncode: print(r.stderr[-3000:]); sys.exit(1)
 ok = True

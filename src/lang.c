@@ -72,6 +72,10 @@ static const Pair FIXED[] = {
       "Burada video yok, sayfanın bağlantıları listelendi. (%s)" },
     { "No links on this page",
       "Bu sayfada bağlantı yok" },
+    /* 1.2.11 */
+    { "The site's feed (RSS)", "Sitenin yayın akışı (RSS)" },
+    { "No video on the page itself: its feed is listed", "Sayfanın kendisinde video yok: yayın akışı listelendi" },
+    { "Nothing to play in this feed", "Bu yayın akışında oynatılacak bir şey yok" },
     { "No more pages",
       "Başka sayfa yok" },
     { "No title has these words: the links the site showed",

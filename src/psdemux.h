@@ -24,7 +24,17 @@ typedef struct {
     int mpeg2;                          /* pack headers of MPEG-2 (DVD) rather than MPEG-1 (VCD) */
     int64_t first_pts;                  /* -1 if none */
     int64_t duration_ms;
+    /* 1.2.11: an MP3 file (podcasts): its frames go to the TS demuxer in the same way */
+    int mp3;                            /* 1: it is one */
+    int mp3_rate, mp3_low;              /* what each frame must agree with */
+    uint64_t mp3_bytes;                 /* the sound's bytes from data_off on */
+    int has_toc;
+    uint8_t toc[100];                   /* where each hundredth of the time is (of 256; VBR) */
+    int64_t start_ms;                   /* set before ps_create: the time of the first frame fed */
 } PsLayout;
+
+int  mp3_layout(VodRead rd, void *ctx, uint64_t total, PsLayout *L);   /* 0 = ok */
+void mp3_seek(const PsLayout *L, int64_t target_ms, uint64_t *off, int64_t *at_ms);
 
 /* 1 if the bytes start a program stream or a CDXA file (*cdxa set) */
 int  ps_probe(const uint8_t *b, size_t n, int *cdxa);

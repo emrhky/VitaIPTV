@@ -42,6 +42,8 @@ typedef struct {
     JSValue resolve;                        /* go.resolveModule */
     char *lists[MAX_PLAYLISTS];             /* playlists loaded (what is named in one is not another video) */
     int nlists;
+    int64_t list_at;                        /* 1.2.11: when to look at the list again (0 = not) */
+    int list_seen, list_same, listed;
     int polls;
     int64_t task0;                          /* 1.2.10: the task that runs began (0 = none), the network's time then */
     unsigned task_n0;
@@ -459,6 +461,18 @@ static void jobs(Run *r)
     int k;
     while (!over(r) && (k = JS_ExecutePendingJob(r->rt, &c)) != 0) if (k < 0) note_error(r, "error in a promise");
 }
+static int list_count(Run *r, JSValue go)                    /* the page's pictured links now */
+{
+    int32_t n = 0;
+    JSValue a = JS_NewBool(r->cx, r->cfg->home), f = JS_GetPropertyStr(r->cx, go, "list"), v = JS_Call(r->cx, f, go, 1, (JSValueConst *)&a);
+    if (JS_IsException(v)) note_error(r, "list"); else JS_ToInt32(r->cx, &n, v);
+    JS_FreeValue(r->cx, v);
+    JS_FreeValue(r->cx, f);
+    return n;
+}
+#ifndef LIST_LOOK
+#define LIST_LOOK 2000
+#endif
 /* tasks in their order until none is due before "until" (the page's time, ms). Its time then; -1: it must end */
 static double loop(Run *r, JSValue go, double until)
 {
@@ -467,6 +481,16 @@ static double loop(Run *r, JSValue go, double until)
         jobs(r);
         if (over(r)) return -1;
         if (r->soft && ms_now() > r->soft) return at;
+        /* 1.2.11: the page's own time stands still while its requests and scripts run (on the device 40 s of them after
+         * the list stood): every 2 s of real time: enough links, and the same ones as 2 s ago: it ends */
+        if (r->list_at && ms_now() > r->list_at) {
+            int n = list_count(r, go);
+            r->list_same = n >= r->cfg->list && n == r->list_seen ? r->list_same + 1 : 0;
+            r->listed = r->list_same >= (r->cfg->home || r->cfg->look ? 1 : 2);   /* (another page may still get its player: 4 s) */
+            r->list_seen = n;
+            if (r->listed) return at;
+            r->list_at = ms_now() + LIST_LOOK;
+        }
         /* 1.2.10: what is not used any more goes before the limit is near (by itself QuickJS waits for half as much again:
          * a page of 32 MB failed at 48 with most of it to spare) */
         size_t room = r->limit > r->used ? r->limit - r->used : 0;
@@ -568,16 +592,12 @@ int js_web_run(const char *html, size_t len, const char *url, const JsWebCfg *cf
             }
         }
         int listed = 0, seen = 0, q0 = -1;
+        r->list_at = cfg->list && !cfg->search ? ms_now() + LIST_LOOK : 0;   /* 1.2.11 */
         for (int t = 500; !cfg->search && !listed && t <= (cfg->look ? 8000 : 12000) && at >= 0 && (!out->n || cfg->look); t += 500) {
             at = loop(r, go, t);
+            if (r->listed) { listed = 1; break; }            /* 1.2.11 */
             if (!cfg->list || at < 0) continue;
-            int32_t n = 0;                                   /* 1.2.10: the page is a list, and half a second brought nothing new */
-            a[0] = JS_NewBool(cx, cfg->home);
-            f = JS_GetPropertyStr(cx, go, "list");
-            v = JS_Call(cx, f, go, 1, (JSValueConst *)a);
-            if (JS_IsException(v)) note_error(r, "list"); else JS_ToInt32(cx, &n, v);
-            JS_FreeValue(cx, v);
-            JS_FreeValue(cx, f);
+            int32_t n = list_count(r, go);                   /* 1.2.10: the page is a list, and half a second brought nothing new */
             listed = n >= cfg->list && n == seen && out->requests == q0;
             seen = n;
             q0 = out->requests;

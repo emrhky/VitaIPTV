@@ -1259,7 +1259,9 @@ static void draw_tsp_screen(int osd)
     int vw = 0, vh = 0;
     vita2d_texture *tx = tsp_frame(&vw, &vh);
 
-    if (st && st->audio_only && st->state != TSP_ERROR) {               /* radio */
+    int pod = st && st->audio_only && film_playing();        /* 1.2.11: a podcast: as a film, with its time line */
+    if (pod) osd = 1;
+    if (st && st->audio_only && !pod && st->state != TSP_ERROR) {       /* radio */
         char ai[96], kr[24];
         fmt_rate(kr, sizeof kr, st->audio_rate);
         if (st->audio_msg[0]) snprintf(ai, sizeof ai, "%s", T_msg(st->audio_msg));

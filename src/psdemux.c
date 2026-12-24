@@ -273,6 +273,7 @@ struct PsDemux {
     uint32_t sectors, bad, pes;
     uint8_t pkt[188];
     uint8_t *pesb; size_t pesb_cap;
+    uint64_t mp3_done;                                    /* 1.2.11: samples passed on */
 };
 
 static uint32_t crc32_mpeg(const uint8_t *p, size_t n)
@@ -482,6 +483,97 @@ static void stream_feed(PsDemux *p, const uint8_t *d, size_t n)
     if (p->pb_len > 256 * 1024) { p->pb_len = 0; p->synced = 0; }   /* (a unit that never ends) */
 }
 
+/* ---- 1.2.11: MP3 files ---- */
+static uint32_t be32u(const uint8_t *b) { return (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3]; }
+int mp3_layout(VodRead rd, void *ctx, uint64_t total, PsLayout *L)
+{
+    memset(L, 0, sizeof *L);
+    L->first_pts = -1;
+    enum { N = 16384 };
+    uint8_t *b = malloc(N);
+    if (!b) return -1;
+    uint64_t off = 0;
+    int n = rd(ctx, 0, b, N);
+    for (int k = 0; k < 4 && n >= 10 && !memcmp(b, "ID3", 3); k++) {   /* the tag before the sound (often a picture of 1 MB) */
+        off += 10 + (((uint32_t)(b[6] & 127) << 21) | ((uint32_t)(b[7] & 127) << 14) | ((uint32_t)(b[8] & 127) << 7) | (b[9] & 127)) + (b[5] & 0x10 ? 10 : 0);
+        n = rd(ctx, off, b, N);
+    }
+    int at = -1, fl = 0;
+    Mp3Frame f;
+    for (int i = 0; i + 4 <= n && at < 0; i++) {
+        fl = mp3_frame(b + i, (size_t)(n - i), &f);
+        if (fl > 0 && (i + fl + 4 > n || mp3_frame(b + i + fl, (size_t)(n - i - fl), NULL) > 0)) at = i;
+    }
+    if (at < 0) { free(b); return -1; }
+    L->mp3 = 1;
+    L->audio_id = 0xC0;
+    L->mp3_rate = f.rate;
+    L->mp3_low = f.low;
+    L->data_off = off + (uint64_t)at;
+    L->mp3_bytes = total > L->data_off ? total - L->data_off : 0;
+    const uint8_t *h = b + at;
+    int left = n - at, x = 4 + (f.low ? (f.mono ? 9 : 17) : (f.mono ? 17 : 32));
+    uint32_t frames = 0, bytes = 0;
+    if (left >= x + 120 && (!memcmp(h + x, "Xing", 4) || !memcmp(h + x, "Info", 4))) {
+        uint32_t fl2 = be32u(h + x + 4);
+        const uint8_t *q = h + x + 8;
+        if (fl2 & 1) { frames = be32u(q); q += 4; }
+        if (fl2 & 2) { bytes = be32u(q); q += 4; }
+        if (fl2 & 4) { memcpy(L->toc, q, 100); L->has_toc = !memcmp(h + x, "Xing", 4); }
+    } else if (left >= 60 && !memcmp(h + 36, "VBRI", 4)) { bytes = be32u(h + 46); frames = be32u(h + 50); }
+    if (bytes && (!L->mp3_bytes || bytes < L->mp3_bytes)) L->mp3_bytes = bytes;
+    if (frames) L->duration_ms = (int64_t)frames * f.samples * 1000 / f.rate;
+    else if (f.kbps) L->duration_ms = (int64_t)(L->mp3_bytes * 8 / (uint64_t)f.kbps);
+    free(b);
+    return 0;
+}
+
+void mp3_seek(const PsLayout *L, int64_t target_ms, uint64_t *off, int64_t *at_ms)
+{
+    *off = L->data_off;
+    *at_ms = 0;
+    if (target_ms <= 0 || L->duration_ms <= 0 || !L->mp3_bytes) return;
+    if (target_ms > L->duration_ms) target_ms = L->duration_ms;
+    uint64_t p;
+    if (L->has_toc) {
+        int64_t c = target_ms * 10000 / L->duration_ms;       /* hundredths of a percent */
+        int i = (int)(c / 100), r = (int)(c % 100);
+        if (i > 99) { i = 99; r = 100; }
+        int a = L->toc[i], b = i < 99 ? L->toc[i + 1] : 256;
+        if (b < a) b = a;
+        p = L->mp3_bytes * (uint64_t)(a * 100 + (b - a) * r) / 25600;
+    } else p = (uint64_t)((double)L->mp3_bytes * (double)target_ms / (double)L->duration_ms);
+    *off += p;
+    *at_ms = target_ms;
+}
+
+static void mp3_feed(PsDemux *p, const uint8_t *d, size_t n)
+{
+    if (p->pb_len + n > p->pb_cap) {
+        size_t nc = p->pb_len + n + 65536;
+        uint8_t *nb = realloc(p->pb, nc);
+        if (!nb) return;
+        p->pb = nb;
+        p->pb_cap = nc;
+    }
+    memcpy(p->pb + p->pb_len, d, n);
+    p->pb_len += n;
+    size_t i = 0;
+    while (i + 4 <= p->pb_len) {
+        Mp3Frame f;
+        int fl = mp3_frame(p->pb + i, p->pb_len - i, &f);
+        if (fl <= 0 || f.rate != p->L.mp3_rate || f.low != p->L.mp3_low) { i++; p->synced = 0; continue; }
+        if (i + (size_t)fl + (p->synced ? 0 : 4) > p->pb_len) break;
+        if (!p->synced && mp3_frame(p->pb + i + fl, p->pb_len - i - (size_t)fl, NULL) <= 0) { i++; continue; }   /* (after a jump: not one by chance) */
+        p->synced = 1;
+        put_pes(p, APID, 0xC0, p->pb + i, (size_t)fl, p->L.start_ms * 90 + (int64_t)(p->mp3_done * 90000 / (uint64_t)f.rate), -1);
+        p->mp3_done += (uint64_t)f.samples;
+        i += (size_t)fl;
+    }
+    memmove(p->pb, p->pb + i, p->pb_len - i);
+    p->pb_len -= i;
+}
+
 PsDemux *ps_create(const PsLayout *L, TsDemux *ts)
 {
     PsDemux *p = calloc(1, sizeof *p);
@@ -494,6 +586,7 @@ PsDemux *ps_create(const PsLayout *L, TsDemux *ts)
 
 void ps_feed(PsDemux *p, const uint8_t *d, size_t n)
 {
+    if (p->L.mp3) { mp3_feed(p, d, n); return; }             /* 1.2.11 */
     if (!p->L.cdxa) { stream_feed(p, d, n); return; }
     while (n) {
         size_t k = PS_SECTOR - p->sec_len;
