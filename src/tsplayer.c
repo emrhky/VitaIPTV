@@ -355,6 +355,8 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     int rd_core3;                       /* 1.2.4f: the reader is on the 4th core now */
     int core3_full, rd_core3_off;       /* (found full: back, and not again for this stream) */
     int sw_blend_seen;
+    uint64_t rg_from, rg_len, rg_pos;   /* 1.2.10: the part of a file asked for (rg_len 0 = all); rg_pos: of a whole answer: read so far */
+    uint64_t map_from;                  /* 1.2.10: where the init segment in map_url starts */
     int frag;                           /* 1.2.2b: HLS fMP4: segments gathered whole for t->mp4 (mp4_frag_segment) */
     uint8_t *fbuf;
     size_t flen, fcap;
@@ -4526,7 +4528,25 @@ static void seg_feed(Tsp *t, const uint8_t *d, size_t n)
     else dmx_feed(t, d, n);
 }
 
-typedef struct { Tsp *t; char *out; size_t cap; int total; } HgCtx;
+/* 1.2.10: a part of a file was asked for and the server sent all of it (HTTP 200): only the part is let through.
+ * 1 = the part is over */
+static int rg_cut(Tsp *t, int status, const uint8_t **d, size_t *n)
+{
+    if (!t->rg_len) return 0;
+    if (status != 206) {
+        uint64_t p = t->rg_pos, skip = p < t->rg_from ? t->rg_from - p : 0;
+        t->rg_pos += *n;
+        if (skip >= *n) { *n = 0; return 0; }
+        *d += skip;
+        *n -= (size_t)skip;
+    } else t->rg_pos += *n;
+    uint64_t end = t->rg_from + t->rg_len, at = status != 206 ? t->rg_pos - *n : t->rg_from + t->rg_pos - *n;
+    if (at >= end) { *n = 0; return 1; }
+    if (at + *n > end) *n = (size_t)(end - at);
+    return at + *n >= end;
+}
+
+typedef struct { Tsp *t; char *out; size_t cap; int total; const int *status; } HgCtx;
 
 /* A live playlist longer than the buffer: its oldest segments make room, so the newest ones (the live end)
  * are kept. (Cut at HLS_TEXT_MAX, a playlist listing a whole day kept only its first hours, the player
@@ -4547,6 +4567,8 @@ static int hg_data(void *ctx, const uint8_t *d, size_t n)
     HgCtx *h = ctx;
     Tsp *t = h->t;
     if (stopping(t)) return 1;
+    int whole = rg_cut(t, *h->status, &d, &n);               /* 1.2.10 */
+    if (!n) return whole;
     if (h->out) {
         size_t room = h->cap - 1 - (size_t)h->total;
         if (n > room) {
@@ -4557,14 +4579,14 @@ static int hg_data(void *ctx, const uint8_t *d, size_t n)
         if (lost) n = room;
         memcpy(h->out + h->total, d, n);
         h->total += (int)n;
-        return lost;                                        /* (full and nothing more could go: enough) */
+        return lost || whole;                               /* (full and nothing more could go: enough) */
     }
     h->total += (int)n;
     t->st.bytes += (uint32_t)n;
     seg_feed(t, d, n);
     stats_tick(t);
     check_stall(t);
-    return 0;
+    return whole;
 }
 
 static int hg_stop(void *ctx) { return stopping(((HgCtx *)ctx)->t); }
@@ -4694,11 +4716,13 @@ static int hls_get_once(Tsp *t, const char *url, char *out, size_t cap, uint8_t 
 {
     int tpl = -1, conn = -1, req = -1, n, total = -1;
     *status = 0;
+    t->rg_pos = 0;
     if (via_cio(t, url)) {
-        HgCtx h = { t, out, cap, 0 };
+        HgCtx h = { t, out, cap, 0, status };
         CioRequest rq = { url, NULL, NULL, 10, 15, hg_data, hg_stop, &h };
         rq.ua = t->hdr_ua; rq.referer = t->hdr_ref; rq.jar = t->jar;
         if (out && loc) { rq.final_url = loc; rq.final_cap = lcap; }
+        if (t->rg_len) { rq.range = 1; rq.range_from = t->rg_from; rq.range_to = t->rg_from + t->rg_len - 1; }   /* 1.2.10 */
         char err[96];
         int r = cio_get(&rq, status, err, sizeof err);
         note_robot(t, *status, err);                         /* 1.2.4z */
@@ -4723,6 +4747,12 @@ again:
     req = sceHttpCreateRequestWithURL(conn, SCE_HTTP_METHOD_GET, url, 0);
     if (req < 0) { total = req; goto done; }
     if (t->hdr_ref[0]) sceHttpAddRequestHeader(req, "Referer", t->hdr_ref, SCE_HTTP_HEADER_ADD);
+    if (t->rg_len) {                                        /* 1.2.10 */
+        char rg[64];
+        snprintf(rg, sizeof rg, "bytes=%llu-%llu", (unsigned long long)t->rg_from, (unsigned long long)(t->rg_from + t->rg_len - 1));
+        sceHttpAddRequestHeader(req, "Range", rg, SCE_HTTP_HEADER_ADD);
+        t->rg_pos = 0;
+    }
     sysck_send(req, jar, url);
     set_cur_req(t, req);                                   /* under qlock: tsp_stop sees it, or we see cancel */
     if (stopping(t)) goto done;
@@ -4764,13 +4794,18 @@ again:
         }
         if (n < 0) { if (!total) total = n; break; }
         if (n == 0) break;
-        if (!out) {
-            t->st.bytes += (uint32_t)n;
-            seg_feed(t, buf, (size_t)n);
+        const uint8_t *d = out ? (const uint8_t *)out + total : buf;
+        size_t dn = (size_t)n;
+        int whole = rg_cut(t, *status, &d, &dn);            /* 1.2.10 */
+        if (out && dn && d != (const uint8_t *)out + total) memmove(out + total, d, dn);
+        if (!out && dn) {
+            t->st.bytes += (uint32_t)dn;
+            seg_feed(t, d, dn);
             stats_tick(t);
             check_stall(t);
         }
-        total += n;
+        total += (int)dn;
+        if (whole) break;
     }
     if (out && total >= 0) out[total] = 0;
 done:
@@ -4826,7 +4861,10 @@ static int hls_get_seg(Tsp *t, const HlsSegment *g, const char *url, uint8_t *bu
 {
     t->flen = 0;
     if (t->dmx && !t->mp4) ts_reset_cc(t->dmx);              /* 1.2.4y: each segment's counters on their own */
+    t->rg_from = g->from;                                    /* 1.2.10 */
+    t->rg_len = g->len;
     int r = hls_get_seg_once(t, g, url, buf, status);
+    t->rg_len = 0;
     if (t->frag && r > 0 && *status < 300 && !stopping(t) && t->mp4) mp4_frag_segment(t->mp4, t->fbuf, t->flen);   /* 1.2.2b */
     t->flen = 0;
     return r;
@@ -4998,9 +5036,13 @@ static void alt_fill(Tsp *t, AltAudio *A, int64_t until_ms, uint8_t *buf)
         hls_resolve(A->base, am.seg[idx].uri, am.seg[idx].uri_len, su, sizeof su);
         int dur = am.seg[idx].duration_ms;
         int64_t seq = am.seg[idx].seq;
+        uint64_t rf = am.seg[idx].from, rl = am.seg[idx].len;
         hls_media_free(&am);
+        t->rg_from = rf;                                     /* 1.2.10 */
+        t->rg_len = rl;
         int status = 0, r = hls_get(t, su, (char *)A->seg, ALT_SEG_MAX, buf, &status);
         if ((r <= 0 || status >= 400) && !stopping(t)) { hls_wait(t, 300); r = hls_get(t, su, (char *)A->seg, ALT_SEG_MAX, buf, &status); }
+        t->rg_len = 0;
         if (stopping(t)) return;
         if (r > 0 && status < 400) {
             t->st.bytes += (uint32_t)r;
@@ -5099,18 +5141,17 @@ static void read_hls(Tsp *t, uint8_t *buf)
         HlsMedia m;
         if (hls_parse_media(text, &m) < 0) { set_error_kind(t, TSP_ERRK_FORMAT, "HLS playlist without segments"); goto out; }
         if (m.encrypted) { hls_media_free(&m); set_error_kind(t, TSP_ERRK_FORMAT, "Encrypted HLS stream (SAMPLE-AES / DRM): not supported"); goto out; }
-        if (m.byterange) {                                   /* 1.2.2b */
-            hls_media_free(&m);
-            set_error_kind(t, TSP_ERRK_FORMAT, "HLS in parts of one file (byte ranges): not supported");
-            goto out;
-        }
         if (m.fmp4 && m.map_uri) {                           /* 1.2.2b: fMP4 / CMAF: the init segment, then whole segments */
             char mu[sizeof t->map_url];
             hls_resolve(base, m.map_uri, m.map_uri_len, mu, sizeof mu);
-            if (!t->mp4 || strcmp(mu, t->map_url)) {
+            if (!t->mp4 || strcmp(mu, t->map_url) || t->map_from != m.map_from) {
                 size_t cap = 1024 * 1024;
                 char *ib = malloc(cap);
-                int st = 0, r = ib ? hls_get(t, mu, ib, cap, NULL, &st) : -1;
+                int st = 0;
+                t->rg_from = m.map_from;                     /* 1.2.10: a part of the one file */
+                t->rg_len = m.map_len;
+                int r = ib ? hls_get(t, mu, ib, cap, NULL, &st) : -1;
+                t->rg_len = 0;
                 if (r <= 0 || st >= 300) {
                     free(ib);
                     hls_media_free(&m);
@@ -5126,9 +5167,10 @@ static void read_hls(Tsp *t, uint8_t *buf)
                 t->mp4 = nd;
                 t->frag = 1;
                 snprintf(t->map_url, sizeof t->map_url, "%s", mu);
+                t->map_from = m.map_from;
                 const TsInfo *fi = mp4_info(nd);
-                plog("tsp: HLS with fMP4 segments: video %s %dx%d, sound %s (init %d bytes)", ts_codec_name(fi->video_codec), fi->width, fi->height,
-                     ts_codec_name(fi->audio_codec), r);
+                plog("tsp: HLS with fMP4 segments: video %s %dx%d, sound %s (init %d bytes%s)", ts_codec_name(fi->video_codec), fi->width, fi->height,
+                     ts_codec_name(fi->audio_codec), r, m.byterange ? ", parts of one file" : "");
             }
         } else if (m.fmp4 || (m.nseg && seg_is_mp4(m.seg[0].uri, m.seg[0].uri_len))) {
             hls_media_free(&m);

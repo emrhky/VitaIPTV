@@ -385,6 +385,17 @@ int hls_parse_iv(const char *s, uint8_t iv[16])
     return 1;
 }
 
+/* 1.2.10: "length[@offset]"; without an offset: from *next on. Returns the length, 0 = not one */
+static uint64_t byterange(const char *s, uint64_t next, uint64_t *from)
+{
+    char *q;
+    while (*s == ' ') s++;
+    if (!isdigit((unsigned char)*s)) return 0;
+    uint64_t n = strtoull(s, &q, 10);
+    *from = *q == '@' && isdigit((unsigned char)q[1]) ? strtoull(q + 1, NULL, 10) : next;
+    return n && *from + n > *from ? n : 0;
+}
+
 int hls_parse_media(const char *text, HlsMedia *m)
 {
     memset(m, 0, sizeof *m);
@@ -394,6 +405,7 @@ int hls_parse_media(const char *text, HlsMedia *m)
     int aes = 0, has_iv = 0, key_len = 0;                    /* 1.2.2: the key in force (AES-128) */
     const char *key = NULL;
     uint8_t iv[16] = {0};
+    uint64_t r_len = 0, r_from = 0, r_next = 0;              /* 1.2.10: the next segment's part; where the last one ended */
     while (next_line(&p, &s, &e)) {
         if (s == e) continue;
         if (*s == '#') {
@@ -404,9 +416,12 @@ int hls_parse_media(const char *text, HlsMedia *m)
             else if (starts(s, e, "#EXT-X-MAP")) {
                 m->fmp4 = 1;
                 const char *u, *ue;                          /* 1.2.2b: the init segment */
-                if (attr_span(s + 10, e, "URI", &u, &ue) && ue > u && !m->map_uri) { m->map_uri = u; m->map_uri_len = (int)(ue - u); }
-                if (attr_span(s + 10, e, "BYTERANGE", &u, &ue)) m->byterange = 1;
-            } else if (starts(s, e, "#EXT-X-BYTERANGE")) m->byterange = 1;
+                if (attr_span(s + 10, e, "URI", &u, &ue) && ue > u && !m->map_uri) {
+                    m->map_uri = u;
+                    m->map_uri_len = (int)(ue - u);
+                    if (attr_span(s + 10, e, "BYTERANGE", &u, &ue)) { m->byterange = 1; m->map_len = byterange(u, 0, &m->map_from); }
+                }
+            } else if (starts(s, e, "#EXT-X-BYTERANGE:")) { m->byterange = 1; r_len = byterange(s + 17, r_next, &r_from); }
             else if (starts(s, e, "#EXT-X-KEY:")) {
                 char val[64], ivs[48];
                 const char *u, *ue;
@@ -439,6 +454,10 @@ int hls_parse_media(const char *text, HlsMedia *m)
         g->uri = s;
         g->uri_len = (int)(e - s);
         g->discontinuity = disc;
+        g->from = r_len ? r_from : 0;
+        g->len = r_len;
+        r_next = r_len ? r_from + r_len : 0;
+        r_len = 0;
         g->aes = aes;
         g->key_uri = aes ? key : NULL;
         g->key_uri_len = aes ? key_len : 0;

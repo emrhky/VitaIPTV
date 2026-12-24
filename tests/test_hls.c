@@ -115,6 +115,11 @@ int main(void)
     const char *fm = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\na.m4s\n";
     assert(hls_parse_media(fm, &m) == 0 && m.fmp4);
     hls_media_free(&m);
+    /* 1.2.10: parts of one file */
+    const char *br = "#EXTM3U\n#EXT-X-MAP:URI=\"v.mp4\",BYTERANGE=\"800@0\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:1000@800\nv.mp4\n#EXT-X-BYTERANGE:500\n#EXTINF:4,\nv.mp4\n#EXTINF:4,\nw.mp4\n#EXT-X-ENDLIST\n";
+    assert(hls_parse_media(br, &m) == 0 && m.fmp4 && m.byterange && m.map_from == 0 && m.map_len == 800 && m.nseg == 3);
+    assert(m.seg[0].from == 800 && m.seg[0].len == 1000 && m.seg[1].from == 1800 && m.seg[1].len == 500 && m.seg[2].len == 0 && m.seg[2].from == 0);
+    hls_media_free(&m);
     const char *none = "#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:4,\na.ts\n";
     assert(hls_parse_media(none, &m) == 0 && !m.encrypted);
     hls_media_free(&m);

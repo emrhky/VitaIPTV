@@ -45,6 +45,7 @@ static int parse_time(const char **pp)
         if (*p >= '0' && *p <= '9') { v[k] = v[k] * 10 + (*p - '0'); digits++; p++; continue; }
         if (!digits) return -1;
         if (k < 2 && *p == ':') { k++; digits = 0; p++; continue; }
+        if (k == 1 && (*p == '.' || *p == ',')) { v[2] = v[1]; v[1] = v[0]; v[0] = 0; k = 3; digits = 0; p++; continue; }   /* 1.2.10: WebVTT: "01:02.345" */
         if (k == 2 && (*p == ',' || *p == '.')) { k++; digits = 0; p++; continue; }
         break;
     }

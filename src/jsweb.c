@@ -38,11 +38,13 @@ typedef struct {
     int page_private;
     int64_t t0;
     int end;                                /* 0, 1 = time, 2 = stopped, 3 = memory */
-    size_t used, peak, limit, got;
+    size_t used, peak, limit, got, gc_used;
     JSValue resolve;                        /* go.resolveModule */
     char *lists[MAX_PLAYLISTS];             /* playlists loaded (what is named in one is not another video) */
     int nlists;
     int polls;
+    int64_t task0;                          /* 1.2.10: the task that runs began (0 = none), the network's time then */
+    unsigned task_n0;
     int64_t soft;                           /* 1.2.9: loop() comes back at this time (0 = never), the page goes on after it */
 } Run;
 #define SLOW_MS 150                         /* 1.2.8: scripts and tasks at least this long are logged */
@@ -100,6 +102,7 @@ static int over(Run *r)
     if (r->end) return 1;
     if (r->cfg->stop && r->cfg->stop(r->cfg->ctx)) r->end = 2;
     else if (ms_now() - r->t0 > (r->cfg->max_ms > 0 ? r->cfg->max_ms : 45000)) r->end = 1;
+    else if (r->cfg->max_task && r->task0 && ms_now() - r->task0 - (r->out->net_ms - r->task_n0) > r->cfg->max_task) { r->end = 1; r->task0 = 0; }   /* 1.2.10 */
     return r->end != 0;
 }
 static int on_interrupt(JSContext *cx, void *o) { (void)cx; return over(o); }
@@ -464,9 +467,16 @@ static double loop(Run *r, JSValue go, double until)
         jobs(r);
         if (over(r)) return -1;
         if (r->soft && ms_now() > r->soft) return at;
+        /* 1.2.10: what is not used any more goes before the limit is near (by itself QuickJS waits for half as much again:
+         * a page of 32 MB failed at 48 with most of it to spare) */
+        size_t room = r->limit > r->used ? r->limit - r->used : 0;
+        if (room < r->used && r->used > r->gc_used + room / 4) { JS_RunGC(r->rt); r->gc_used = r->used; room = r->limit > r->used ? r->limit - r->used : 0; }
+        JS_SetGCThreshold(r->rt, r->used + (room / 2 < r->used / 2 ? room / 2 : r->used / 2) + (1u << 20));
         JSValue a = JS_NewFloat64(r->cx, until), f = JS_GetPropertyStr(r->cx, go, "step");
         int64_t t0 = ms_now();
         unsigned n0 = r->out->net_ms;
+        r->task0 = t0;
+        r->task_n0 = n0;
         int sc0 = r->out->scripts;
         JSValue v = JS_Call(r->cx, f, go, 1, (JSValueConst *)&a);
         JS_FreeValue(r->cx, f);
@@ -557,8 +567,22 @@ int js_web_run(const char *html, size_t len, const char *url, const JsWebCfg *cf
                 }
             }
         }
-        for (int t = 500; !cfg->search && t <= (cfg->look ? 8000 : 12000) && at >= 0 && (!out->n || cfg->look); t += 500) at = loop(r, go, t);
-        for (int k = 0; k < 2 && !cfg->search && !cfg->look && at >= 0 && !out->n && !out->drm; k++) {
+        int listed = 0, seen = 0, q0 = -1;
+        for (int t = 500; !cfg->search && !listed && t <= (cfg->look ? 8000 : 12000) && at >= 0 && (!out->n || cfg->look); t += 500) {
+            at = loop(r, go, t);
+            if (!cfg->list || at < 0) continue;
+            int32_t n = 0;                                   /* 1.2.10: the page is a list, and half a second brought nothing new */
+            a[0] = JS_NewBool(cx, cfg->home);
+            f = JS_GetPropertyStr(cx, go, "list");
+            v = JS_Call(cx, f, go, 1, (JSValueConst *)a);
+            if (JS_IsException(v)) note_error(r, "list"); else JS_ToInt32(cx, &n, v);
+            JS_FreeValue(cx, v);
+            JS_FreeValue(cx, f);
+            listed = n >= cfg->list && n == seen && out->requests == q0;
+            seen = n;
+            q0 = out->requests;
+        }
+        for (int k = 0; k < 2 && !cfg->search && !cfg->look && !listed && at >= 0 && !out->n && !out->drm; k++) {
             int32_t n = 0;
             f = JS_GetPropertyStr(cx, go, "press");
             v = JS_Call(cx, f, go, 0, NULL);
@@ -571,7 +595,8 @@ int js_web_run(const char *html, size_t len, const char *url, const JsWebCfg *cf
             if (!n) break;
         }
         if (out->n && at >= 0 && !cfg->search && !cfg->look) loop(r, go, 1500 + at);
-        out->ended = r->end == 1 ? "time" : r->end == 2 ? "stopped" : r->end == 3 ? "memory" : out->n ? "found" : "finished";
+        out->ended = r->end == 1 ? "time" : r->end == 2 ? "stopped" : r->end == 3 ? "memory" : out->n ? "found" : listed ? "list" : "finished";
+        r->task0 = 0;
         if (r->end != 2) {                                   /* the page as it is now (some time and memory more for it) */
             r->end = 0;
             out->ms = (unsigned)(ms_now() - r->t0);

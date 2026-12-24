@@ -777,6 +777,13 @@ static void add_video(WebScan *s, const char *base, const char *raw, size_t rl, 
     if (strncasecmp(abs, "http://", 7) && strncasecmp(abs, "https://", 8)) return;
     if (strlen(abs) >= IPTV_URL_MAX) return;
     int k = video_kind(abs);
+    size_t pl = strcspn(abs, "?#");
+    if (pl > 4 && (!strncasecmp(abs + pl - 4, ".vtt", 4) || !strncasecmp(abs + pl - 4, ".srt", 4))) {   /* 1.2.10: subtitles (it was listed as a video) */
+        if (s->nsubs >= WEB_MAX_SUBS || ci_str(abs, "thumb") || ci_str(abs, "sprite") || ci_str(abs, "storyboard") || ci_str(abs, "chapter")) return;
+        for (int i = 0; i < s->nsubs; i++) if (!strcmp(s->subs[i], abs)) return;
+        memcpy(s->subs[s->nsubs++], abs, strlen(abs) + 1);
+        return;
+    }
     if (k < 0) { s->skipped_formats++; return; }             /* (1.5.1: WebM / Ogg) */
     if (!k) k = kind_hint;
     if (!k) return;
@@ -838,6 +845,14 @@ static int url_char(char c)
 }
 
 /* 1.2.4y: how deep a page is: 0 the page itself, 1 a frame in it, 2 a frame in that one */
+static int host_in(const char *url, const char *site)         /* the address is of site, or of a host inside it */
+{
+    const char *h = strstr(url, "://");
+    if (!h) return 0;
+    h += 3;
+    size_t n = strcspn(h, "/?#:"), m = strlen(site);
+    return n >= m && !strncasecmp(h + n - m, site, m) && (n == m || h[n - m - 1] == '.');
+}
 static int frame_depth(const WebScan *s, int page)
 {
     int d = 0;
@@ -852,6 +867,11 @@ static int frame_depth(const WebScan *s, int page)
  * left alone: their reason goes to webcheck.txt). */
 void web_add_frame(WebScan *s, const char *full)
 {
+    /* 1.2.10: nothing to find in these: players the app does not play, comments, "like" buttons, statistics */
+    static const char *const YT[] = { "youtube.com", "youtube-nocookie.com", "youtu.be" };
+    static const char *const NO[] = { "facebook.com", "twitter.com", "x.com", "disqus.com", "instagram.com", "googletagmanager.com", "doubleclick.net", "google.com", "gstatic.com", "googlesyndication.com" };
+    for (size_t i = 0; i < sizeof YT / sizeof YT[0]; i++) if (host_in(full, YT[i])) { s->youtube++; return; }
+    for (size_t i = 0; i < sizeof NO / sizeof NO[0]; i++) if (host_in(full, NO[i])) return;
     for (int i = 0; i < s->nframes; i++) if (!strcmp(s->frames[i], full)) return;
     if (s->nframes >= WEB_MAX_FRAMES || strlen(full) >= IPTV_URL_MAX || frame_depth(s, s->cur_page) >= (s->max_depth > 0 ? s->max_depth : 1)) return;
     s->frame_from[s->nframes] = s->cur_page;
@@ -1078,6 +1098,31 @@ int web_item_page(const char *html, size_t len)
     return 0;
 }
 
+/* 1.2.10: the link that says "search": its address ends with that word (/search, /tr/ara/), without a question */
+int web_search_page(const char *html, size_t len, const char *base, char *out, size_t cap)
+{
+    static const char *const W[] = { "search", "ara", "arama", "recherche", "rechercher", "buscar", "busca", "busqueda", "suche", "cerca", "pesquisa", "zoeken", "szukaj" };
+    const char *end = html + len;
+    char a[IPTV_URL_MAX * 2], u[IPTV_URL_MAX * 2], full[IPTV_URL_MAX * 2];
+    for (const char *p = html; (p = ci_find(p, end, "<a")); p += 2) {
+        const char *te = p + 2 < end && isspace((unsigned char)p[2]) ? memchr(p, '>', (size_t)(end - p)) : NULL;
+        if (!te || !tag_attr(p + 1, te, "href", a, sizeof a) || !a[0] || a[0] == '#') continue;
+        unescape_url(a, strlen(a), u, sizeof u);
+        web_resolve(base, u, full, sizeof full);
+        if (strncasecmp(full, "http", 4) || strlen(full) >= cap || !same_site(full, base)) continue;
+        size_t n = strcspn(full, "?#");
+        if (full[n] == '?') continue;
+        full[n] = 0;
+        while (n && full[n - 1] == '/') n--;
+        size_t s = n;
+        while (s && full[s - 1] != '/') s--;
+        if (n - s > 5 && !strncasecmp(full + n - 5, ".html", 5)) n -= 5;
+        else if (n - s > 4 && !strncasecmp(full + n - 4, ".php", 4)) n -= 4;
+        for (size_t i = 0; i < sizeof W / sizeof W[0]; i++)
+            if (strlen(W[i]) == n - s && !strncasecmp(full + s, W[i], n - s)) { memcpy(out, full, strlen(full) + 1); return 1; }
+    }
+    return 0;
+}
 /* a page of the site's own business, or a file: not a card */
 static int not_content(const char *url)
 {

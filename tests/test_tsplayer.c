@@ -683,6 +683,11 @@ int main(int argc, char **argv)
         h = play(u, 12);
         show("http hls (own socket)", &h);
         assert(h.st.state == TSP_ENDED && h.changes >= 130 && h.synced && h.w == 1280 && g_own_http);
+        g_own_http = 0;
+        snprintf(u, sizeof u, "%s/one/index.m3u8", b);          /* 1.2.10 */
+        h = play(u, 12);
+        show("http hls, parts of one file (own socket)", &h);
+        assert(h.st.state == TSP_ENDED && h.changes >= 130 && h.synced && h.w == 1280 && g_own_http);
         snprintf(u, sizeof u, "%s/missing.ts", b);
         h = play(u, 8);
         show("http 404", &h);
@@ -949,6 +954,27 @@ fmp4:
             assert(r.st.state == TSP_ENDED && r.changes >= 140 && r.w == 640 && r.synced && r.nonmono == 0 && r.st.audio_frames > 200 &&
                    r.av_bad * 5 <= r.avn);
         } else printf("fmp4: %s missing, skipped\n", pth[0]);
+        /* 1.2.10: parts of one file: as a stream, as a film from 3 s, and from a server that sends the whole file each time */
+        snprintf(nm[0], 32, "f1/index.m3u8"); snprintf(pth[0], 600, "%s/fmp4one/index.m3u8", dir);
+        snprintf(nm[1], 32, "f1/one.mp4"); snprintf(pth[1], 600, "%s/fmp4one/one.mp4", dir);
+        for (int k = 0; k < 3 && stat(pth[0], &fs0) == 0; k++) {
+            mock_http_reset();
+            for (int i = 0; i < 2; i++) { mock_http_map[i][0] = nm[i]; mock_http_map[i][1] = pth[i]; }
+            mock_http_no_ranges = k == 2;
+            mock_http_range_requests = 0;
+            if (k != 1) r = play("http://example.invalid/f1/index.m3u8", 12);
+            else {
+                VRun v = play_vod_url("http://example.invalid/f1/index.m3u8", NULL, 3000, 12, 0, 0);
+                vshow("hls parts of one file, film from 3 s", &v);
+                assert(v.r.st.seekable && abs(v.dur - 6000) < 200 && v.first_pos >= 1900 && v.first_pos <= 3100);
+                r = v.r;
+            }
+            show(k == 2 ? "hls parts of one file, no ranges" : "hls parts of one file", &r);
+            mock_http_no_ranges = 0;
+            for (int i = 0; i < 2; i++) mock_http_map[i][0] = NULL;
+            assert(r.st.state == TSP_ENDED && r.changes >= (k == 1 ? 90 : 140) && r.w == 640 && r.nonmono == 0 && r.st.audio_frames > (k == 1 ? 120 : 200) && r.av_bad * 5 <= r.avn);
+            assert(k == 2 || mock_http_range_requests >= 3);
+        }
         if (getenv("ONLY") && !strcmp(getenv("ONLY"), "fmp4")) { printf("fmp4 tests passed\n"); return 0; }
     }
 pgs:

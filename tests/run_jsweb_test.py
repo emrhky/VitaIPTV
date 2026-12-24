@@ -32,7 +32,7 @@ F = {"@cdn.test/v/master.m3u8": MASTER, "@cdn.test/v/low/index.m3u8": "#EXTM3U\n
      "lib/m.js": "export const j = async u => (await fetch(u)).json(); export default class { static #n = 1; get n() { return this.constructor.#n; } }",
      "lib/late.js": "export function play(u) { document.querySelector('video').src = u; }",
      "lib/chunk.js": "window.onChunk(3);", "jsonp.js": "cb({u:'https://cdn.test/v/master.m3u8'})",
-     "need.js": "", "need.js.need": "never"}
+     "@menu.example/nav.js": "window.NAV=1", "@st.example/matomo.js": "window.BAD=1", "need.js": "", "need.js.need": "never"}
 S = "fetch('/api/s.json').then(r=>r.json())"
 HLS, MP4 = "video hls https://cdn.test/v/master.m3u8", "video file https://site.test/m/film.mp4?a=1&b=2"
 P = {
@@ -57,6 +57,11 @@ P = {
  # 1.2.8: as Next.js: a promise's job still sees the script it came from; page data through a stream
  "current": ("<video id=v></video><script id=me>Promise.resolve().then(()=>{const c=document.currentScript;if(c instanceof HTMLScriptElement&&c.id==='me')v.src='https://cdn.test/v/master.m3u8'});if(document.currentScript.id!=='me')throw 1</script>", [HLS], []),
  "stream": ("<video id=v></video><script>const e=new TextEncoder;let c;const s=new ReadableStream({start(x){c=x;c.enqueue(e.encode('{\"f\":\"/api/'))}});setTimeout(()=>{c.enqueue(e.encode('s.json\"}'));c.close()},50);(async()=>{let t='';const r=s.pipeThrough(new TextDecoderStream).getReader();for(;;){const{done,value}=await r.read();if(done)break;t+=value}const b=(await fetch(JSON.parse(t).f)).body.getReader(),d=new TextDecoder;let o='';for(;;){const{done,value}=await b.read();if(done)break;o+=d.decode(value,{stream:true})}v.src=JSON.parse(o).stream})()</script>", [HLS], []),
+ # 1.2.10: another site's script added by the page: after the page's own work; statistics never; tasks in order (a heap), a cleared one not
+ "lazy": ("<video id=v></video><script>window.o=[];const s=document.createElement('script');s.src='https://menu.example/nav.js';s.onload=()=>o.push('nav');document.head.append(s);const m=document.createElement('script');m.src='https://st.example/matomo.js';document.head.append(m);let c=setTimeout(()=>o.push('no'),200);for(let i=30;i>0;i--)setTimeout(()=>o.push(i),i*10);clearTimeout(c);setTimeout(()=>o.push('own'),400);setTimeout(()=>{if(o.slice(0,30).join()===Array.from({length:30},(x,i)=>i+1).join()&&o[30]==='own'&&o[31]==='nav'&&window.NAV)v.src='https://cdn.test/v/master.m3u8'},5000)</script>", [HLS], ["matomo"]),
+ # links loaded before they are asked for (Next.js): not sent, no error
+ "early": ("<a href=/movie/1>1</a><video id=v></video><script>let bad=0;const h={'next-router-prefetch':'1'};fetch('/movie/1.txt',{headers:h}).then(()=>bad=1,()=>bad=1);fetch('/movie/1',{method:'HEAD'}).then(()=>bad=1,()=>bad=1);setTimeout(()=>{if(!bad)v.src='https://cdn.test/v/master.m3u8'},1000)</script>", [HLS], ["movie/1"]),
+ "attrs": ("<div id=d class='a  b' data-x=1 title='<&quot;>'></div><video id=v></video><script>const e=d,c=e.cloneNode(true);e.setAttribute('q','&');e.removeAttribute('title');e.scrollTop=5;const x=document.createElement('p');if(e.getAttributeNames().join()==='id,class,data-x,q'&&e.outerHTML==='<div id=\"d\" class=\"a  b\" data-x=\"1\" q=\"&amp;\"></div>'&&c.title==='<\">'&&c.attributes.length===4&&x.scrollTop===0&&e.scrollTop===5&&x.namespaceURI.includes('xhtml')&&x.nodeType===1&&x.outerHTML==='<p></p>'&&document.createTextNode('a<b').nodeType===3&&!x.hasAttributes())v.src='https://cdn.test/v/master.m3u8'</script>", [HLS], []),
  "drm": ("<script>navigator.requestMediaKeySystemAccess('com.widevine.alpha',[{}]).catch(()=>{})</script>", ["drm"], ["video"]),
  "robot": ("<script src='https://challenges.cloudflare.com/turnstile/v0/api.js'></script><script>fetch('/cdn-cgi/challenge-platform/scripts/jsd/main.js').catch(()=>{})</script>", ["robot", "requests 0"], ["video"]),
  "lan": ("<script>for(const h of ['192.168.1.1','127.0.0.1:8090','10.0.0.2','localhost','[::1]','0x7f.1','2130706433','router','u@172.16.0.1'])fetch('http://'+h+'/a.json').catch(()=>{});const v=document.createElement('video');v.src='http://192.168.1.9/x.m3u8'</script>", ["requests 0"], ["video"]),
@@ -76,6 +81,9 @@ for n, (b, want, no) in P.items():
     r = subprocess.run([f"{T}/t", f"{T}/s", f"{n}.html", "-v"], capture_output=True, text=True, env=env, timeout=120)
     out = "\n".join(l for l in r.stdout.split("\n") if not l.startswith("  "))
     check(n, r.returncode == 0 and all(w in out for w in want) and not any(re.search(rf"^{re.escape(w)} ", out, re.M) or (w not in ("video",) and w in out) for w in no), r.stdout + r.stderr)
+open(f"{T}/s/stuck.html", "w").write("<script>setTimeout(()=>{for(;;);},10)</script>")
+r = subprocess.run([f"{T}/t", f"{T}/s", "stuck.html"], capture_output=True, text=True, env=dict(os.environ, TASK="500"))
+check("one task too long: given up", "ended time" in r.stdout and int(re.search(r"; (\d+) ms", r.stdout)[1]) < 1500, r.stdout)
 r = subprocess.run([f"{T}/t", f"{T}/s", "fetch.html"], capture_output=True, text=True, env=dict(os.environ, STOPAT="1"))
 check("stopped by the user", r.returncode == 0 and "ended stopped" in r.stdout, r.stdout + r.stderr)
 D = os.environ.get("JSW_PAGES")
@@ -89,7 +97,7 @@ MCF, MLIB = mbedtls_pc.build()
 src = open(f"{ROOT}/src/app/loading.c", encoding="utf-8").read()
 a, b = src.index("/* ---- 1.2.8: a web page's links as a list"), src.index("/* 1.5: an archive film opened")
 open(f"{T}/loadweb_part.h", "w").write(src[a:b])
-cc(f"gcc {SAN} {MCF} -DHAVE_TLS -DWEB_JS_MS=15000 -I{T} -I{Q} -I{ROOT}/src {ROOT}/tests/test_loadweb.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/jsweb.c {ROOT}/src/websrc.c {ROOT}/src/iptv.c {QO} {MLIB} -lm -lpthread -o {T}/lw")
+cc(f"gcc {SAN} {MCF} -DHAVE_TLS -DWEB_JS_MS=15000 -I{T} -I{Q} -I{ROOT}/src {ROOT}/tests/test_loadweb.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/jsweb.c {ROOT}/src/websrc.c {ROOT}/src/iptv.c {ROOT}/src/srt.c {QO} {MLIB} -lm -lpthread -o {T}/lw")
 LOG = []
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -119,6 +127,16 @@ class H(BaseHTTPRequestHandler):
         elif p == "/spa/l.json": self.out('[[1,"Bir"],[2,"Iki"],[3,"Uc"]]')
         elif p == "/spa/q.json?q=kara%20deniz": self.out('[[7,"Kara Deniz"],[8,"Karaman"]]')
         elif p == "/": self.out("".join(card(f"/big/{i}", f"Film {chr(65 + i)}", i) for i in range(8)) + "<script src=/app.js></script>")
+        elif p == "/hls10/": self.out("<title>F</title><video src=/hls10/m.m3u8></video><video src=/hls10/c-fr.vtt></video>")
+        elif p == "/hls10/m.m3u8": self.out("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nv.m3u8\n")
+        elif p == "/hls10/v.m3u8": self.out("#EXTM3U\n#EXT-X-MAP:URI=\"o.mp4\",BYTERANGE=\"9@0\"\n#EXTINF:4,\n#EXT-X-BYTERANGE:9@9\no.mp4\n#EXT-X-ENDLIST\n")
+        elif p == "/hls10/c-fr.vtt": self.out("WEBVTT\n\n00:00.000 --> 00:02.000\nBonjour\n")
+        elif p == "/gen/": self.out("<title>G</title><div id=a></div><script>setInterval(()=>{},50);setTimeout(()=>a.innerHTML=Array.from({length:14},(x,i)=>`<a href=/g/${i}><img src=/p/${i}.jpg><h3>Film ${String.fromCharCode(65+i)}</h3></a>`).join(''),700)</script>")
+        elif p == "/sp/": self.out("<a href=/sp/a>Sayfa A</a><a href=/sp/b>Sayfa B</a><a href=/sp/search>Search</a>")
+        elif p == "/sp/search": self.out(form)
+        elif p == "/sj/": self.out("<a href=/sj/a>Sayfa A</a><a href=/sj/b>Sayfa B</a><a href=/sj/ara>Ara</a>")
+        elif p == "/sj/ara": self.out("<div id=a></div><script>a.innerHTML='<input class=search-in>';document.addEventListener('keydown',e=>{if(e.key==='Enter')fetch('/spa/q.json?q='+encodeURIComponent(e.target.value)).then(r=>r.json()).then(x=>a.innerHTML=x.map(i=>`<a href=/watch/${i[0]}>${i[1]}</a>`).join(''))})</script>")
+        elif p == "/yt/": self.out("<title>Y</title><iframe src=https://www.youtube.com/embed/x></iframe>")
         elif p == "/head/": self.out("<title>H</title><video id=v></video><script>(async()=>{for(const u of ['/a','/b','/chunk']){const r=await fetch(u,{method:'HEAD'});if(r.status!==200||(await r.text())!=='')return}v.src='/v/h.m'+'p4'})()</script>")
         elif p == "/slow/": self.out("<div id=a></div><script>a.innerHTML='<input class=search-in>';const burn=()=>{for(let i=0;i<3e5;i++);setTimeout(burn,0)};burn();document.addEventListener('keydown',e=>{if(e.key==='Enter')fetch('/spa/q.json?q='+encodeURIComponent(e.target.value)).then(r=>r.json()).then(x=>a.innerHTML=x.map(i=>`<a href=/watch/${i[0]}>${i[1]}</a>`).join(''))})</script>")
         elif p == "/lists/": self.out(card("/lists/a", "Tür", 1) + card("/lists/b", "Film", 2))
@@ -144,7 +162,7 @@ class H(BaseHTTPRequestHandler):
         elif p == "/player": self.out("<video id=v></video><script>fetch('/api',{method:'POST',headers:{'X-Key':'k','Content-Type':'application/json'},body:JSON.stringify({id:7})}).then(r=>r.json()).then(j=>{v.src=j.hls})</script>")
         elif p == "/live/x.m3u8": self.out("#EXTM3U\n#EXTINF:6,\ns.ts\n#EXT-X-ENDLIST\n")
         elif p == "/plain": self.out("<title>P</title><video src=/a.mp4></video><script src=/app.js></script>")
-        elif p == "/" or p.startswith(("/s/", "/none", "/head", "/slow", "/lists", "/os", "/spa", "/big", "/both", "/watch/")): self.site(p)
+        elif p == "/" or p.startswith(("/s/", "/none", "/hls10", "/gen", "/sp/", "/sj/", "/yt/", "/head", "/slow", "/lists", "/os", "/spa", "/big", "/both", "/watch/")): self.site(p)
         elif p == "/empty": self.out("<title>E</title>" + "<script>1</script>" * 5)
         else: self.out("no", 404)
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -206,6 +224,17 @@ c, it, a, lg = site(1, 13, js="1", path="/lists/")
 check("a page that is mostly a list: no scripts; the look for a video plays it", c == 0 and len(it[1]) == 14 and it[1][13].startswith("Look for") and "/v/l.mp4|" in it[2][0] and "SINGLE 1" in a, a)
 c, it, a, lg = site(2, js="1", path="/lists/")
 check("the same with og:type video: its scripts run at once", c == 0 and len(it[1]) == 1 and "/v/l.mp4|" in it[1][0], a)
+# ---- 1.2.10 ----
+c, it, a, lg = site(path="/hls10/")
+check("a film as HLS: a film, its subtitles with it, one video", c == 0 and len(it[0]) == 1 and "FILM 0" in a and "SUBS fre 1 for it" in a, a)
+c, it, a, lg = site(js="1", path="/gen/")
+check("scripts that make a list: enough when it stands", c == 0 and len(it[0]) == 16 and it[0][-1].startswith("Look for") and "scripts of" in a and ": list;" in a, a)
+c, it, a, lg = site("s=kara deniz", js="0", path="/sp/")
+check("search: through the page its search link opens (a form there)", c == 0 and "/sp/search" in lg and it[1][1].startswith("Kara Deniz |"), a)
+c, it, a, lg = site("s=kara deniz", js="1", path="/sj/")
+check("search: the search page's box, the heavy page not run again", c == 0 and it[1][1].startswith("Kara Deniz |") and lg.count("/sj/ara") >= 1 and lg.count("/sj/") == 1, a)
+c, it, a, lg = site(js="1", path="/yt/")
+check("a YouTube player: said, not run", c == 0 and "is on YouTube" in a and not any("youtube" in x for x in lg), a)
 for i in range(7): site(path="/none/")
 w = open(f"{T}/webcheck.txt").read()
 check("webcheck.txt keeps five pages", w.count("web page check") == 5 and w.startswith("Vita IPTV "), w)

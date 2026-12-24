@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.10 (test)
+- **HLS made of parts of one file** (`#EXT-X-BYTERANGE`, as PeerTube gives its films) plays, with jumps; also from a
+  server that sends the whole file each time.
+- **Web pages**: a film given as HLS opens as a film (length, jumps, go on from where it was); a page's subtitle files
+  (.vtt, .srt) come with its video (they were listed as a second video). WebVTT times without hours are read.
+- One choice (a page, its inner pages, a search) runs scripts for 60 s at most in all; it was 75 s for each inner page.
+  An inner page whose one task takes over 15 s is given up.
+- Not loaded: pages a site loads before they are asked for, statistics, YouTube and comment boxes inside a page (when
+  the only video is on YouTube, it says so). Other sites' scripts that a page adds come after its own work.
+- A page whose scripts make a list ends as soon as the list stands; *Look for a video on this page* goes on.
+- **Search the site** first goes to the page the site's "search" link opens.
+- Big pages take less memory and time (attributes, tasks, "play" search); unused memory is freed before the limit is near.
+
 ## 1.2.9 (test)
 - **Web pages with JavaScript open much sooner**: the answer to a HEAD request has no body; the app waited 15 s for one
   each time (sites ask so before they load their next pages: 61 of a page's 82 s).

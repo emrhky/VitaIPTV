@@ -12,11 +12,16 @@ const say = (what, e) => { let t; try { t = e && e.stack && e.message ? e.messag
 
 /* ---- time: waiting is skipped, the order is kept ---- */
 let vnow = 0, tseq = 1;
-const timers = new Map();
+const timers = new Map(), heap = [];                       /* 1.2.10: a heap (all of them were looked through for each task) */
+const before = (a, b) => a.at < b.at || (a.at === b.at && a.seq < b.seq);
+function push(t) { let i = heap.length; heap.push(t); while (i) { const p = i - 1 >> 1; if (!before(t, heap[p])) break; heap[i] = heap[p]; i = p; } heap[i] = t; }
+function pop() { const top = heap[0], t = heap.pop(), n = heap.length; if (n) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= n) break; if (c + 1 < n && before(heap[c + 1], heap[c])) c++; if (!before(heap[c], t)) break; heap[i] = heap[c]; i = c; } heap[i] = t; } return top; }
+const lazy = [];                                           /* 1.2.10: other sites' scripts: when the page has nothing else to do */
 function addTimer(fn, ms, args, every) {
     const id = tseq++;
     ms = Math.max(0, Number(ms) || 0);
-    timers.set(id, { at: vnow + ms, seq: id, fn, args, every: every ? Math.max(ms, 10) : 0 });
+    const t = { at: vnow + ms, seq: id, id, fn, args, every: every ? Math.max(ms, 10) : 0 };
+    timers.set(id, t); push(t);
     return id;
 }
 const task = fn => { addTimer(fn, 0, []); };
@@ -31,11 +36,14 @@ G.requestIdleCallback = f => addTimer(() => f({ didTimeout: false, timeRemaining
 G.cancelIdleCallback = G.clearTimeout;
 if (!G.queueMicrotask) G.queueMicrotask = f => { Promise.resolve().then(f); };
 function step(limit) {                                   /* the next one due: its time; -1: none (before limit) */
-    let b = null, bid = 0;
-    for (const [id, t] of timers) if (!b || t.at < b.at || (t.at === b.at && t.seq < b.seq)) { b = t; bid = id; }
-    if (!b || b.at > limit) return -1;
+    while (heap.length && timers.get(heap[0].id) !== heap[0]) pop();   /* (cleared ones) */
+    let b = heap[0];
+    if (!b || b.at > limit) {
+        if (!lazy.length || limit < lazy[0].at) return -1;
+        b = lazy.shift();
+    } else pop();
     if (b.at > vnow) vnow = b.at;
-    if (b.every) { b.at = vnow + b.every; b.seq = tseq++; } else timers.delete(bid);
+    if (b.every) { b.at = vnow + b.every; b.seq = tseq++; push(b); } else timers.delete(b.id);
     try { if (typeof b.fn === 'function') b.fn.apply(G, b.args); else run(String(b.fn), 'timer'); } catch (e) { report(e, 'timer'); }
     return vnow;
 }
@@ -203,8 +211,23 @@ class NodeList extends Array { item(i) { return this[i] || null; } namedItem(n) 
 const list = a => { const l = new NodeList(); for (const x of a) l.push(x); return l; };
 const observers = new Set();
 const mutated = (t, rec) => { for (const o of observers) o._note(t, rec); };
+/* 1.2.10: memory: an element's attributes in one small array (a Map each took most of a big page's memory), the words that
+ * repeat (names, classes) kept once, what is nearly always the same on the prototype */
+const words = new Map();
+const word = s => { if (s.length > 96) return s; const w = words.get(s); if (w !== undefined) return w; if (words.size > 6000) words.clear(); words.set(s, s); return s; };
+const uppers = new Map(), upper = s => { let u = uppers.get(s); if (u === undefined) uppers.set(s, u = s.toUpperCase()); return u; };
+class Attrs {
+    constructor() { this.l = null; }
+    get size() { return this.l ? this.l.length >> 1 : 0; }
+    get(k) { const l = this.l; if (l) for (let i = 0; i < l.length; i += 2) if (l[i] === k) return l[i + 1]; return undefined; }
+    has(k) { const l = this.l; if (l) for (let i = 0; i < l.length; i += 2) if (l[i] === k) return true; return false; }
+    set(k, v) { const l = this.l || (this.l = []); for (let i = 0; i < l.length; i += 2) if (l[i] === k) { l[i + 1] = v; return this; } l.push(word(k), word(v)); return this; }
+    delete(k) { const l = this.l; if (l) for (let i = 0; i < l.length; i += 2) if (l[i] === k) { l.splice(i, 2); return true; } return false; }
+    keys() { const r = []; for (let i = 0; this.l && i < this.l.length; i += 2) r.push(this.l[i]); return r; }
+    [Symbol.iterator]() { const r = []; for (let i = 0; this.l && i < this.l.length; i += 2) r.push([this.l[i], this.l[i + 1]]); return r[Symbol.iterator](); }
+}
 class Node extends EventTarget {
-    constructor(type, name) { super(); this.nodeType = type; this.nodeName = name; this.parentNode = this.firstChild = this.lastChild = this.nextSibling = this.previousSibling = null; }
+    constructor(type, name) { super(); if (this.nodeType !== type) this.nodeType = type; this.nodeName = name; this.parentNode = this.firstChild = this.lastChild = this.nextSibling = this.previousSibling = null; }
     get ownerDocument() { return this === doc ? null : doc; }
     get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
     get childNodes() { const l = new NodeList(); for (let c = this.firstChild; c; c = c.nextSibling) l.push(c); return l; }
@@ -220,17 +243,17 @@ class Node extends EventTarget {
     _link(n, ref) { n.parentNode = this; if (ref) { n.nextSibling = ref; n.previousSibling = ref.previousSibling; if (ref.previousSibling) ref.previousSibling.nextSibling = n; else this.firstChild = n; ref.previousSibling = n; } else { n.previousSibling = this.lastChild; if (this.lastChild) this.lastChild.nextSibling = n; else this.firstChild = n; this.lastChild = n; } }
     insertBefore(n, ref) {
         if (!n || !n.nodeType) throw new TypeError('not a Node');
-        if (n.contains(this)) throw domErr('The new child contains the parent', 'HierarchyRequestError');
+        if (n.firstChild ? n.contains(this) : n === this) throw domErr('The new child contains the parent', 'HierarchyRequestError');
         if (ref && ref.parentNode !== this) throw domErr('The node before which the new node is to be inserted is not a child of this node', 'NotFoundError');
         const a = n.nodeType === 11 ? n.childNodes : [n];
-        for (const c of a) { if (c === ref) ref = c.nextSibling; if (c.parentNode) { const was = c.parentNode; c._unlink(); if (n.nodeType !== 11) mutated(was, { type: 'childList', removedNodes: list([c]), addedNodes: list([]) }); } this._link(c, ref || null); }
-        if (a.length) mutated(this, { type: 'childList', addedNodes: list(a), removedNodes: list([]) });
+        for (const c of a) { if (c === ref) ref = c.nextSibling; if (c.parentNode) { const was = c.parentNode; c._unlink(); if (n.nodeType !== 11 && observers.size) mutated(was, { type: 'childList', removedNodes: list([c]), addedNodes: list([]) }); } this._link(c, ref || null); }
+        if (a.length && observers.size) mutated(this, { type: 'childList', addedNodes: list(a), removedNodes: list([]) });
         if (this.isConnected) for (const c of a) connected(c);
         if (this._kids) this._kids(a);
         return n;
     }
     appendChild(n) { return this.insertBefore(n, null); }
-    removeChild(n) { if (!n || n.parentNode !== this) throw domErr('The node to be removed is not a child of this node', 'NotFoundError'); const was = this.isConnected; n._unlink(); mutated(this, { type: 'childList', removedNodes: list([n]), addedNodes: list([]) }); if (was) gone(n); return n; }
+    removeChild(n) { if (!n || n.parentNode !== this) throw domErr('The node to be removed is not a child of this node', 'NotFoundError'); const was = this.isConnected; n._unlink(); if (observers.size) mutated(this, { type: 'childList', removedNodes: list([n]), addedNodes: list([]) }); if (was) gone(n); return n; }
     replaceChild(n, o) { const r = o.nextSibling; this.removeChild(o); this.insertBefore(n, r === n ? n.nextSibling : r); return o; }
     get textContent() { if (this.nodeType === 9) return null; let s = ''; for (let c = this.firstChild; c; c = c.nextSibling) if (c.nodeType !== 8) s += c.nodeType === 3 ? c.data : c.textContent; return s; }
     set textContent(v) { while (this.firstChild) this.removeChild(this.firstChild); if (v != null && v !== '') this.appendChild(new Text(String(v))); }
@@ -247,7 +270,7 @@ Object.assign(Node, { ELEMENT_NODE: 1, ATTRIBUTE_NODE: 2, TEXT_NODE: 3, COMMENT_
 for (const k of ['ELEMENT_NODE', 'TEXT_NODE', 'COMMENT_NODE', 'DOCUMENT_NODE', 'DOCUMENT_FRAGMENT_NODE']) Node.prototype[k] = Node[k];
 class CharacterData extends Node {
     constructor(t, n, d) { super(t, n); this._d = d == null ? '' : String(d); }
-    get data() { return this._d; } set data(v) { this._d = v == null ? '' : String(v); mutated(this, { type: 'characterData', addedNodes: list([]), removedNodes: list([]) }); }
+    get data() { return this._d; } set data(v) { this._d = v == null ? '' : String(v); if (observers.size) mutated(this, { type: 'characterData', addedNodes: list([]), removedNodes: list([]) }); }
     get nodeValue() { return this._d; } set nodeValue(v) { this.data = v; } get textContent() { return this._d; } set textContent(v) { this.data = v; } get length() { return this._d.length; }
     appendData(s) { this.data += s; } substringData(o, n) { return this._d.substr(o, n); } replaceData(o, n, s) { this.data = this._d.slice(0, o) + s + this._d.slice(o + n); } deleteData(o, n) { this.replaceData(o, n, ''); } insertData(o, s) { this.replaceData(o, 0, s); }
 }
@@ -332,18 +355,20 @@ function matchSel(e, c, sc, k) {
     for (let p = e.parentNode; p; p = p.parentNode) if (matchSel(p, c, sc, k - 1)) return true;
     return false;
 }
-function* walk(root) { let n = root.firstChild; while (n) { if (n.nodeType === 1) yield n; if (n.firstChild) { n = n.firstChild; continue; } while (n && n !== root && !n.nextSibling) n = n.parentNode; if (!n || n === root) return; n = n.nextSibling; } }
+/* 1.2.10: the elements inside root, in the page's order (it was a generator: slow) */
+const nextEl = (n, root) => { for (;;) { if (n.firstChild) n = n.firstChild; else { while (n !== root && !n.nextSibling) { n = n.parentNode; if (!n) return null; } if (n === root) return null; n = n.nextSibling; } if (n.nodeType === 1) return n; } };
+function walk(root) { const l = []; for (let n = nextEl(root, root); n; n = nextEl(n, root)) l.push(n); return l; }
 const parentMixin = {
-    querySelector(s) { const q = parseSel(String(s)); for (const e of walk(this)) for (const c of q) if (matchSel(e, c, this)) return e; return null; },
-    querySelectorAll(s) { const q = parseSel(String(s)), r = new NodeList(); for (const e of walk(this)) for (const c of q) if (matchSel(e, c, this)) { r.push(e); break; } return r; },
-    getElementsByTagName(n) { n = String(n).toLowerCase(); const r = new NodeList(); for (const e of walk(this)) if (n === '*' || e.localName.toLowerCase() === n) r.push(e); return r; },
+    querySelector(s) { const q = parseSel(String(s)); for (let e = nextEl(this, this); e; e = nextEl(e, this)) for (const c of q) if (matchSel(e, c, this)) return e; return null; },
+    querySelectorAll(s) { const q = parseSel(String(s)), r = new NodeList(); for (let e = nextEl(this, this); e; e = nextEl(e, this)) for (const c of q) if (matchSel(e, c, this)) { r.push(e); break; } return r; },
+    getElementsByTagName(n) { n = String(n).toLowerCase(); const r = new NodeList(); for (let e = nextEl(this, this); e; e = nextEl(e, this)) if (n === '*' || e.localName === n || e.localName.toLowerCase() === n) r.push(e); return r; },
     getElementsByTagNameNS(x, n) { return this.getElementsByTagName(n); },
     getElementsByClassName(n) { return this.querySelectorAll(String(n).trim().split(/\s+/).map(x => '.' + x.replace(/[^\w-]/g, c => '\\' + c)).join('')); },
     get children() { const l = new NodeList(); for (let c = this.firstChild; c; c = c.nextSibling) if (c.nodeType === 1) l.push(c); return l; },
     get firstElementChild() { let n = this.firstChild; while (n && n.nodeType !== 1) n = n.nextSibling; return n; }, get lastElementChild() { let n = this.lastChild; while (n && n.nodeType !== 1) n = n.previousSibling; return n; },
     get childElementCount() { return this.children.length; },
     append(...a) { this.appendChild(nodes(a)); }, prepend(...a) { this.insertBefore(nodes(a), this.firstChild); }, replaceChildren(...a) { while (this.firstChild) this.removeChild(this.firstChild); if (a.length) this.append(...a); } };
-class DocumentFragment extends Node { constructor() { super(11, '#document-fragment'); } getElementById(id) { for (const e of walk(this)) if (e._a.get('id') === id) return e; return null; } }
+class DocumentFragment extends Node { constructor() { super(11, '#document-fragment'); } getElementById(id) { for (let e = nextEl(this, this); e; e = nextEl(e, this)) if (e._a.get('id') === id) return e; return null; } }
 mix(DocumentFragment, parentMixin);
 class ShadowRoot extends DocumentFragment { constructor(h) { super(); this.host = h; this.mode = 'open'; this.adoptedStyleSheets = []; } get innerHTML() { return inner(this); } set innerHTML(v) { setInner(this, v); } }
 
@@ -366,13 +391,13 @@ function styleOf() {
         set(t, k, v) { if (k === 'cssText') { m.clear(); for (const p of String(v).split(';')) { const i = p.indexOf(':'); if (i > 0) m.set(p.slice(0, i).trim(), p.slice(i + 1).trim()); } } else base.setProperty(dash(String(k)), v); return true; },
         has() { return true; } });
 }
-const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const esc = s => s.search(/[&<>]/) < 0 ? s : s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function outer(n) {
     if (n.nodeType === 3) return n.parentNode && RAW.has(n.parentNode.localName) && n.parentNode.localName !== 'title' && n.parentNode.localName !== 'textarea' ? n._d : esc(n._d);
     if (n.nodeType === 8) return '<!--' + n._d + '-->';
     if (n.nodeType !== 1) return inner(n);
     let s = '<' + n.localName;
-    for (const [k, v] of n._a) s += ' ' + k + '="' + v.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"';
+    const l = n._a.l; if (l) for (let i = 0; i < l.length; i += 2) { const v = l[i + 1]; s += ' ' + l[i] + '="' + (v.indexOf('&') < 0 && v.indexOf('"') < 0 ? v : v.replace(/&/g, '&amp;').replace(/"/g, '&quot;')) + '"'; }
     s += '>';
     return VOID.has(n.localName) ? s : s + inner(n.localName === 'template' && n._c ? n._c : n) + '</' + n.localName + '>';
 }
@@ -383,10 +408,10 @@ class Attr { constructor(k, v, e) { this.name = this.nodeName = this.localName =
 let upgrading = null;
 const defsByClass = new Map(), defs = new Map(), waiting = new Map();
 class Element extends Node {
-    constructor(tag, ns) { super(1, ns && ns !== HTMLNS ? tag : String(tag).toUpperCase()); this.localName = ns && ns !== HTMLNS ? tag : String(tag).toLowerCase(); this.namespaceURI = ns || HTMLNS; this.prefix = null; def(this, '_a', new Map()); this.scrollTop = this.scrollLeft = 0; }
+    constructor(tag, ns) { super(1, ns && ns !== HTMLNS ? tag : upper(word(String(tag)))); this.localName = ns && ns !== HTMLNS ? word(tag) : word(String(tag).toLowerCase()); if (ns && ns !== HTMLNS) this.namespaceURI = ns; def(this, '_a', new Attrs()); }
     get tagName() { return this.nodeName; }
     getAttribute(k) { const v = this._a.get(this.namespaceURI === HTMLNS ? String(k).toLowerCase() : String(k)); return v === undefined ? null : v; }
-    setAttribute(k, v) { k = this.namespaceURI === HTMLNS ? String(k).toLowerCase() : String(k); v = String(v); const old = this._a.has(k) ? this._a.get(k) : null; this._a.set(k, v); if (k === 'style' && this._st) this._st.cssText = v; if (this._attr) this._attr(k, v); mutated(this, { type: 'attributes', attributeName: k, oldValue: old, addedNodes: list([]), removedNodes: list([]) }); if (this._ce && this.attributeChangedCallback && (this.constructor.observedAttributes || []).includes(k)) try { this.attributeChangedCallback(k, old, v, null); } catch (e) { report(e, this.localName); } }
+    setAttribute(k, v) { k = this.namespaceURI === HTMLNS ? String(k).toLowerCase() : String(k); v = String(v); const old = this._a.has(k) ? this._a.get(k) : null; this._a.set(k, v); if (k === 'style' && this._st) this._st.cssText = v; if (this._attr) this._attr(k, v); if (observers.size) mutated(this, { type: 'attributes', attributeName: k, oldValue: old, addedNodes: list([]), removedNodes: list([]) }); if (this._ce && this.attributeChangedCallback && (this.constructor.observedAttributes || []).includes(k)) try { this.attributeChangedCallback(k, old, v, null); } catch (e) { report(e, this.localName); } }
     removeAttribute(k) { k = String(k).toLowerCase(); if (!this._a.has(k)) return; const old = this._a.get(k); this._a.delete(k); if (this._attr) this._attr(k, null); mutated(this, { type: 'attributes', attributeName: k, oldValue: old, addedNodes: list([]), removedNodes: list([]) }); if (this._ce && this.attributeChangedCallback && (this.constructor.observedAttributes || []).includes(k)) try { this.attributeChangedCallback(k, old, null, null); } catch (e) { report(e, this.localName); } }
     hasAttribute(k) { return this._a.has(String(k).toLowerCase()); } hasAttributes() { return this._a.size > 0; } getAttributeNames() { return [...this._a.keys()]; }
     toggleAttribute(k, f) { const h = this.hasAttribute(k); if (f === undefined ? h : !f) { this.removeAttribute(k); return false; } if (!h) this.setAttribute(k, ''); return true; }
@@ -482,7 +507,7 @@ def(G, 'MediaSource', MediaSource); def(G, 'WebKitMediaSource', MediaSource); de
 
 /* ---- scripts ---- */
 const TEST = /challenges\.cloudflare\.com|\/cdn-cgi\/challenge-platform\/|hcaptcha\.com|recaptcha|captcha-delivery\.com|geo\.captcha/i;
-const ADS = /(google-analytics|googletagmanager|googlesyndication|doubleclick|googleadservices|adservice\.google|connect\.facebook|facebook\.com\/tr|hotjar|clarity\.ms|scorecardresearch|mc\.yandex|segment\.(io|com)|amplitude|mixpanel|sentry\.io|sentry-cdn|newrelic|nr-data|cloudflareinsights|quantserve|criteo|taboola|outbrain|adnxs|amazon-adsystem|chartbeat|imasdk\.googleapis|onesignal|intercom|fullstory|bugsnag|datadoghq|optimizely|cookielaw|onetrust|cookiebot)/i;
+const ADS = /(google-analytics|googletagmanager|googlesyndication|doubleclick|googleadservices|adservice\.google|connect\.facebook|facebook\.com\/tr|hotjar|clarity\.ms|scorecardresearch|mc\.yandex|segment\.(io|com)|amplitude|mixpanel|sentry\.io|sentry-cdn|newrelic|nr-data|cloudflareinsights|quantserve|criteo|taboola|outbrain|adnxs|amazon-adsystem|chartbeat|imasdk\.googleapis|onesignal|intercom|fullstory|bugsnag|datadoghq|optimizely|cookielaw|onetrust|cookiebot|\/(matomo|piwik|umami|plausible|gtag|gtm|analytics)(\.min)?\.js)/i;
 function ask(method, url, headers, body, kind) {
     if (TEST.test(url)) { flag('robot'); return { status: 0, url, buf: null }; }     /* never loaded, never answered */
     if (ADS.test(url)) return { status: 0, url, buf: null };
@@ -524,6 +549,12 @@ function loadScript(e) {
     runScript(e, code, u);
     e.dispatchEvent(new Event('load'));
 }
+/* 1.2.10: a script from another site that the page adds itself, or marks async (statistics, adverts, a menu shared by sites):
+ * nothing may count on when it comes, so it comes after the page's own work. Not from a place its fixed scripts come from too */
+const siteOf = h => { const p = h.split('.'); if (p.length < 3 || /^[\d.]+$/.test(h)) return h; return p.slice(p[p.length - 1].length === 2 && p[p.length - 2].length < 4 ? -3 : -2).join('.'); };
+const trusted = new Set();
+const foreign = e => { try { const h = new URL(abs(e._a.get('src'))).hostname; return !!h && siteOf(h) !== siteOf(loc.hostname) && !trusted.has(h); } catch (x) { return false; } };
+const addLazy = e => { lazy.push({ at: vnow + 1000, id: 0, fn: () => loadScript(e), args: [] }); };
 function startScript(e) {
     const t = (e._a.get('type') || '').trim().toLowerCase();
     if (e._noexec) return;
@@ -533,12 +564,13 @@ function startScript(e) {
     if (t !== 'module' && e._a.has('nomodule')) return;
     def(e, '_done', 1);
     if (parsing) { queue.push(e); return; }
-    if (e._a.has('src') || t === 'module') task(() => loadScript(e)); else loadScript(e);
+    if (e._a.has('src') && foreign(e)) addLazy(e);
+    else if (e._a.has('src') || t === 'module') task(() => loadScript(e)); else loadScript(e);
 }
 let parsing = 0, queue = [];
 function connected(n) {
     if (n.nodeType !== 1) return;
-    const all = [n, ...walk(n)];
+    const all = walk(n); all.unshift(n);
     for (const e of all) { if (!e.isConnected) continue; if (e._a.size) named(e._a.get('id')); const C = defs.get(e.localName); if (C && !e._ce) upgrade(e, C); if (e._conn) e._conn(); if (e._src) { if (e._a.has('src') && e._last !== e._a.get('src')) e._open(e._a.get('src')); for (const c of e.querySelectorAll('source')) e._src(c); } if (e._ce && e.connectedCallback) try { e.connectedCallback(); } catch (x) { report(x, e.localName); } }
 }
 function gone(n) { if (n.nodeType !== 1 || !defs.size) return; for (const e of [n, ...walk(n)]) if (e._ce && e.disconnectedCallback) try { e.disconnectedCallback(); } catch (x) { report(x, e.localName); } }
@@ -548,8 +580,10 @@ function upgrade(e, C) {
     upgrading = null;
     if (e.attributeChangedCallback) for (const k of C.observedAttributes || []) if (e._a.has(k)) try { e.attributeChangedCallback(k, null, e._a.get(k), null); } catch (x) { report(x, e.localName); }
 }
-def(G, 'customElements', { define(n, C) { if (defs.has(n)) throw domErr('already defined: ' + n, 'NotSupportedError'); void C.observedAttributes; defs.set(n, C); defsByClass.set(C, n); if (doc && !parsing) for (const e of [...walk(doc)]) if (e.localName === n && !e._ce) { upgrade(e, C); if (e.connectedCallback) try { e.connectedCallback(); } catch (x) { report(x, n); } } const w = waiting.get(n); if (w) w.f(C); }, get: n => defs.get(n), whenDefined(n) { if (defs.has(n)) return Promise.resolve(defs.get(n)); let w = waiting.get(n); if (!w) { w = {}; w.p = new Promise(f => { w.f = f; }); waiting.set(n, w); } return w.p; }, upgrade() {} });
+def(G, 'customElements', { define(n, C) { if (defs.has(n)) throw domErr('already defined: ' + n, 'NotSupportedError'); void C.observedAttributes; defs.set(n, C); defsByClass.set(C, n); if (doc && !parsing) for (const e of walk(doc)) if (e.localName === n && !e._ce) { upgrade(e, C); if (e.connectedCallback) try { e.connectedCallback(); } catch (x) { report(x, n); } } const w = waiting.get(n); if (w) w.f(C); }, get: n => defs.get(n), whenDefined(n) { if (defs.has(n)) return Promise.resolve(defs.get(n)); let w = waiting.get(n); if (!w) { w = {}; w.p = new Promise(f => { w.f = f; }); waiting.set(n, w); } return w.p; }, upgrade() {} });
 
+for (const [k, v] of [['nodeType', 1], ['namespaceURI', HTMLNS], ['prefix', null], ['scrollTop', 0], ['scrollLeft', 0]]) def(Element.prototype, k, v);
+def(Text.prototype, 'nodeType', 3); def(Comment.prototype, 'nodeType', 8);
 function make(t, ns) {
     t = String(t);
     if (ns && ns !== HTMLNS) return new SVGElement(t, ns);
@@ -634,7 +668,7 @@ class Document extends Node {
             parentNode() { let p = this.currentNode; while (p && p !== root) { p = p.parentNode; if (p && ok(p) === 1) return (this.currentNode = p); } return null; } };
     }
     createNodeIterator(r, w, f) { return this.createTreeWalker(r, w, f); } importNode(n, d) { return n.cloneNode(d); } adoptNode(n) { if (n.parentNode) n.parentNode.removeChild(n); return n; }
-    getElementById(id) { id = String(id); for (const e of walk(this)) if (e._a.get('id') === id) return e; return null; } getElementsByName(n) { return this.querySelectorAll('[name="' + String(n).replace(/["\\]/g, '\\$&') + '"]'); }
+    getElementById(id) { id = String(id); for (let e = nextEl(this, this); e; e = nextEl(e, this)) if (e._a.get('id') === id) return e; return null; } getElementsByName(n) { return this.querySelectorAll('[name="' + String(n).replace(/["\\]/g, '\\$&') + '"]'); }
     write(...a) { const f = new DocumentFragment(); parse(a.join(''), f, false); const c = this._cur; if (c && c.parentNode) c.parentNode.insertBefore(f, c.nextSibling); else this._body.appendChild(f); } writeln(...a) { this.write(...a, '\n'); } open() { return this; } close() {}
     hasFocus() { return true; } execCommand() { return false; } queryCommandSupported() { return false; } elementFromPoint() { return this._body; } elementsFromPoint() { return [this._body]; } getSelection() { return G.getSelection(); } exitFullscreen() { return Promise.resolve(); } hasStorageAccess() { return Promise.resolve(true); }
 }
@@ -714,8 +748,12 @@ class AbortSignal extends EventTarget { constructor() { super(); this.aborted = 
 const abortS = (s, r) => { if (!s.aborted) { s.aborted = true; s.reason = r === undefined ? domErr('The operation was aborted', 'AbortError') : r; s.dispatchEvent(new Event('abort')); } };
 def(G, 'AbortSignal', AbortSignal); def(G, 'AbortController', class AbortController { constructor() { this.signal = new AbortSignal(); } abort(r) { abortS(this.signal, r); } });
 function local(u) { if (/^data:/i.test(u)) { const i = u.indexOf(','), s = u.slice(i + 1); if (/;base64/i.test(u.slice(0, i))) { const b = atob(s), a = new Uint8Array(b.length); for (let k = 0; k < b.length; k++) a[k] = b.charCodeAt(k); return a.buffer; } return enc(decodeURIComponent(s)); } if (/^blob:/i.test(u)) { const b = blobs.get(u); return b instanceof Blob ? b._b : null; } return undefined; }
+/* 1.2.10: loading a page of the site before the visitor asks for it (Next.js and others, for each link): not answered */
+const early = r => /^(GET|HEAD)$/.test(r.method) && (['next-router-prefetch', 'next-router-segment-prefetch', 'x-purpose', 'purpose', 'x-moz', 'sec-purpose'].some(k => { const v = r.headers.get(k); return v !== null && (k[0] === 'n' || /prefetch/i.test(v)); }) ||
+    (r.method === 'HEAD' && doc.links.some(a => a.href.split('#')[0] === r.url.split('#')[0])));
 def(G, 'fetch', (u, o) => new Promise((ok, no) => {
     const r = new Request(u, o);
+    if (early(r)) return;
     task(() => {
         if (r.signal && r.signal.aborted) return no(r.signal.reason);
         const l = local(r.url), a = l !== undefined ? { status: l ? 200 : 0, buf: l, url: r.url } : ask(r.method, r.url, hdrText(r.headers, r.url, r.method), r._b, 'fetch');
@@ -803,15 +841,16 @@ const go = {
         skeleton(doc);
         def(G, 'HTMLElement', HTMLElement);
         parse('<head>' + html.replace(/^\ufeff/, ''), doc, false);
-        for (const e of [...walk(doc)]) { if (e._a.size) named(e._a.get('id')); if (e.localName === 'script') startScript(e); }
+        for (const e of walk(doc)) { if (e._a.size) named(e._a.get('id')); if (e.localName === 'script') startScript(e); }
         parsing = 0;
         const now = [], later = [], async = [];
         for (const e of queue) (e._a.has('src') && e._a.has('async') ? async : (e._a.get('type') || '').toLowerCase() === 'module' || (e._a.has('src') && e._a.has('defer')) ? later : now).push(e);
         queue = [];
+        for (const l of [now, later]) for (const e of l) if (e._a.has('src')) try { trusted.add(new URL(abs(e._a.get('src'))).hostname); } catch (x) {}
         const step1 = l => { for (const e of l) task(() => loadScript(e)); };
         step1(now);
-        task(() => { for (const e of [...walk(doc)]) if (e.localName !== 'script' && e.localName !== 'iframe') { if (e._conn) e._conn(); if (e._attr && e._a.has('src')) e._attr('src', e._a.get('src')); if (e._src) for (const c of e.querySelectorAll('source')) e._src(c); } });
-        task(() => { doc.readyState = 'interactive'; doc.dispatchEvent(new Event('readystatechange')); step1(later); step1(async);
+        task(() => { for (const e of walk(doc)) if (e.localName !== 'script' && e.localName !== 'iframe') { if (e._conn) e._conn(); if (e._attr && e._a.has('src')) e._attr('src', e._a.get('src')); if (e._src) for (const c of e.querySelectorAll('source')) e._src(c); } });
+        task(() => { doc.readyState = 'interactive'; doc.dispatchEvent(new Event('readystatechange')); step1(later); step1(async.filter(e => !foreign(e))); async.filter(foreign).forEach(addLazy);
             task(() => { doc.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
                 task(() => { doc.readyState = 'complete'; doc.dispatchEvent(new Event('readystatechange')); fire1(G, new Event('load'), 2); fire1(G, new Event('pageshow'), 2); }); }); });
     },
@@ -820,7 +859,8 @@ const go = {
     press() {
         const S = '.vjs-big-play-button,.jw-icon-display,.plyr__control--overlaid,button[aria-label*="play" i],[class*="play-button" i],[class*="playbutton" i],[class*="play-btn" i],[class*="btn-play" i],[class*="play_btn" i],[class*="playbtn" i],[id*="play-button" i],[id*="playbutton" i],[id*="play-btn" i],[class~="play" i],[id="play" i],[class*="poster" i],[data-poster],.play-wrapper,[class*="play-icon" i],[class*="player-overlay" i],video';
         let n = 0;
-        for (const e of doc.querySelectorAll(S)) { if (n >= 6) break; if (e.closest('a[href^="http"]')) continue; n++; try { e.click(); } catch (x) { report(x, 'click'); } }
+        const may = e => e.localName === 'video' || (e._a.l !== null && (e._a.has('data-poster') || /play|poster|jw-icon/i.test((e._a.get('class') || '') + ' ' + (e._a.get('id') || '') + ' ' + (e._a.get('aria-label') || ''))));   /* (1.2.10: first the cheap test) */
+        for (const e of walk(doc)) { if (n >= 6) break; if (!may(e) || !e.matches(S)) continue; if (e.closest('a[href^="http"]')) continue; n++; try { e.click(); } catch (x) { report(x, 'click'); } }
         return n;
     },
     /* 1.2.8: the site's own search box: the words typed into it, then Enter. 1 = done, 0 = no box (a "search" button pressed: ask again), -1 = none at all */
@@ -847,8 +887,15 @@ const go = {
         });
         return 1;
     },
+    /* 1.2.10: how many pages of the site it shows as pictures with a link; 0 while it loads, and (not a home page) when it has a player */
+    list(home) {
+        if (doc.readyState !== 'complete' || (!home && doc.querySelector('video,iframe'))) return 0;
+        const s = new Set(), h = siteOf(loc.hostname);
+        for (const a of doc.links) if (a.querySelector('img') && siteOf(a.hostname || '') === h) s.add(a.href);
+        return s.size;
+    },
     url() { return loc.href; },
-    html() { return doc ? outer(doc.documentElement) + [...walk(doc)].map(e => e._sh ? inner(e._sh) : '').join('') : ''; },
+    html() { return doc ? outer(doc.documentElement) + walk(doc).map(e => e._sh ? inner(e._sh) : '').join('') : ''; },
     rejected(e) { if (nreports++ < 40) say('promise', e); }
 };
 return go;

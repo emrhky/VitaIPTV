@@ -217,7 +217,7 @@ Kodi style as `link|User-Agent=...&Referer=...`. The app sends them with every r
 | Films: MKV, MP4, TS, AVI, MPG / VOB, VCD .dat, FLV files (FLV: from the start, no jumping) | WMV, RealVideo |
 | AC-3 / E-AC-3, DTS, 5.1 / 7.1 AAC, Opus, Vorbis audio (as stereo) | Interlaced broadcasts (576i, 1080i may stutter) |
 | http and https | TrueHD audio (DTS-HD: its DTS core plays) |
-| AES-128 HLS, HLS with fMP4 / CMAF segments | SAMPLE-AES / DRM |
+| AES-128 HLS, HLS with fMP4 / CMAF segments (also as parts of one file) | SAMPLE-AES / DRM |
 | Subtitles: SRT / ASS text, PGS pictures (MKV) | VobSub (DVD picture subtitles) |
 
 **About "720p":** through the public API, the Vita's hardware decoder is limited to roughly H.264 level 3.1:

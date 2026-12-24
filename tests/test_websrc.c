@@ -351,6 +351,15 @@ static void site_lists(void)
     assert(web_search_template(NO, strlen(NO), "https://no.test/", u, sizeof u) == 0);
     assert(web_search_fill("https://no.test/", "x", u, sizeof u) == -1);
     assert(web_card_match("KARA Deniz (2020)", "kara deniz") == 2 && web_card_match("Mavi", "kara deniz") == 0);
+    /* 1.2.10: subtitles are not videos; players not looked into; the "search" link */
+    static WebScan s10;
+    static const char VT[] = "<title>F</title><video><source src=/v/a.mp4><track kind=captions src='/c/a-fr.vtt'></video><video src=/c/a-fr.vtt></video><video src=/c/b.srt?x=1></video><video src=/t/thumbs.vtt></video>"
+        "<iframe src=https://www.youtube.com/embed/abc></iframe><iframe src='//www.facebook.com/plugins/x'></iframe><iframe src=https://notyoutube.com/e/1></iframe>";
+    web_scan(VT, strlen(VT), "https://films.test/f", &s10);
+    assert(s10.n == 1 && s10.nsubs == 2 && !strcmp(s10.subs[0], "https://films.test/c/a-fr.vtt") && s10.youtube == 1 && s10.nframes == 1);
+    static const char SL[] = "<a href=/research>R</a><abbr href=/search>x</abbr><a class=i href='/tr/search?q=x'>q</a><a href=https://other.test/search>o</a><a href=/tr/ara/>Ara</a>";
+    assert(web_search_page(SL, strlen(SL), "https://films.test/tr/", u, sizeof u) == 1 && !strcmp(u, "https://films.test/tr/ara/"));
+    assert(web_search_page("<a href=/x>", 11, "https://films.test/", u, sizeof u) == 0);
     /* 1.2.9 */
     assert(web_same_page("https://a.test", "https://a.test/") && web_same_page("https://a.test/x/#y", "https://a.test/x") && !web_same_page("https://a.test/x", "https://a.test/"));
     assert(web_item_page("<meta property=\"og:type\" content=\"video.movie\">", 48) && !web_item_page("<meta property=\"og:type\" content=\"website\">", 45) && !web_item_page("og:type", 7));

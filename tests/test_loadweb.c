@@ -65,6 +65,10 @@ static int sceKernelWaitThreadEnd(int t, void *a, void *b) { (void)t; (void)a; (
 #define sceKernelDelayThread(us) usleep(us)
 /* the app's list (1.2.8: a page's links, the search, O) */
 #define T(x) (x)
+#include "hls.h"
+#include "srt.h"
+static const struct SrtList *now_subs;
+static void tsp_set_ext_subs(const struct SrtList *s, int n) { (void)n; now_subs = s; }
 enum { SEC_LIVE, SEC_FILMS };
 static int section, cur_src, nsources = 1, job_active, focus, sel, nvis, vis[2000], cur_group, g_all, ia_sel_after = -1, ia_keep_on;
 static Source sources[1];
@@ -80,6 +84,8 @@ static char err[200], note[200];
 static int show(int r)
 {
     printf("RESULT %d %s\nNOTE %s\nSEL %d SINGLE %d\n", r, err, note, sel, web_single);
+    for (int i = 0; i < chans.count; i++) if (chans.items[i].kind == CH_FILM) printf("FILM %d\n", i);
+    for (int k = 0; k < web_nsubs; k++) printf("SUBS %s %d %s\n", web_subs[k].lang, web_subs[k].n, !strcmp(web_subs_for, chans.items[0].url) ? "for it" : "for another");
     for (int i = 0; i < chans.count; i++) {
         const char *p = channel_extra(&chans, &chans.items[i], CX_POSTER);
         printf("ITEM %s | %s%s%s\n", chans.items[i].name, chans.items[i].url, p ? " | poster " : "", p ? p : "");
@@ -127,6 +133,7 @@ int main(int argc, char **argv)
         else puts("PLAY");
     }
     web_clear();
+    web_subs_clear();
     channel_list_free(&chans);
     cio_pool_close();
     return 0;

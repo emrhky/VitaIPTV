@@ -17,6 +17,9 @@ sh(f"ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=1280x720:rate=30 -f lav
 os.makedirs(f"{T}/hls")
 sh(f"ffmpeg -loglevel error -y -i {T}/s720.ts -c copy -f hls -hls_time 1 -hls_list_size 0 -hls_playlist_type vod "
    f"-hls_segment_filename {T}/hls/seg%03d.ts {T}/hls/index.m3u8")
+os.makedirs(f"{T}/one")                      # 1.2.10: fMP4 HLS as parts of one file
+sh(f"ffmpeg -loglevel error -y -i {T}/s720.ts -c copy -bsf:a aac_adtstoasc -f hls -hls_segment_type fmp4 -hls_flags single_file -hls_time 1 -hls_list_size 0 -hls_playlist_type vod "
+   f"-hls_segment_filename {T}/one/one.mp4 {T}/one/index.m3u8")
 VSRC = ("-f lavfi -i testsrc2=size=640x360:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 12 "
         "-c:v libx264 -bf 2 -g 25 -keyint_min 25 -sc_threshold 0 -pix_fmt yuv420p -c:a aac -ac 2")
 sh(f"ffmpeg -loglevel error -y {VSRC} {T}/film.mp4")

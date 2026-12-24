@@ -389,6 +389,7 @@ static int next_subs;
 static char ext_subs_for[IPTV_URL_MAX];
 static void ext_subs_load(const char *url, int film)
 {
+    if (film && web_nsubs && !strcmp(url, web_subs_for)) { tsp_set_ext_subs(web_subs, web_nsubs); return; }   /* 1.2.10: a web page's */
     if (film && !strcmp(url, ext_subs_for)) { tsp_set_ext_subs(next_subs ? ext_subs : NULL, next_subs); return; }
     tsp_set_ext_subs(NULL, 0);                               /* (nothing plays now: the old lists may go) */
     for (int k = 0; k < next_subs; k++) srt_free(&ext_subs[k]);
@@ -501,7 +502,7 @@ static void play_channel_ex(int vi, int use_proxy)
     tsp_set_audio(aud_id, aud_lang);                         /* 0.5.0: the audio track (or language) chosen */
     tsp_set_sub(sub_id, sub_lang, sub_off);                  /* 0.7.0: subtitles */
     tsp_set_sub_delay(sub_delay_ms);
-    ext_subs_load(url, !arch_on && chans.items[vis[vi]].kind == CH_FILM);   /* 1.3.1: .srt files beside it */
+    ext_subs_load(web_nsubs && !strcmp(chans.items[vis[vi]].url, web_subs_for) ? web_subs_for : url, !arch_on && chans.items[vis[vi]].kind == CH_FILM);   /* 1.3.1: .srt files beside it */
     tsp_set_via_server(use_proxy);
     tsp_set_hls_bw(res_bw);
     via_proxy = 0;

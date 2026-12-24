@@ -49,6 +49,9 @@ static const Pair FIXED[] = {
       "archive.org/details/... (bir koleksiyon ya da film), archive.org/search?query=... ya da kelimeler (ör. charlie chaplin)." },
     { "A page with a video in it. A site that makes its video with JavaScript needs \"JavaScript on web pages\" in Settings.",
       "İçinde video olan bir sayfa. Videosunu JavaScript ile açan siteler için Ayarlar'dan \"Web sayfalarında JavaScript\" açılmalı." },
+    /* 1.2.10 */
+    { "The video is on YouTube: the app does not play it",
+      "Video YouTube'da: uygulama onu oynatmıyor" },
     /* 1.2.9 */
     { "The site was too slow: its search box was not reached",
       "Site çok yavaştı: arama kutusuna sıra gelmedi" },
@@ -444,7 +447,6 @@ static const Pair FIXED[] = {
     { "Not an AVI file", "AVI dosyası değil" }, { "AVI header too big", "AVI başlığı çok büyük" },
     { "AVI header could not be read", "AVI başlığı okunamadı" }, { "AVI file without its header", "AVI dosyasının başlığı yok" },
     { "AVI file without its film (movi)", "AVI dosyasında film yok (movi)" }, { "AVI file without video or sound", "AVI dosyasında görüntü ya da ses yok" },
-    { "HLS in parts of one file (byte ranges): not supported", "Tek dosyanın parçalarından oluşan HLS (byte range): desteklenmiyor" },
     { "HLS fMP4: its init segment could not be got", "HLS fMP4: başlangıç parçası alınamadı" },
     { "HLS fMP4: the init segment has no moov", "HLS fMP4: başlangıç parçasında moov yok" },
     { "The server does not give this now (HTTP 405): the account is busy or it is not available",

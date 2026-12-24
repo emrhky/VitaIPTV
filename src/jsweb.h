@@ -32,6 +32,9 @@ typedef struct {
     size_t stack;                           /* the thread's stack this may use (0 = 256 KB) */
     int look;                               /* 1.2.8: only for the page as its scripts make it (its links): "play" is not
                                              * pressed, a video does not end it */
+    int list;                               /* 1.2.10: this many links with a picture are enough: it ends ("list"); 0 = no */
+    int home;                               /* 1.2.10: it is a site's home page (its links count beside a player too) */
+    int max_task;                           /* 1.2.10: one script / task may take this long (ms, without the network; 0 = no limit) */
     const char *search;                     /* 1.2.8: words typed into the page's own search box when it is ready (NULL = none);
                                              * then html / nav are the results' (a video does not end it) */
 } JsWebCfg;
@@ -49,7 +52,7 @@ typedef struct {
     unsigned net_ms;                        /* 1.2.8: of ms: waiting for the network */
     int blob;                               /* a playlist made inside the page */
     unsigned ms, mem_kb;                    /* how long, the most memory */
-    const char *ended;                      /* why it ended ("finished", "found", "time", "memory", "stopped") */
+    const char *ended;                      /* why it ended ("finished", "found", "list", "time", "memory", "stopped") */
     char error[200];                        /* the first error */
     char *html; size_t html_len;            /* the page as the scripts left it (malloc'd, may be NULL) */
     char *data; size_t data_len;            /* the JSON / HTML it loaded, one after another (malloc'd, may be NULL) */

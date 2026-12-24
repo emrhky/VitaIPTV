@@ -34,6 +34,11 @@ int main(void)
     assert(srt_parse(&l, c, strlen(c)) == 0);
     srt_guess_lang(&l, "film.srt", lang); assert(!lang[0]);
     srt_free(&l);
+    /* 1.2.10: WebVTT: a head, times without hours, words after the time, a note */
+    const char *w = "WEBVTT\n\nNOTE made by hand\n\n00:00.000 --> 00:08.380 align:start\n<v Ana>Bonjour</v>\n\ncue-2\n01:02:03.500 --> 01:02:04.000\nSalut\n";
+    assert(srt_parse(&l, w, strlen(w)) == 0 && l.n == 2 && l.cues[0].start_ms == 0 && l.cues[0].end_ms == 8380 && !strcmp(l.cues[0].text, "Bonjour") && l.cues[1].start_ms == 3723500);
+    srt_guess_lang(&l, "https://a.test/video-captions/15974515-8f58-fr.vtt", lang); assert(!strcmp(lang, "fre"));
+    srt_free(&l);
     assert(srt_parse(&l, "nothing here", 12) != 0);
     srt_free(&l);
     puts("all srt tests passed");

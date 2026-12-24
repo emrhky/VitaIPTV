@@ -107,6 +107,10 @@ os.makedirs(f"{T}/fmp4", exist_ok=True)
 sh(f"ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 6 "
    f"-c:v libx264 -bf 2 -g 25 -pix_fmt yuv420p -c:a aac -ac 2 -f hls -hls_segment_type fmp4 -hls_time 2 -hls_playlist_type vod "
    f"-hls_fmp4_init_filename init.mp4 -hls_segment_filename {T}/fmp4/s%03d.m4s {T}/fmp4/index.m3u8")
+# 1.2.10: the same as parts of one file (#EXT-X-BYTERANGE, as PeerTube gives its films)
+os.makedirs(f"{T}/fmp4one", exist_ok=True)
+sh(f"ffmpeg -loglevel error -y -i {T}/fmp4/index.m3u8 -c copy -f hls -hls_segment_type fmp4 -hls_flags single_file -hls_time 2 -hls_playlist_type vod "
+   f"-hls_segment_filename {T}/fmp4one/one.mp4 {T}/fmp4one/index.m3u8")
 # 1.2.2b: software video: MPEG-2 (SD TV: interlaced, MP2 sound), MPEG-4 Part 2 / DivX 3 in AVI (MP3), MKV, MP4
 SW = "-f lavfi -i testsrc2=size={s}:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t {d}"
 sh(f"ffmpeg -loglevel error -y {SW.format(s='720x576', d=6)} -c:v mpeg2video -b:v 4M -flags +ilme+ildct -top 1 -g 12 -bf 2 -c:a mp2 -b:a 192k -f mpegts {T}/mpeg2.ts")

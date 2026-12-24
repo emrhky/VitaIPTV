@@ -38,6 +38,7 @@ typedef struct {
     int key_uri_len;
     int has_iv;                         /* IV given, else the sequence number */
     uint8_t iv[16];
+    uint64_t from, len;                 /* 1.2.10: #EXT-X-BYTERANGE: its part of the file (len 0 = the whole file) */
 } HlsSegment;
 
 typedef struct {
@@ -49,7 +50,8 @@ typedef struct {
     int fmp4;                           /* #EXT-X-MAP: fragmented MP4 segments */
     const char *map_uri;                /* 1.2.2b: its init segment (in the playlist text, not terminated) */
     int map_uri_len;
-    int byterange;                      /* 1.2.2b: #EXT-X-BYTERANGE (parts of one file): not played */
+    uint64_t map_from, map_len;         /* 1.2.10: its part of the file (map_len 0 = the whole file) */
+    int byterange;                      /* 1.2.2b: #EXT-X-BYTERANGE: parts of one file (1.2.10: played) */
     int nseg;
     HlsSegment *seg;                    /* malloc'd, free with hls_media_free */
 } HlsMedia;

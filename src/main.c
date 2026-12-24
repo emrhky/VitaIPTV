@@ -54,6 +54,7 @@
 #include "jsweb.h"                      /* 1.2.7 */
 #include "syscookie.h"                  /* 1.2.6 */
 #include "srt.h"
+#include "hls.h"
 #include <psp2/rtc.h>
 
 #define NET_POOL_SIZE (4 * 1024 * 1024)

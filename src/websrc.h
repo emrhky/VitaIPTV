@@ -51,6 +51,7 @@ int  ia_list_videos(const char *json, size_t len, const char *id, IaVideo *out, 
 
 /* ---- web pages ---- */
 #define WEB_MAX_VIDEOS 300                  /* 1.2.1: 24 -> 300 (a folder's list of files: archive.org/download/ID/) */
+#define WEB_MAX_SUBS 4
 #define WEB_MAX_FRAMES 8                    /* 1.2.4y: 3 -> 8 (two steps deep: a player page inside an embed page) */
 enum { WV_FILE = 1, WV_HLS, WV_DASH };
 typedef struct {
@@ -74,6 +75,9 @@ typedef struct {
     int js_player;                          /* a known JavaScript player is named (jwplayer, video.js, hls.js...) */
     int drm;                                /* DRM is named (widevine, playready, fairplay...) */
     int skipped_formats;                    /* 1.5.1: WebM / Ogg videos seen (VP8 / VP9 / Theora: left out) */
+    char subs[WEB_MAX_SUBS][IPTV_URL_MAX];  /* 1.2.10: subtitle files named (.vtt, .srt): not videos */
+    int nsubs;
+    int youtube;                            /* 1.2.10: YouTube players shown in it (not looked into: the app does not play them) */
 } WebScan;
 /* the videos of a page (base: its address, for relative ones); more pages (iframes) may be added to the same scan */
 void web_scan(const char *html, size_t len, const char *base, WebScan *out);
@@ -100,6 +104,7 @@ int  web_card_match(const char *title, const char *words);   /* how many of the 
  * (SearchAction) or its search form (GET). 1 = found; 2 = out is its OpenSearch description's address: download that
  * and web_opensearch it; 0 = none */
 int  web_search_template(const char *html, size_t len, const char *base, char *out, size_t cap);
+int  web_search_page(const char *html, size_t len, const char *base, char *out, size_t cap);   /* 1.2.10: 1 = out: the page its "search" link opens */
 int  web_opensearch(const char *xml, size_t len, const char *base, char *out, size_t cap);   /* 1 = found */
 int  web_search_fill(const char *tmpl, const char *words, char *out, size_t cap);   /* 0 = ok, -1 = no %s / too long */
 int  web_item_page(const char *html, size_t len);   /* 1.2.9: it says it is one film's / episode's page (og:type video..., VideoObject) */

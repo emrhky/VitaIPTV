@@ -68,6 +68,8 @@ static void *go(void *x)
     JsWebCfg c = { .ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36", .fetch = fetch, .log = logline, .stop = stopf, .cookie = cook, .stack = 700 * 1024 };
     if (getenv("MAXMS")) c.max_ms = atoi(getenv("MAXMS"));
     if (getenv("MEMMB")) c.mem = (size_t)atoi(getenv("MEMMB")) << 20;
+    c.list = getenv("LIST") ? atoi(getenv("LIST")) : 0;       /* 1.2.10 */
+    c.max_task = getenv("TASK") ? atoi(getenv("TASK")) : 0;
     c.search = getenv("SEARCH");                             /* 1.2.8 */
     if (getenv("STOPAT")) stop_at = atoi(getenv("STOPAT"));
     int r = js_web_run(h, n, u, &c, &R);
