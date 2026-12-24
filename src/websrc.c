@@ -836,6 +836,16 @@ static int frame_depth(const WebScan *s, int page)
  * whole addresses that look like a video or a playlist (an extension, or /hls/, manifest, playlist, .m3u8 in the
  * query): nothing hidden or put together by the script is worked out (encoded, packed or protected players are
  * left alone: their reason goes to webcheck.txt). */
+void web_add_frame(WebScan *s, const char *full)
+{
+    for (int i = 0; i < s->nframes; i++) if (!strcmp(s->frames[i], full)) return;
+    if (s->nframes >= WEB_MAX_FRAMES || strlen(full) >= IPTV_URL_MAX || frame_depth(s, s->cur_page) >= (s->max_depth > 0 ? s->max_depth : 1)) return;
+    s->frame_from[s->nframes] = s->cur_page;
+    memcpy(s->frames[s->nframes++], full, strlen(full) + 1);
+}
+
+void web_add_video(WebScan *s, const char *url, int kind) { add_video(s, url, url, strlen(url), kind, NULL); }
+
 static void scan_player_keys(WebScan *s, const char *html, const char *end, const char *base)
 {
     static const char *const KEYS[] = { "file", "src", "source", "sources", "hls", "hlsurl", "hls_url", "videourl", "video_url",
@@ -915,13 +925,8 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
             if (tag_attr(t, te, "src", a, sizeof a) && a[0] && s->nframes < WEB_MAX_FRAMES && strncasecmp(a, "about:", 6)) {
                 char full[IPTV_URL_MAX * 2];
                 web_resolve(base, a, full, sizeof full);
-                int dup = 0;
-                for (int i = 0; i < s->nframes; i++) if (!strcmp(s->frames[i], full)) dup = 1;
-                if (!dup && strlen(full) < IPTV_URL_MAX && !video_kind(full) && frame_depth(s, s->cur_page) < (s->max_depth > 0 ? s->max_depth : 1)) {
-                    s->frame_from[s->nframes] = s->cur_page;
-                    memcpy(s->frames[s->nframes++], full, strlen(full) + 1);
-                }
-                else if (video_kind(full)) add_video(s, base, full, strlen(full), 0, NULL);
+                if (video_kind(full)) add_video(s, base, full, strlen(full), 0, NULL);
+                else web_add_frame(s, full);
             }
         } else if (tl == 4 && !strncasecmp(t, "meta", 4)) {
             char key[48];

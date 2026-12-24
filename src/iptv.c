@@ -1436,6 +1436,7 @@ void settings_parse(const char *text, Settings *st)
             else if (!strcmp(k, "snd_field")) st->snd_field = small_num(v, 3, 3);
             else if (!strcmp(k, "auto_dl")) st->auto_dl = small_num(v, 2, 0);   /* 1.2.3 */
             else if (!strcmp(k, "touch")) st->touch = small_num(v, 1, 0);
+            else if (!strcmp(k, "web_js")) st->web_js = small_num(v, 1, 0);   /* 1.2.7 */
             else if (!strcmp(k, "log")) st->log_all = small_num(v, 1, 0);   /* 1.2.4n */
             else if (!strcmp(k, "adelay_sp") || !strcmp(k, "adelay_hp") || !strcmp(k, "adelay_bt")) {
                 int n = atoi(v);                             /* 1.2.1; 1.2.2: 0..1000 ms (below 0 did nothing), 50 ms steps */
@@ -1464,7 +1465,7 @@ int settings_format(const Settings *st, char *out, size_t outsz)
                      st->plain_letters ? "plain_letters=1\n" : "", st->pin[0] ? "pin=" : "", st->pin, st->pin[0] ? "\n" : "");
     if (w < 0 || (size_t)w >= outsz) return -1;
     /* 0.8.1: subtitles and the theme, only when changed */
-    char ex[256];
+    char ex[400];
     int e = 0;
     ex[0] = 0;
     if (st->sub_size != 1) e += snprintf(ex + e, sizeof ex - (size_t)e, "sub_size=%d\n", st->sub_size);
@@ -1481,6 +1482,7 @@ int settings_format(const Settings *st, char *out, size_t outsz)
     if (st->snd_field != 3) e += snprintf(ex + e, sizeof ex - (size_t)e, "snd_field=%d\n", st->snd_field);
     if (st->auto_dl) e += snprintf(ex + e, sizeof ex - (size_t)e, "auto_dl=%d\n", st->auto_dl);   /* 1.2.3 */
     if (st->touch) e += snprintf(ex + e, sizeof ex - (size_t)e, "touch=1\n");
+    if (st->web_js) e += snprintf(ex + e, sizeof ex - (size_t)e, "web_js=1\n");   /* 1.2.7 */
     if (st->log_all) e += snprintf(ex + e, sizeof ex - (size_t)e, "log=1\n");   /* 1.2.4n */
     if (st->adelay_sp) e += snprintf(ex + e, sizeof ex - (size_t)e, "adelay_sp=%d\n", st->adelay_sp);   /* 1.2.1 */
     if (st->adelay_hp) e += snprintf(ex + e, sizeof ex - (size_t)e, "adelay_hp=%d\n", st->adelay_hp);

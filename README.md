@@ -147,9 +147,10 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   data, `.mp4` / `.m3u8` addresses in it, addresses given plainly to a JavaScript player such as JW Player or
   Video.js, links to video files, and the pages shown inside it, two steps deep, each asked with the page it is in
   as its Referer). The cookies the site sets go with its inner pages and its videos, as in a browser; they are
-  kept in memory only (never written to the memory card), each only for its own site. JavaScript does not run on
-  the Vita: a site that makes its video only then, or hides or protects its address, gives nothing, and the app
-  says why (also: DRM, DASH, H.265, WebM / Ogg). A site that first wants a browser check (a robot test) is told
+  kept in memory only (never written to the memory card), each only for its own site. A site that makes its video
+  with JavaScript needs **Settings > *JavaScript on web pages*** (off unless you turn it on): the page's own scripts
+  then run in the app until they name the video. It takes some seconds and does not work with every site. What hides
+  or protects its video gives nothing, and the app says why (also: DRM, DASH, H.265, WebM / Ogg). A site that first wants a browser check (a robot test) is told
   as such; the app does not try to pass it. A page to try it with:
   `https://www.w3schools.com/html/html5_video.asp`. `ux0:data/VitaIPTV/webcheck.txt` lists what the last page gave. **Only for pages whose videos
   you may watch this way.**

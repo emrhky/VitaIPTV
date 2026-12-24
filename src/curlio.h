@@ -66,6 +66,10 @@ typedef struct {
     int *reused;                        /* 1.2.4r: out, may be NULL: it went over an open connection */
     int gzip;                           /* 1.2.5: 1 = ask for the body gzipped (lists: text); data() gets it unpacked */
     uint64_t *wire;                     /* 1.2.5: out, may be NULL: the body's bytes as they came, when it was gzipped (else 0) */
+    const char *method;                 /* 1.2.7: NULL = GET; else "POST"... with body (body_len bytes, may be none) */
+    const void *body;
+    size_t body_len;
+    const char *headers;                /* 1.2.7: more header lines, each with its "\r\n" (NULL = none) */
     CioJar *jar;                        /* 1.2.4z: NULL = no cookies (as before); else sent and kept */
 } CioRequest;
 

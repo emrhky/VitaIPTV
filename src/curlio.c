@@ -685,6 +685,18 @@ static int tcp_connect(const char *host, int port, const CioRequest *rq, char *e
 }
 
 /* appends to the request, never past its end (a long link plus long headers just makes k reach the end) */
+/* 1.2.7: header lines have this one ("accept:", small letters) */
+static int has_line(const char *h, const char *name)
+{
+    size_t n = strlen(name);
+    while (h && *h) {
+        if (!strncasecmp(h, name, n)) return 1;
+        h = strchr(h, '\n');
+        if (h) h++;
+    }
+    return 0;
+}
+
 static void rq_add(char *b, size_t cap, int *k, const char *fmt, ...)
 {
     if (*k < 0 || (size_t)*k >= cap - 1) return;
@@ -1166,7 +1178,7 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
     CioKeep *kp = rq->shared ? NULL : rq->keep;
     if (kp) { kp->reused = 0; kp->why[0] = 0; }
     if (rq->reused) *rq->reused = 0;
-    int no_reuse = 0, pk = -1, tried403 = 0;
+    int no_reuse = 0, pk = -1, tried403 = 0, to_get = 0;
 #define DROP_CP() do { conn_drop(cp); cp = NULL; if (pk >= 0) { pool_give(pk, NULL); pk = -1; } } while (0)
     uint8_t *hb = malloc(16384 + 1), *buf = malloc(16384);
     if (!hb || !buf) { free(hb); free(buf); snprintf(err, errsz, "Out of memory"); return -1; }
@@ -1208,10 +1220,11 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
         }
         int def = (tls && port == 443) || (!tls && port == 80);
         int k = 0;
-        rq_add(req, sizeof req, &k, "GET %s HTTP/1.1\r\nHost: %s", path, host);
+        const char *mt = rq->method && rq->method[0] && !to_get ? rq->method : "GET";   /* 1.2.7 */
+        rq_add(req, sizeof req, &k, "%s %s HTTP/1.1\r\nHost: %s", mt, path, host);
         if (!def) rq_add(req, sizeof req, &k, ":%d", port);
-        rq_add(req, sizeof req, &k, "\r\nUser-Agent: %s\r\nAccept: */*\r\nConnection: %s\r\n",
-                      rq->ua && rq->ua[0] ? rq->ua : NET_UA, kp || pk >= 0 ? "keep-alive" : "close");
+        rq_add(req, sizeof req, &k, "\r\nUser-Agent: %s\r\n%sConnection: %s\r\n",
+                      rq->ua && rq->ua[0] ? rq->ua : NET_UA, rq->headers && has_line(rq->headers, "accept:") ? "" : "Accept: */*\r\n", kp || pk >= 0 ? "keep-alive" : "close");
 #ifdef CIO_ZLIB
         if (rq->gzip && !rq->range) rq_add(req, sizeof req, &k, "Accept-Encoding: gzip\r\n");   /* 1.2.5 */
 #endif
@@ -1231,9 +1244,12 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
                                             (unsigned long long)rq->range_from, (unsigned long long)rq->range_to);
             else rq_add(req, sizeof req, &k, "Range: bytes=%llu-\r\n", (unsigned long long)rq->range_from);
         }
+        if (rq->headers) rq_add(req, sizeof req, &k, "%s", rq->headers);   /* 1.2.7 */
+        int has_body = strcmp(mt, "GET") && strcmp(mt, "HEAD");
+        if (has_body) rq_add(req, sizeof req, &k, "Content-Length: %u\r\n", (unsigned)rq->body_len);
         rq_add(req, sizeof req, &k, "\r\n");
         if (k >= (int)sizeof req - 1) { DROP_CP(); snprintf(err, errsz, "Request too long"); ret = -1008; break; }
-        if (conn_write(cp, req, (size_t)k) < 0) {
+        if (conn_write(cp, req, (size_t)k) < 0 || (has_body && rq->body_len && conn_write(cp, rq->body, rq->body_len) < 0)) {
             DROP_CP();
             if (reused) { no_reuse = 1; redirect--; continue; }   /* (the server closed the kept one: a new one) */
             snprintf(err, errsz, "Could not send the request"); ret = -1007; break;
@@ -1292,6 +1308,7 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
             char next[HLS_URL_MAX];
             hls_resolve(url, val, -1, next, sizeof next);
             snprintf(url, sizeof url, "%s", next);
+            if (code < 307) to_get = 1;                      /* 1.2.7: (a POST sent elsewhere: a GET there, as browsers do) */
             DROP_CP();
             continue;
         }
@@ -1304,7 +1321,7 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
             ret = 0;
             break;
         }
-        if (code == 403 && rq->shared && !tried403 && !stopped(rq)) {   /* 1.2.4r: once more on a new connection */
+        if (code == 403 && rq->shared && !rq->method && !tried403 && !stopped(rq)) {   /* 1.2.4r: once more on a new connection */
             DROP_CP();
             tried403 = 1;
             sleep_us(300000);

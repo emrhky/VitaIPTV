@@ -51,6 +51,7 @@
 #include "dl.h"
 #include "websrc.h"
 #include "hlsaes.h"                     /* 1.2.2 */
+#include "jsweb.h"                      /* 1.2.7 */
 #include "syscookie.h"                  /* 1.2.6 */
 #include "srt.h"
 #include <psp2/rtc.h>

@@ -28,6 +28,13 @@ Required statements:
 - zlib: Copyright (C) Jean-loup Gailly and Mark Adler.
 - libpng: Copyright (c) the PNG Reference Library Authors.
 
+## QuickJS (MIT)
+
+`third_party/quickjs` has the engine of QuickJS (the quickjs-ng project, v0.18.0, https://github.com/quickjs-ng/quickjs),
+unchanged; `qjs_port.h` there is this project's. It runs the JavaScript of web pages when the user turns that on.
+Copyright (c) 2017-2026 Fabrice Bellard, 2017-2024 Charlie Gordon, 2023-2026 Ben Noordhuis, Saul Ibarra Corretge and
+contributors. The licence text is in `third_party/quickjs/LICENSE` and in the VPK as `licenses/quickjs-LICENSE.txt`.
+
 ## FFmpeg (LGPL)
 
 When the VPK is built with AC-3 / E-AC-3 / AAC support, it contains FFmpeg 7.1's libavcodec and libavutil, linked

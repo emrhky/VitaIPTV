@@ -1,0 +1,84 @@
+/* 1.2.7: load_web itself (src/app/loading.c, cut out by run_jsweb_test.py as loadweb_part.h) with the real downloader
+ * (curlio) against a local server: test_loadweb URL JS(0/1) */
+#define _GNU_SOURCE
+#include <ctype.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include "curlio.h"
+#include "hlsaes.h"
+#include "iptv.h"
+#include "jsweb.h"
+#include "urlhdr.h"
+#include "websrc.h"
+#define APP_VERSION "test"
+#define WEB_REPORT "webcheck.txt"
+typedef struct { char *buf; size_t len, cap; int overflow; } Mem;
+static int mem_data(void *c, const uint8_t *d, size_t n)
+{
+    Mem *m = c;
+    m->buf = realloc(m->buf, m->len + n + 1);
+    memcpy(m->buf + m->len, d, n);
+    m->len += n;
+    m->buf[m->len] = 0;
+    return 0;
+}
+static volatile int net_cancel, no_gzip;
+static int net_stop_cb(void *c) { (void)c; return net_cancel; }
+static const char *http_ua, *http_referer;
+static CioJar *http_jar;
+static char *http_final;
+static size_t http_final_cap;
+static Settings settings;
+static int64_t now_unix(void) { return 0; }
+static unsigned now_ms(void) { struct timeval t; gettimeofday(&t, NULL); return (unsigned)(t.tv_sec * 1000 + t.tv_usec / 1000); }
+static unsigned mem_free_kb(void) { return 80 * 1024; }
+static void set_stage(const char *s) { (void)s; }
+#define plog(...) (printf(__VA_ARGS__), puts(""))
+int hlsaes_available(void) { return 1; }
+static int http_get(const char *url, const char *user, const char *pass, Mem *m, char *err, size_t cap)
+{
+    CioRequest rq = { url, user, pass, 5, 5, mem_data, net_stop_cb, m };
+    int st = 0;
+    rq.ua = http_ua; rq.referer = http_referer; rq.jar = http_jar;
+    if (http_final) { rq.final_url = http_final; rq.final_cap = http_final_cap; }
+    int r = cio_get(&rq, &st, err, cap);
+    if (st >= 400) { snprintf(err, cap, "Server answered HTTP %d", st); return -1; }
+    return r < 0 || !m->buf ? -1 : 0;
+}
+/* the Vita's threads */
+typedef int SceUID;
+typedef unsigned SceSize;
+static pthread_t th;
+static int (*thf)(SceSize, void *);
+static void *tha;
+static void *thm(void *x) { (void)x; void *a = tha; thf(sizeof a, &a); return NULL; }
+#define sceKernelExitThread(x) (x)
+static int sceKernelCreateThread(const char *n, int (*f)(SceSize, void *), int p, int st, int a, int c, void *o) { (void)n; (void)p; (void)st; (void)a; (void)c; (void)o; thf = f; return 1; }
+static int sceKernelStartThread(int t, SceSize n, void *a) { (void)t; (void)n; tha = *(void **)a; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 1 << 20); return pthread_create(&th, &at, thm, NULL); }
+static int sceKernelWaitThreadEnd(int t, void *a, void *b) { (void)t; (void)a; (void)b; return pthread_join(th, NULL); }
+#define sceKernelDeleteThread(t) (void)(t)
+#define sceKernelDelayThread(us) usleep(us)
+#include "loadweb_part.h"
+int main(int argc, char **argv)
+{
+    (void)argc;
+    static Source s;
+    ChannelList l;
+    memset(&l, 0, sizeof l);
+    char err[200] = "", note[200] = "";
+    cio_init();
+    settings.web_js = atoi(argv[2]);
+    snprintf(s.url, sizeof s.url, "%s", argv[1]);
+    snprintf(s.name, sizeof s.name, "Test");
+    int r = load_web(&s, &l, err, sizeof err, note, sizeof note);
+    printf("RESULT %d %s\n", r, err);
+    for (int i = 0; i < l.count; i++) printf("ITEM %s | %s\n", l.items[i].name, l.items[i].url);
+    channel_list_free(&l);
+    cio_pool_close();
+    return 0;
+}

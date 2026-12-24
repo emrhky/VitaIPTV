@@ -259,6 +259,7 @@ static int f_lang, f_adult, f_hd, f_res;
 static int f_theme;                                      /* 0.8.1: shown at once, back if the form is cancelled */
 static int f_bg;                                         /* 1.4: the background, the same way */
 static int f_srv, f_boost, f_speech, f_level, f_field;            /* 1.1: server off / when needed / always; the sound */
+static int f_webjs;                                              /* 1.2.7 */
 static int f_autodl, f_touch;                                   /* 1.2.3 */
 static int f_log;                                               /* 1.2.4n */
 static const char *const AUTODL_NAMES[3] = { "Off", "1 episode", "2 episodes" };
@@ -269,7 +270,7 @@ static const char *const BOOST_NAMES[4] = { "Off", "+3 dB", "+6 dB", "+9 dB" };
 static const char *const LANG_NAMES[3] = { "Automatic (system)", "English", "Türkçe" };
 static const char *const TYPE_NAMES[5] = { "Xtream (server + username + password)", "M3U playlist (link)", "Single stream (link)",
                                            "Internet Archive: free films of archive.org (an address or words)",   /* 1.5 */
-                                           "Web page: the videos written in a page (no JavaScript)" };
+                                           "Web page: the videos of a page" };
 #define NTYPES 5
 
 static void open_source_form(int index)
@@ -314,6 +315,7 @@ static void open_settings_form(void)
     f_field = settings.snd_field;                            /* 1.3 */
     f_autodl = settings.auto_dl;                             /* 1.2.3 */
     f_touch = settings.touch;
+    f_webjs = settings.web_js;                               /* 1.2.7 */
     f_log = settings.log_all;
     set_scroll = 0;
     form_about = 0;
@@ -333,13 +335,13 @@ static int source_field_enabled(int i)
 
 #define SRC_FIELDS 5                                     /* (+1: "Delete playlist" when editing one; 1.1: no Save / Cancel rows) */
 /* 1.1: the settings' rows (the address and the test only while the server is on) */
-enum { SF_LANG, SF_THEME, SF_BG, SF_RES, SF_ADULT, SF_HD, SF_PIN, SF_BOOST, SF_LEVEL, SF_SPEECH, SF_FIELD, SF_AUTODL, SF_TOUCH,
+enum { SF_LANG, SF_THEME, SF_BG, SF_RES, SF_ADULT, SF_HD, SF_PIN, SF_BOOST, SF_LEVEL, SF_SPEECH, SF_FIELD, SF_AUTODL, SF_TOUCH, SF_WEBJS,
        SF_SERVER, SF_ADDR, SF_TEST, SF_STORAGE, SF_LOG, SF_CLR_RECENT, SF_CLR_WATCHED, SF_ABOUT, SF_N };   /* (1.2.4n: SF_LOG) */
 static int set_rows(int *ids)
 {
     int n = 0;
     for (int k = 0; k < SF_N; k++)
-        if ((f_srv || (k != SF_ADDR && k != SF_TEST)) && (k != SF_TOUCH || !is_vita_tv())) ids[n++] = k;   /* (1.2.3: no touch screen on a Vita TV) */
+        if ((f_srv || (k != SF_ADDR && k != SF_TEST)) && (k != SF_TOUCH || !is_vita_tv()) && (k != SF_WEBJS || js_web_available())) ids[n++] = k;   /* (1.2.3: no touch screen on a Vita TV) */
     return n;
 }
 static int set_id(void)
@@ -473,6 +475,7 @@ static void save_settings_form(void)
     settings.snd_field = f_field;
     settings.auto_dl = f_autodl;                             /* 1.2.3 */
     settings.touch = f_touch;
+    settings.web_js = f_webjs;                               /* 1.2.7 */
     touch_apply();
     if (settings.log_all != f_log) {                             /* 1.2.4n */
         settings.log_all = f_log;
@@ -543,6 +546,7 @@ static void set_step(int dir, int cross)
     case SF_FIELD: f_field = (f_field + (dir < 0 ? 3 : 1)) % 4; break;   /* 1.3 (Auto: 3) */
     case SF_AUTODL: f_autodl = (f_autodl + (dir < 0 ? 2 : 1)) % 3; break;   /* 1.2.3 */
     case SF_TOUCH: f_touch = !f_touch; break;
+    case SF_WEBJS: f_webjs = !f_webjs; break;
     case SF_LOG: f_log = !f_log; break;                          /* 1.2.4n */
     case SF_STORAGE: if (cross) storage_open(); break;
     case SF_SERVER: {
@@ -588,7 +592,7 @@ static int form_changed(void)
         return f_lang != settings.lang || f_adult != settings.hide_adult || f_hd != settings.hide_4k || strcmp(f_pin, settings.pin) ||
                RES_VALUES[f_res] != settings.res_pref || f_theme != settings.theme || f_bg != settings.bg || strcmp(f_proxy, settings.proxy) ||
                f_srv != srv0 || f_boost != (settings.snd_boost & 3) || f_speech != settings.snd_dialog || f_level != settings.snd_level ||
-               f_field != settings.snd_field || f_autodl != settings.auto_dl || f_touch != settings.touch || f_log != settings.log_all;
+               f_field != settings.snd_field || f_autodl != settings.auto_dl || f_touch != settings.touch || f_webjs != settings.web_js || f_log != settings.log_all;
     }
     if (edit_index < 0) return f_name[0] || f_url[0] || f_user[0] || f_pass[0];
     if (edit_index >= nsources) return 0;
@@ -632,7 +636,7 @@ static void draw_form(void)
         case 1: info = T("The name in the playlists (empty: made from the address)."); break;
         case 2: info = f_type == 0 ? T("Tip: a pasted get.php link fills everything") :
                        f_type == 3 ? T("archive.org/details/... (a collection or a film), archive.org/search?query=... or words (e.g. charlie chaplin).") :
-                       f_type == 4 ? T("A page with a video in it. A site that makes its video with JavaScript does not work (webcheck.txt says why).") :
+                       f_type == 4 ? T("A page with a video in it. A site that makes its video with JavaScript needs \"JavaScript on web pages\" in Settings.") :
                        T("The address, http:// or https:// (short links work)."); break;
         case 3: case 4: info = f_type == 0 ? T("The account's username and password.") : T("Only if the server or the stream asks for it."); break;
         default: info = T("Removes this playlist (asks first)."); break;
@@ -661,6 +665,7 @@ static void draw_form(void)
             "Speakers: wider stereo, less of the deep bass they cannot play, clearer voices. Headphones: more natural stereo, and 5.1 sound around you. Auto: headphones when they are plugged in.",
             "When 40 percent of an episode is watched, the next ones are downloaded. An account with one connection downloads after you stop watching.",
             "In the player: a touch shows or hides the bar, drag the time line to jump; in a film two touches on the left / right third go 10 s back / ahead, in the middle they pause.",
+            "Web page playlists: the page's own scripts run to find its video. Slower; no DRM, no robot tests. Only for sites whose videos you may watch: that is up to you.",
             "Plays what the Vita cannot (HEVC, 1080i, AC-3...) through tools/vita_iptv_proxy.py on a PC.",
             "The server's address, e.g. http://192.168.1.20:8090",
             "Checks that the server answers.",
@@ -691,6 +696,7 @@ static void draw_form(void)
             case SF_FIELD: *x = (ScrField){ T("Sound field"), field_name(f_field), SCR_F_CHOICE, 1, 0 }; break;
             case SF_AUTODL: *x = (ScrField){ T("Download the next episode"), T(AUTODL_NAMES[f_autodl < 0 || f_autodl > 2 ? 0 : f_autodl]), SCR_F_CHOICE, 1, 0 }; break;
             case SF_TOUCH: *x = (ScrField){ T("Touch screen in the player"), T(f_touch ? "On" : "Off"), SCR_F_TOGGLE, 1, 0 }; break;
+            case SF_WEBJS: *x = (ScrField){ T("JavaScript on web pages"), T(f_webjs ? "On" : "Off"), SCR_F_TOGGLE, 1, 0 }; break;   /* 1.2.7 */
             case SF_LOG: *x = (ScrField){ T("Log file"), T(f_log ? "Everything" : "Errors only"), SCR_F_CHOICE, 1, 0 }; break;   /* 1.2.4n (1.2.4o: a choice: the switch shows "On" only) */
             case SF_STORAGE: *x = (ScrField){ T("Storage"), NULL, SCR_F_ACTION, 1, 0 }; break;
             case SF_SERVER: *x = (ScrField){ T("Transcoding server"), T(AUTO_NAMES[f_srv]), SCR_F_CHOICE, 1, 0 }; break;

@@ -16,7 +16,7 @@ set(VITA_TITLEID  "VIPTV0001")
 # the version, in one place: the VPK's "00.70" and the app's "v0.7.0" (shown in About and in the log) both come from here
 set(APP_VER_MAJOR 1)
 set(APP_VER_MINOR 2)
-set(APP_VER_PATCH 6)
+set(APP_VER_PATCH 7)
 # The VPK takes "XX.YY" (two digits each side): minor and patch share the two digits, so a patch above 9
 # is written as 9 (0.2.10 -> "00.29"; 0.3.0 -> "00.30" is still higher).
 if(APP_VER_PATCH GREATER 9)
@@ -70,6 +70,7 @@ add_executable(${PROJECT_NAME}.elf
   src/dl.c
   src/srt.c
   src/websrc.c
+  src/jsweb.c
 )
 target_compile_definitions(${PROJECT_NAME}.elf PRIVATE "APP_VERSION=\"v${APP_VER_MAJOR}.${APP_VER_MINOR}.${APP_VER_PATCH}\"")
 # 0.4.1: when this build was made (the log's second line says it, to tell builds apart while testing). Set when
@@ -89,6 +90,20 @@ if(VITAIPTV_HTTPS)
   target_compile_definitions(${PROJECT_NAME}.elf PRIVATE HAVE_TLS "MBEDTLS_USER_CONFIG_FILE=\"mbedtls_user_config.h\"")
   target_compile_definitions(${PROJECT_NAME}.elf PRIVATE CIO_ZLIB)   # 1.2.5: lists asked for gzipped (zlib is linked below)
   message(STATUS "HTTPS: built-in mbedTLS")
+endif()
+
+# 1.2.7: web pages' own JavaScript (Settings, off by default): QuickJS (third_party/quickjs, MIT, unchanged sources;
+# qjs_port.h goes before each) and src/jsweb.c. -DVITAIPTV_JS=OFF builds without it.
+option(VITAIPTV_JS "JavaScript of web pages with QuickJS" ON)
+set(QJS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/quickjs)
+if(VITAIPTV_JS AND EXISTS ${QJS_DIR}/quickjs.c)
+  set(QJS_SRC ${QJS_DIR}/quickjs.c ${QJS_DIR}/libregexp.c ${QJS_DIR}/libunicode.c ${QJS_DIR}/dtoa.c)
+  target_sources(${PROJECT_NAME}.elf PRIVATE ${QJS_SRC})
+  set_source_files_properties(${QJS_SRC} PROPERTIES COMPILE_FLAGS "-std=gnu11 -w -D_GNU_SOURCE -include ${QJS_DIR}/qjs_port.h")
+  set_source_files_properties(src/jsweb.c PROPERTIES COMPILE_FLAGS "-I${QJS_DIR}")
+  target_compile_definitions(${PROJECT_NAME}.elf PRIVATE HAVE_JS)
+  set(QJS_VPK_FILES FILE third_party/quickjs/LICENSE licenses/quickjs-LICENSE.txt)
+  message(STATUS "Web pages' JavaScript: QuickJS")
 endif()
 
 # 1.2.4i: libjpeg-turbo with its NEON code (VitaSDK's package is built without it): tools/build_libjpeg_vita.sh into
@@ -197,4 +212,5 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} ${PROJECT_NAME}.self
   FILE third_party/mbedtls/LICENSE licenses/mbedtls-LICENSE.txt
   ${A52_VPK_FILES}
   ${JPEG_VPK_FILES}
+  ${QJS_VPK_FILES}
 )

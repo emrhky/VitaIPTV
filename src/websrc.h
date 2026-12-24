@@ -9,8 +9,8 @@
  *
  * A web page: the videos written in the page itself (a <video> / <source>, the og:video line, the video data for
  * search engines, the data some sites put in the page (__NEXT_DATA__ and the like), any .m3u8 / .mp4... address in
- * it), one step into the pages it shows inside it (iframes). JavaScript does not run: a site that makes its video
- * address only then has nothing here, and the check says so (with the other reasons: DRM, DASH, H.265, encrypted
+ * it), one step into the pages it shows inside it (iframes). A site that makes its video address with JavaScript has
+ * nothing here: jsweb.h runs the page's scripts when the user turned that on; the check says so (with the other reasons: DRM, DASH, H.265, encrypted
  * HLS...).
  *
  * Portable C (the PC tests: tests/test_websrc.c). No network here: main.c downloads, these read. */
@@ -77,6 +77,9 @@ typedef struct {
 } WebScan;
 /* the videos of a page (base: its address, for relative ones); more pages (iframes) may be added to the same scan */
 void web_scan(const char *html, size_t len, const char *base, WebScan *out);
+/* 1.2.7: a video / an inner page found by the page's scripts (jsweb.h), as if written in the page cur_page */
+void web_add_video(WebScan *s, const char *url, int kind);
+void web_add_frame(WebScan *s, const char *url);
 /* an address made whole against base ("/a.mp4", "//host/a", "../a" ...) */
 void web_resolve(const char *base, const char *rel, char *out, size_t cap);
 /* an HLS playlist's problems for the Vita (WH_* bits; 0 = none seen) */

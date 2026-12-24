@@ -463,6 +463,128 @@ static int ci_find(const char *b, size_t n, const char *t)
     return 0;
 }
 
+/* ---- 1.2.7: the page's own scripts (jsweb.h), only when the user turned them on in the settings ----
+ * They run in a thread of their own (a deep stack); this one, which draws and has the network, makes their requests
+ * one by one and shows how far it is. */
+typedef struct {
+    const char *html, *url, *referer;
+    size_t len;
+    JsWebCfg cfg;
+    JsWebResult *res;
+    int ret;
+    volatile int done, want;                                 /* want: 1 = a request waits, 2 = answered */
+    const char *m, *u, *h; const void *body; size_t blen;
+    JsAnswer *a;
+    int fret;
+    FILE *rf;
+    int lines;
+} JsRun;
+#define JS_STACK (1024 * 1024)
+
+static int js_stop(void *c) { (void)c; return net_cancel; }
+static void js_line(void *c, const char *l)                  /* (into webcheck.txt, written by the scripts' thread while the other waits) */
+{
+    JsRun *j = c;
+    if (j->rf && j->lines++ < 250) fprintf(j->rf, "  js: %s\n", l);
+}
+static void js_cookie(void *c, const char *url, const char *set, char *out, size_t cap)
+{
+    (void)c;
+    if (set) { char l[2100]; snprintf(l, sizeof l, "Set-Cookie: %.2040s\r\n", set); cio_jar_take(cio_web_jar(), url, l, strlen(l)); }
+    else cio_jar_for_url(cio_web_jar(), url, out, cap);
+}
+static int js_fetch(void *c, const char *m, const char *u, const char *h, const void *body, size_t blen, JsAnswer *a)
+{
+    JsRun *j = c;
+    j->m = m; j->u = u; j->h = h; j->body = body; j->blen = blen; j->a = a;
+    __sync_synchronize();
+    j->want = 1;
+    while (j->want != 2) sceKernelDelayThread(2000);
+    __sync_synchronize();
+    j->want = 0;
+    return j->fret;
+}
+static int js_thread(SceSize n, void *p)
+{
+    (void)n;
+    JsRun *j = *(JsRun **)p;
+    j->ret = js_web_run(j->html, j->len, j->url, &j->cfg, j->res);
+    __sync_synchronize();
+    j->done = 1;
+    return sceKernelExitThread(0);
+}
+static int js_request(JsRun *j)                              /* one request of the page's, on this thread */
+{
+    Mem m = {0};
+    JsAnswer *a = j->a;
+    CioRequest rq = { j->u, NULL, NULL, 10, 15, mem_data, net_stop_cb, &m };
+    uint64_t wire = 0;
+    char e[96] = "";
+    rq.ua = WEB_UA;
+    rq.referer = j->url;
+    rq.jar = cio_web_jar();
+    rq.gzip = !no_gzip;
+    rq.wire = &wire;
+    rq.shared = 1;
+    rq.method = strcmp(j->m, "GET") ? j->m : NULL;
+    rq.headers = j->h[0] ? j->h : NULL;
+    rq.body = j->body;
+    rq.body_len = j->blen;
+    rq.final_url = a->url;
+    rq.final_cap = sizeof a->url;
+    int st = 0, r = cio_get(&rq, &st, e, sizeof e);
+    if (r == CIO_ERR_GZIP && !net_cancel) { free(m.buf); memset(&m, 0, sizeof m); rq.gzip = 0; r = cio_get(&rq, &st, e, sizeof e); }
+    if (!a->url[0]) snprintf(a->url, sizeof a->url, "%s", j->u);
+    if (r < 0 || m.overflow || !st) { free(m.buf); if (j->rf && e[0]) fprintf(j->rf, "  js: no answer: %s\n", e); return -1; }
+    a->buf = m.buf;
+    a->len = m.len;
+    a->status = st;
+    return 0;
+}
+/* a page's scripts run; what they gave goes into sc as if it were written in the page. 0 = they ran */
+static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url, const char *referer, FILE *rf, JsWebResult *res)
+{
+    unsigned room = mem_free_kb() / 1024;                    /* MB: the rest of the app keeps 24 of them */
+    memset(res, 0, sizeof *res);
+    if (room < 24 + 14) { res->ended = "memory"; if (rf) fprintf(rf, "scripts: not run, %u MB free\n", room); return -1; }
+    JsRun *j = calloc(1, sizeof *j);
+    if (!j) return -1;
+    j->html = html; j->len = len; j->url = url; j->referer = referer; j->res = res; j->rf = rf;
+    j->cfg = (JsWebCfg){ .ua = WEB_UA, .referer = referer, .fetch = js_fetch, .stop = js_stop, .log = js_line, .cookie = js_cookie, .ctx = j,
+                         .max_ms = 75000, .mem = (size_t)(room - 24 > 48 ? 48 : room - 24) << 20, .stack = JS_STACK - 300 * 1024 };
+    set_stage("Running the page's scripts...");
+    SceUID th = sceKernelCreateThread("pagejs", js_thread, 0x10000118, JS_STACK, 0, 0, NULL);
+    if (th < 0) { plog("web: scripts: no thread (0x%08X)", (unsigned)th); free(j); res->ended = "memory"; return -1; }
+    sceKernelStartThread(th, sizeof j, &j);
+    unsigned drawn = now_ms();
+    while (!j->done) {
+        if (j->want == 1) {
+            j->fret = net_cancel ? -1 : js_request(j);
+            __sync_synchronize();
+            j->want = 2;
+        } else sceKernelDelayThread(3000);
+        if (now_ms() - drawn > 300) { set_stage("Running the page's scripts..."); drawn = now_ms(); }
+    }
+    sceKernelWaitThreadEnd(th, NULL, NULL);
+    sceKernelDeleteThread(th);
+    int ret = j->ret;
+    free(j);
+    plog("web: scripts: %s; %d run, %d errors, %d requests, %u.%u s, %u MB; %d videos, %d inner pages%s%s", res->ended, res->scripts, res->errors,
+         res->requests, res->ms / 1000, res->ms % 1000 / 100, res->mem_kb >> 10, res->n, res->nframes, res->error[0] ? "; " : "", res->error);
+    if (rf) fprintf(rf, "scripts of %s: %s; %d run, %d errors, %d requests, %u ms, %u KB; %d videos, %d inner pages%s%s%s\n", url, res->ended, res->scripts,
+                    res->errors, res->requests, res->ms, res->mem_kb, res->n, res->nframes, res->drm ? ", DRM asked for" : "",
+                    res->robot ? ", a robot test (not loaded)" : "", res->blob ? ", a playlist made inside the page" : "");
+    if (ret == 0) {
+        for (int i = 0; i < res->n; i++) web_add_video(sc, res->v[i].url, res->v[i].kind);
+        if (!sc->n && res->data) web_scan(res->data, res->data_len, url, sc);   /* (the data it loaded, the page as it became) */
+        if (!sc->n && res->html) web_scan(res->html, res->html_len, url, sc);
+        for (int i = 0; i < res->nframes; i++) web_add_frame(sc, res->frames[i]);
+    }
+    js_web_free(res);
+    return ret;
+}
+static int web_has_video(const WebScan *sc) { for (int i = 0; i < sc->n; i++) if (sc->v[i].kind != WV_DASH) return 1; return 0; }
+
 static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, char *note, size_t notesz)
 {
     WebScan *sc = calloc(1, sizeof *sc);
@@ -495,10 +617,37 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
     if (rf && rc == 0 && robot) fprintf(rf, "robot test: the page has '%s'\n", cio_check_why(m.buf, m.len));   /* 1.2.6 */
     if (rf) fprintf(rf, "answer: %s, %u KB; title '%s'; scripts %d, JavaScript player %d, DRM named %d; %d videos, %d inner pages\n",
                     rc == 0 ? "ok" : herr, (unsigned)(m.len >> 10), sc->title, sc->scripts, sc->js_player, sc->drm, sc->n, sc->nframes);
-    free(m.buf);
     /* the pages shown inside it (1.2.4y: and those inside them: two steps), each asked as a browser does, with
      * the page it is in as its Referer (embedded players answered 403 without it) */
-    for (int k = 0; rc == 0 && k < sc->nframes && !net_cancel; k++) {
+    /* 1.2.7: first all of them as they are; when there is no video and the user allows it, the page's scripts run, then
+     * those of the inner pages (the new ones too), until one gives a video */
+    Mem fpage[WEB_MAX_FRAMES];
+    char (*fat)[IPTV_URL_MAX] = calloc(WEB_MAX_FRAMES, sizeof *fat);
+    JsWebResult *jr = settings.web_js && js_web_available() ? calloc(1, sizeof *jr) : NULL;
+    int js_runs = 0, js_drm = 0, js_robot = 0, js_blob = 0;
+    const char *js_ended = "";
+    memset(fpage, 0, sizeof fpage);
+#define JS_SEEN() do { js_runs++; js_drm |= jr->drm; js_robot |= jr->robot; js_blob |= jr->blob; js_ended = jr->ended ? jr->ended : ""; } while (0)
+    for (int k = 0, js_k = -1; rc == 0 && fat && !net_cancel; k++) {
+        if (js_runs && web_has_video(sc)) break;
+        if (k >= sc->nframes) {                              /* (all read) */
+            if (!jr || robot || web_has_video(sc) || js_runs >= 5) break;
+            if (js_k < 0) { web_run_js(sc, m.buf, m.len, base, NULL, rf, jr); JS_SEEN(); js_k = 0; }
+            else {
+                while (js_k < sc->nframes && !fpage[js_k].buf) js_k++;
+                if (js_k >= sc->nframes) break;
+                int from = sc->frame_from[js_k];
+                sc->cur_page = js_k + 1;
+                web_run_js(sc, fpage[js_k].buf, fpage[js_k].len, fat[js_k], from ? sc->frames[from - 1] : base, rf, jr);
+                sc->cur_page = 0;
+                JS_SEEN();
+                js_k++;
+            }
+            set_stage("Reading the page...");
+            k--;
+            if (k + 1 >= sc->nframes && js_k >= sc->nframes) break;
+            continue;
+        }
         char fu[IPTV_URL_MAX], fe[160] = "";
         snprintf(fu, sizeof fu, "%s", sc->frames[k]);
         int from = sc->frame_from[k];
@@ -518,8 +667,14 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
         sc->cur_page = 0;
         if (rf) fprintf(rf, "inner page %s%s: %s, %d videos, %d pages inside\n", fu, from ? " (inside an inner page)" : "",
                         fe[0] ? fe : "ok", sc->n - before, sc->nframes - fbefore);
-        free(fm.buf);
+        if (jr && frc == 0) { fpage[k] = fm; snprintf(fat[k], sizeof fat[k], "%s", fbase); }   /* 1.2.7 (kept for its scripts) */
+        else free(fm.buf);
     }
+#undef JS_SEEN
+    for (int k = 0; k < WEB_MAX_FRAMES; k++) free(fpage[k].buf);
+    free(fat);
+    free(jr);
+    free(m.buf);
     int vbits[WEB_MAX_VIDEOS] = {0}, all_bits = 0, checked = 0;
     for (int k = 0; k < sc->n && checked < 3 && !net_cancel; k++) {   /* the HLS playlists: what the Vita cannot */
         if (sc->v[k].kind != WV_HLS) continue;
@@ -560,7 +715,18 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
     }
     if (!added) {
         if (robot) snprintf(err, errsz, "%s", CIO_CHECK_MSG);   /* 1.2.4z: said plainly, never answered */
-        else snprintf(err, errsz, "%s", web_reason(sc, rc == 0 ? "" : herr, all_bits));
+        else if (js_runs && !sc->n && !all_bits) {           /* 1.2.7: its scripts ran, and nothing */
+            snprintf(err, errsz, "%s", js_drm ? "The video is encrypted (DRM): the Vita cannot play it" :
+                     js_blob ? "The page makes its playlist inside itself: the Vita cannot play it" :
+                     js_robot ? "No video came: the page has a robot test, which the Vita does not answer" :
+                     !strcmp(js_ended, "memory") ? "The page's scripts need more memory than there is" :
+                     !strcmp(js_ended, "time") ? "The page's scripts took too long (webcheck.txt says more)" :
+                     "The page's scripts ran, but no video came out (webcheck.txt says more)");
+        } else {
+            const char *w = web_reason(sc, rc == 0 ? "" : herr, all_bits);
+            if (!settings.web_js && js_web_available() && strstr(w, "with JavaScript")) w = "The site makes its video with JavaScript: turn on \"JavaScript on web pages\" in Settings";
+            snprintf(err, errsz, "%s", w);
+        }
         if (rf) fprintf(rf, "result: nothing to play: %s\n", err);
     } else {
         if (left) snprintf(note, notesz, "%d videos left out (the Vita cannot play them: see webcheck.txt)", left);

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.7 (test)
+- **JavaScript on web pages** (*Settings*, off until the user turns it on). A *Web page* playlist whose site makes its
+  video with JavaScript: the page's own scripts now run in the app, in QuickJS with a small browser around it (a
+  document, timers, fetch / XMLHttpRequest, modules, web components, a video element that plays nothing), and the
+  address the page gives its player, or loads as a playlist, is the video. Inner pages (iframes), "play" buttons and
+  data loaded later are followed. It is general: no site is known by name.
+  - Tried on a PC with pages built with React, Vue, Lit, jQuery, Vite, webpack, hls.js, video.js, Plyr, Shaka, Clappr,
+    Artplayer and DPlayer, also as 32-bit ARM code.
+  - Not done: robot tests (their scripts are not loaded; the app says so), DRM, playlists a page makes inside itself.
+  - A page reaches the web only, not the home network, the app's files or accounts; at most 75 s, 48 MB, 120 requests.
+  - webcheck.txt lists what the page asked for and where it stopped.
+- The app's downloader can send POST requests and more header lines (for the above).
+
 ## 1.2.6 (test)
 - **A film goes on where it was left even when its index cannot be read.** On the device an 8 GB MKV left at 9:04 began
   at 1:19, after 16 s: its index was not usable, and the search by the file's size looked at 384 KB at a time while
