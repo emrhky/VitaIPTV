@@ -115,10 +115,11 @@ int  web_next_page(const char *html, size_t len, const char *base, char *out, si
 void web_resolve(const char *base, const char *rel, char *out, size_t cap);
 /* 1.2.11: the open, documented ways in (no site is known by name; PeerTube is a program that many sites run):
  * providers' embed addresses, PeerTube's interface, feeds (RSS / Atom, podcasts) */
-int  web_provider(const char *url, char *out, size_t cap);   /* 0 none, 1 out = an HLS playlist, 2 out = the provider's data (JSON) */
+int  web_provider(const char *url, char *out, size_t cap);   /* 0 none, 1 out = an HLS playlist, 2 out = the provider's data (JSON, a list of files), 3 out = a file (1.2.12) */
 int  pt_site(const char *html, size_t len);         /* the page says it is a PeerTube site's */
 int  pt_api(const char *url, char *out, size_t cap);         /* a page's address there: 0 none, 1 out = its list's, 2 out = its video's */
 int  pt_search(const char *url, char *out, size_t cap);      /* the search's, with "%s" */
+int  pt_index(const char *url);                     /* 1.2.12: PeerTube's own search over all its sites (Sepia Search) */
 int  pt_is_list(const char *json, size_t len);
 int  pt_list(const char *json, size_t len, const char *url, WebCard *out, int max, char *next, size_t ncap);   /* how many; next "" = the end */
 int  pt_video(const char *json, size_t len, const char *url, WebScan *s);       /* 1 = its video is in s */

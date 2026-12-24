@@ -43,7 +43,7 @@ typedef struct {
     char *lists[MAX_PLAYLISTS];             /* playlists loaded (what is named in one is not another video) */
     int nlists;
     int64_t list_at;                        /* 1.2.11: when to look at the list again (0 = not) */
-    int list_seen, list_same, listed;
+    int list_seen, list_same, listed, list_before;
     int polls;
     int64_t task0;                          /* 1.2.10: the task that runs began (0 = none), the network's time then */
     unsigned task_n0;
@@ -485,6 +485,12 @@ static double loop(Run *r, JSValue go, double until)
          * the list stood): every 2 s of real time: enough links, and the same ones as 2 s ago: it ends */
         if (r->list_at && ms_now() > r->list_at) {
             int n = list_count(r, go);
+            if (r->cfg->search) {                            /* 1.2.12: the search's results: another list than before the words, twice the same */
+                if (n && n != r->list_before && n == r->list_seen) return at;
+                r->list_seen = n;
+                r->list_at = ms_now() + LIST_LOOK / 2;
+                continue;
+            }
             r->list_same = n >= r->cfg->list && n == r->list_seen ? r->list_same + 1 : 0;
             r->listed = r->list_same >= (r->cfg->home || r->cfg->look ? 1 : 2);   /* (another page may still get its player: 4 s) */
             r->list_seen = n;
@@ -568,6 +574,7 @@ int js_web_run(const char *html, size_t len, const char *url, const JsWebCfg *cf
             at = loop(r, go, 2500);
             for (int k = 0; k < 3 && at >= 0 && !out->searched; k++) {
                 int32_t n = -1;
+                r->list_before = list_count(r, go);
                 a[0] = JS_NewString(cx, cfg->search);
                 f = JS_GetPropertyStr(cx, go, "search");
                 v = JS_Call(cx, f, go, 1, (JSValueConst *)a);
@@ -584,11 +591,17 @@ int js_web_run(const char *html, size_t len, const char *url, const JsWebCfg *cf
                 /* 1.2.9: until its requests are answered and 1.5 s went without a new one; 35% of the time at most */
                 r->soft = ms_now() + whole * 35 / 100;
                 int q0 = out->requests, last = q0, quiet = 0;
+                r->list_seen = -1;
+                r->list_at = ms_now() + LIST_LOOK;           /* 1.2.12 */
                 for (int t = 500; t <= 10000 && at >= 0 && !out->nav[0] && quiet < 3 && ms_now() < r->soft; t += 500) {
                     at = loop(r, go, until + t);
                     quiet = out->requests > q0 && out->requests == last ? quiet + 1 : 0;
                     last = out->requests;
+                    int now = list_count(r, go);             /* 1.2.12 */
+                    if (at >= 0 && now && now != r->list_before && now == r->list_seen && out->requests == last && t > 1000) break;
+                    r->list_seen = now;
                 }
+                r->list_at = 0;
             }
         }
         int listed = 0, seen = 0, q0 = -1;

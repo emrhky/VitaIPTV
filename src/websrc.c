@@ -872,6 +872,7 @@ void web_add_frame(WebScan *s, const char *full)
     char prov[IPTV_URL_MAX];                                 /* 1.2.11: a video provider's player: its playlist at once */
     int pk = web_provider(full, prov, sizeof prov);
     if (pk == 1) { add_video(s, prov, prov, strlen(prov), WV_HLS, NULL); return; }
+    if (pk == 3) { add_video(s, prov, prov, strlen(prov), WV_FILE, NULL); return; }
     if (pk == 2) full = prov;
     static const char *const YT[] = { "youtube.com", "youtube-nocookie.com", "youtu.be" };
     static const char *const NO[] = { "facebook.com", "twitter.com", "x.com", "disqus.com", "instagram.com", "googletagmanager.com", "doubleclick.net", "google.com", "gstatic.com", "googlesyndication.com" };
@@ -1596,6 +1597,33 @@ int web_provider(const char *url, char *out, size_t cap)
         snprintf(out, cap, "https://fast.wistia.com/embed/medias/%.10s.m3u8", p);
         return 1;
     }
+    /* 1.2.12 */
+    if (host_in(url, "lvpr.tv")) {                           /* Livepeer */
+        if ((!(p = after(path, "?v=")) && !(p = after(path, "&v="))) || (n = id_len(p)) < 8) return 0;
+        snprintf(out, cap, "https://livepeercdn.studio/hls/%.*s/index.m3u8", (int)n, p);
+        return 1;
+    }
+    if (host_in(url, "player.cloudinary.com")) {             /* Cloudinary: its delivery address, as MP4 */
+        const char *cl = after(path, "cloud_name="), *id = after(path, "public_id=");
+        if (!cl || !id || !(n = id_len(cl))) return 0;
+        char pid[300];
+        size_t o = 0;
+        for (; *id && !strchr("&#", *id) && o + 1 < sizeof pid; id++) {
+            if (!strncasecmp(id, "%2F", 3)) { pid[o++] = '/'; id += 2; } else pid[o++] = *id;
+        }
+        pid[o] = 0;
+        if (!o) return 0;
+        snprintf(out, cap, "https://res.cloudinary.com/%.*s/video/upload/%s.mp4", (int)n, cl, pid);
+        return 3;
+    }
+    if (host_in(url, "archive.org") && (p = after(path, "/embed/"))) {                    /* the Internet Archive: the item's files */
+        n = strcspn(p, "/?#&");
+        if (n < 2) return 0;
+        size_t f = p[n] == '/' ? strcspn(p + n + 1, "?#") : 0;
+        if (f > 4 && !strncasecmp(p + n + 1 + f - 4, ".mp4", 4)) { snprintf(out, cap, "https://archive.org/download/%.*s", (int)(n + 1 + f), p); return 3; }
+        snprintf(out, cap, "https://archive.org/download/%.*s/", (int)n, p);
+        return 2;
+    }
     if (host_in(url, "kaltura.com")) {                       /* Kaltura */
         const char *pa = after(path, "/p/"), *en = after(path, "entry_id=");
         if (!en) en = after(path, "entry_id/");
@@ -1642,6 +1670,10 @@ int pt_site(const char *html, size_t len)
     return 0;
 }
 #define PT_COUNT 50
+#ifndef PT_INDEX
+#define PT_INDEX "sepiasearch.org"
+#endif
+int pt_index(const char *url) { return host_in(url, PT_INDEX); }
 int pt_api(const char *url, char *out, size_t cap)           /* 0 = no such page, 1 = a list's address, 2 = one video's */
 {
     char home[IPTV_URL_MAX];
@@ -1688,6 +1720,11 @@ int pt_api(const char *url, char *out, size_t cap)           /* 0 = no such page
         return 1;
     }
     int trend = n >= 15 && !strncmp(p, "videos/trending", 15), local = n >= 12 && !strncmp(p, "videos/local", 12);
+    if (pt_index(url)) {                                     /* 1.2.12: (it has the search alone: the newest of all) */
+        if (n) return 0;
+        snprintf(out, cap, "%sapi/v1/search/videos?start=0&count=%d&sort=-publishedAt&nsfw=false", home, PT_COUNT);
+        return 1;
+    }
     if (!n || (n == 4 && !strncmp(p, "home", 4)) || (n == 6 && !strncmp(p, "videos", 6)) || trend || local || PT_IS("videos/browse") || (n == 13 && !strncmp(p, "videos/browse", 13)) ||
         PT_IS("videos/recently") || PT_IS("videos/overvie")) {
         const char *so = strstr(q, "sort=");
@@ -1707,7 +1744,7 @@ int pt_search(const char *url, char *out, size_t cap)        /* the site's searc
     int n = snprintf(out, cap, "%sapi/v1/search/videos?start=0&count=%d&sort=-match&nsfw=false&search=%%s", home, PT_COUNT);
     return n > 0 && (size_t)n < cap;
 }
-typedef struct { char id[64], name[IPTV_NAME_MAX * 2], thumb[300], prev[300], desc[480], pl[IPTV_URL_MAX]; int dur, live, res, best; const char *video, *sp, *files; char file[IPTV_URL_MAX]; } PtVideo;
+typedef struct { char id[64], name[IPTV_NAME_MAX * 2], thumb[300], prev[300], desc[480], pl[IPTV_URL_MAX], url[IPTV_URL_MAX]; int dur, live, res, best; const char *video, *sp, *files; char file[IPTV_URL_MAX]; } PtVideo;
 static void pt_file_member(void *ctx, const char *key, const char *v, const char *end)
 {
     PtVideo *x = ctx;
@@ -1721,6 +1758,7 @@ static void pt_member(void *ctx, const char *key, const char *v, const char *end
     char b[64];
     if (!strcmp(key, "shortUUID") || (!strcmp(key, "uuid") && !x->id[0])) js_text(v, end, x->id, sizeof x->id);
     else if (!strcmp(key, "name")) js_text(v, end, x->name, sizeof x->name);
+    else if (!strcmp(key, "url")) js_text(v, end, x->url, sizeof x->url);
     else if (!strcmp(key, "description")) js_text(v, end, x->desc, sizeof x->desc);
     else if (!strcmp(key, "thumbnailPath") || (!strcmp(key, "thumbnailUrl") && !x->thumb[0])) js_text(v, end, x->thumb, sizeof x->thumb);
     else if (!strcmp(key, "previewPath")) js_text(v, end, x->prev, sizeof x->prev);
@@ -1767,7 +1805,10 @@ int pt_list(const char *json, size_t len, const char *url, WebCard *out, int max
         if (n >= max || !x->id[0] || !x->name[0]) continue;
         WebCard *c = &out[n];
         memset(c, 0, sizeof *c);
-        if (snprintf(c->url, sizeof c->url, "%sw/%s", home, x->id) >= (int)sizeof c->url) continue;
+        if (pt_index(url)) {                                 /* 1.2.12: the video is on its own site */
+            if (strncasecmp(x->url, "http", 4)) continue;
+            snprintf(c->url, sizeof c->url, "%s", x->url);
+        } else if (snprintf(c->url, sizeof c->url, "%sw/%s", home, x->id) >= (int)sizeof c->url) continue;
         char d[24] = "";
         if (x->live) snprintf(d, sizeof d, " \xC2\xB7 LIVE");
         else if (x->dur >= 3600) snprintf(d, sizeof d, " \xC2\xB7 %d:%02d:%02d", x->dur / 3600 % 1000, x->dur / 60 % 60, x->dur % 60);

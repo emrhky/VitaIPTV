@@ -395,6 +395,9 @@ static void apis(void)
     assert(prov("https://fast.wistia.net/embed/iframe/abcde12345?x", "https://fast.wistia.com/embed/medias/abcde12345.m3u8") && prov("https://fast.wistia.com/assets/external/E-v1.js", NULL));
     assert(prov("https://cdnapisec.kaltura.com/p/123/sp/12300/embedIframeJs/uiconf_id/5/partner_id/123?iframeembed=true&entry_id=1_abc2def3",
                 "https://cdnapisec.kaltura.com/p/123/sp/12300/playManifest/entryId/1_abc2def3/format/applehttp/protocol/https/a.m3u8"));
+    assert(prov("https://lvpr.tv?v=f5eese9wwl88k4g8&lowLatency=true", "https://livepeercdn.studio/hls/f5eese9wwl88k4g8/index.m3u8"));
+    assert(prov("https://player.cloudinary.com/embed/?cloud_name=demo&public_id=a%2Fguitar&x=1", "https://res.cloudinary.com/demo/video/upload/a/guitar.mp4"));
+    assert(prov("https://archive.org/embed/Nosferatu_1922?a=1", "https://archive.org/download/Nosferatu_1922/") && prov("https://archive.org/embed/Xy/y.mp4", "https://archive.org/download/Xy/y.mp4") && prov("https://archive.org/details/X1", NULL));
     assert(prov("https://films.test/players/AbCd1234-x.html", NULL) && prov("https://notkaltura.com/p/1/x?entry_id=1_abc2def3", NULL));
     static const char TAGS[] = "<mux-player stream-type=x playback-id='abcdefghijklmnopqrstuvwxyz'></mux-player><div class='a wistia_async_abcde12345 b'></div><script src=//cdn.jwplayer.com/players/AbCd1234-xYz98765.js></script>";
     static WebScan s;

@@ -212,6 +212,8 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     PsDemux *ps;                        /* 1.2.4l: ... or an MPEG program stream / Video CD file (into dmx as TS) */
     /* films and episodes (files that can be paused and searched) */
     VodChapter *ch;                     /* 1.2.6: the film's chapters (set once, before st.ch_n) */
+    uint64_t film_ask_us;               /* 1.2.12: when the film's own data was asked for (0: said already) */
+    int film_asked;
     int64_t apos_last;                  /* 1.2.11: the sound's last known time + 1 (sound only; 0: none yet) */
     int vod, vod_start_ms, vod_norange, vod_last_status;
     int vod_file;                       /* 1.3: a film on the memory card (vod_get reads the file, a range = a seek) */
@@ -5258,6 +5260,8 @@ static void read_hls(Tsp *t, uint8_t *buf)
                     hls_media_free(&m);
                     if (status >= 400 && t->robot) set_error_kind(t, TSP_ERRK_NET, "%s", CIO_CHECK_MSG);   /* 1.2.4z */
                     else if (status >= 400) set_error_kind(t, TSP_ERRK_NET, "Server answered HTTP %d", status);
+                    else if (!strncasecmp(seg_url, "https:", 6) && cio_available())   /* 1.2.12: (our TLS is new enough: the log has the reason) */
+                        set_error_kind(t, TSP_ERRK_NET, "The secure connection to the server failed (0x%08X)", (unsigned)r);
                     else if (!strncasecmp(seg_url, "https:", 6))
                         set_error_kind(t, TSP_ERRK_NET, "HTTPS failed (0x%08X): this site needs newer TLS than the Vita has", (unsigned)r);
                     else set_error_kind(t, TSP_ERRK_NET, "Connection failed (0x%08X)", (unsigned)r);
@@ -5329,6 +5333,10 @@ static int vg_data(void *c, const uint8_t *d, size_t n)
     if (stopping(g->t)) return 1;
     if (*g->status == 200 && g->off > 0) { g->refused = 1; return 1; }
     if (!g->t->data_us && n) g->t->data_us = now_us();       /* 1.2.4r: the opening's first bytes (films too) */
+    if (g->t->film_ask_us && n) {                            /* 1.2.12: a slow jump: the server's part of it */
+        plog("tsp: VOD: the film's data asked for %d ms after the start, it came %d ms later", (int)((g->t->film_ask_us - g->t->start_us) / 1000), (int)((now_us() - g->t->film_ask_us) / 1000));
+        g->t->film_ask_us = 0;
+    }
     int r = g->fn(g->t, g->ctx, d, n);
     g->got += n;
     if (vod_first_data(g->t)) return 1;
@@ -5987,7 +5995,9 @@ static void read_vod(Tsp *t, uint8_t *buf)
         uint64_t before = pos;
         int st = 0;
         t->vod_kick = 0;
+        t->film_ask_us = t->film_asked++ || t->vod_file ? 0 : now_us();   /* 1.2.12 */
         int r = vod_get(t, pos, 0, vod_feed_cb, &pos, &st);
+        t->film_ask_us = 0;
         if (stopping(t)) break;
         if (t->vod_file) {                                  /* 1.3: a file: its end, or it cannot be read */
             if (t->st.state != TSP_ERROR && !t->err_set && (r < 0 || st >= 400 || pos == before)) set_error_kind(t, TSP_ERRK_FORMAT, "The file cannot be read (at %u MB)", (unsigned)(pos >> 20));

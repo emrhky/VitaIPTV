@@ -744,7 +744,12 @@ static const int *suites(void)
 }
 const char *cio_last_suite(void) { return g_last_suite; }
 
-static int conn_open(Conn *c, const char *host, int port, int tls, char *err, size_t errsz)
+/* 1.2.12: servers whose TLS 1.3 handshake failed and TLS 1.2 worked: the next connections begin with 1.2 */
+static char g_tls12[4][128];
+static int g_tls12_n;
+static int tls12_host(const char *host) { for (int i = 0; i < 4; i++) if (!strncmp(g_tls12[i], host, sizeof g_tls12[i] - 1) && g_tls12[i][0]) return 1; return 0; }
+
+static int conn_open(Conn *c, const char *host, int port, int tls, int max12, char *err, size_t errsz)
 {
     c->fd = tcp_connect(host, port, c->rq, err, errsz);
     if (c->fd < 0) return c->fd;
@@ -761,6 +766,7 @@ static int conn_open(Conn *c, const char *host, int port, int tls, char *err, si
         mbedtls_ssl_conf_rng(&c->conf, mbedtls_ctr_drbg_random, &c->drbg);
         mbedtls_ssl_conf_read_timeout(&c->conf, TICK_MS);
         mbedtls_ssl_conf_ciphersuites(&c->conf, suites());
+        if (max12) mbedtls_ssl_conf_max_tls_version(&c->conf, MBEDTLS_SSL_VERSION_TLS1_2);
         r = mbedtls_ssl_setup(&c->ssl, &c->conf);
     }
     if (!r) r = mbedtls_ssl_set_hostname(&c->ssl, host);     /* SNI: CDNs need it */
@@ -775,7 +781,8 @@ static int conn_open(Conn *c, const char *host, int port, int tls, char *err, si
         }
         char e[80];
         mbedtls_strerror(r, e, sizeof e);
-        snprintf(err, errsz, "TLS handshake failed (-0x%04X %s)", (unsigned)-r, e);
+        /* 1.2.12: the step it failed at (mbedTLS's number) too: "-0x6C00 internal error" alone says nothing */
+        snprintf(err, errsz, "TLS handshake failed (-0x%04X, step %d%s, %.30s)", (unsigned)-r, (int)c->ssl.MBEDTLS_PRIVATE(state), max12 ? ", TLS 1.2" : "", e);
         return -1005;
     }
     snprintf(g_last_suite, sizeof g_last_suite, "%s", mbedtls_ssl_get_ciphersuite(&c->ssl) ? mbedtls_ssl_get_ciphersuite(&c->ssl) : "");
@@ -1203,18 +1210,23 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
             if (!cp) { snprintf(err, errsz, "Out of memory"); ret = -1; break; }
             cp->fd = -1;
             cp->rq = rq;
-            r = conn_open(cp, host, port, tls, err, errsz);
-            if (r == -1005 && !stopped(rq)) {
+            int old = tls && tls12_host(host);
+            r = conn_open(cp, host, port, tls, old, err, errsz);
+            char e1[160];
+            snprintf(e1, sizeof e1, "%s", err);              /* (the first one's reason is the one to tell) */
+            for (int k = 0; k < 2 && r == -1005 && !stopped(rq); k++) {
                 /* 1.2.4m: a handshake that failed (not timed out) is tried once more on a new connection: a CDN's HLS
                  * 1080p answered "-0x6C00 internal error" once on the device, and the player took it for a variant
-                 * without a picture */
+                 * without a picture. 1.2.12: first with TLS 1.2 (a live channel's parts failed so each time), then as before */
                 conn_close(cp);
                 memset(cp, 0, sizeof *cp);
                 cp->fd = -1;
                 cp->rq = rq;
-                r = conn_open(cp, host, port, tls, err, errsz);
-                if (r == -1005) { size_t l = strlen(err); snprintf(err + l, errsz - l, " (twice)"); }
-                else if (r >= 0) err[0] = 0;
+                r = conn_open(cp, host, port, tls, !k && !old, err, errsz);
+                if (r >= 0) {
+                    err[0] = 0;
+                    if (!k && !old) snprintf(g_tls12[__sync_fetch_and_add(&g_tls12_n, 1) & 3], sizeof g_tls12[0], "%s", host);
+                } else if (r == -1005 && k) snprintf(err, errsz, "%s (twice)", e1);
             }
             if (r < 0) { DROP_CP(); ret = r; break; }
         }

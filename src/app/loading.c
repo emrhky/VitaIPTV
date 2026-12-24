@@ -665,7 +665,13 @@ typedef struct {                                             /* 1.2.8: the page 
 } WebKeep;
 static unsigned web_t0;                     /* 1.2.10: when this load began */
 static int web_js_list, web_js_home;        /* 1.2.10: this many pictured links end the scripts (0 = no); it is a home page */
-static int web_js_left(void) { int l = WEB_JS_MS - (int)(now_ms() - web_t0); return l > 0 ? l : 0; }
+static unsigned web_js_end;                 /* 1.2.12: a search: its scripts end by then (0 = no such limit) */
+static int web_js_left(void)
+{
+    int l = WEB_JS_MS - (int)(now_ms() - web_t0);
+    if (web_js_end && (int)(web_js_end - now_ms()) < l) l = (int)(web_js_end - now_ms());
+    return l > 0 ? l : 0;
+}
 /* a page's scripts run; what they gave goes into sc as if it were written in the page. 0 = they ran */
 static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url, const char *referer, FILE *rf, JsWebResult *res,
                       WebKeep *keep, const char *search)   /* 1.2.8: keep: for its links (alone when sc is NULL); search: words for its search box */
@@ -898,6 +904,9 @@ static int web_search_site(const Source *s, const char *words, FILE *rf, WebCard
         if (strstr(url, "/api/v1/search/") && !err[0]) return n;   /* 1.2.11: (its answer is the site's own) */
     }
     if (own || *robot || net_cancel || !settings.web_js || !js_web_available()) return n;
+    /* 1.2.12: the site's search answered, without the words: its search box gets 15 s; without any answer 30 s (it was 60) */
+    web_js_end = now_ms() + (n >= 3 ? WEB_JS_MS / 4 : WEB_JS_MS / 2);
+    if (!web_js_end) web_js_end = 1;
     WebCard *c2 = malloc(sizeof *c2 * WEB_MAX_CARDS);
     JsWebResult *jr = calloc(1, sizeof *jr);
     WebKeep k;
@@ -944,6 +953,7 @@ static int web_page_links(const Source *s, int what, const char *from_page, FILE
     if (words) {
         set_stage("Searching the site...");
         n = web_search_site(s, words, rf, cd, at, sizeof at, next, &way, &robot, err, errsz);
+        web_js_end = 0;
     } else n = web_links_of(web_req.url, from_page, NULL, rf, cd, at, sizeof at, next, &robot, err, errsz);
     int hits = words && n ? web_hits(cd, n, words) : 0;
     if (words && hits) web_order(cd, n, words);
@@ -1035,7 +1045,23 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
     Mem m = {0};
     char herr[160] = "", base[IPTV_URL_MAX] = "";
     int direct = 0;                                          /* 1.2.11: a row of a PeerTube site's list: its video's data at once */
-    if (from_page && !force && web_tmpl[0] && strstr(web_tmpl, "/api/v1/search/")) {
+    if (!from_page && !force && pt_index(pu)) {              /* 1.2.12: the search over all PeerTube sites: the newest, or only its search row */
+        char api[IPTV_URL_MAX], next[IPTV_URL_MAX] = "", at[IPTV_URL_MAX];
+        int rob = 0;
+        WebCard *cd = malloc(sizeof *cd * WEB_MAX_CARDS);
+        if (!web_tmpl[0]) pt_search(pu, web_tmpl, sizeof web_tmpl);
+        int n = cd && pt_api(pu, api, sizeof api) == 1 ? web_links_of(api, pu, NULL, rf, cd, at, sizeof at, next, &rob, err, errsz) : 0;
+        web_put(out, s->name, cd, n, NULL, n && next[0] ? next : NULL, NULL);
+        snprintf(web_at, sizeof web_at, "%s", pu);
+        if (!n) snprintf(note, notesz, "%s", T("Use Search the site to find videos"));
+        err[0] = 0;
+        plog("web: %s: PeerTube's search, %d videos", pu, n);
+        free(cd);
+        free(sc);
+        return 0;
+    }
+    if (from_page && !force && web_tmpl[0] && pt_index(web_tmpl)) direct = web_pt_video(sc, pu, from_page, rf);
+    else if (from_page && !force && web_tmpl[0] && strstr(web_tmpl, "/api/v1/search/")) {
         char h[IPTV_URL_MAX];
         web_home(pu, h, sizeof h);
         if (!strncmp(web_tmpl, h, strlen(h))) direct = web_pt_video(sc, pu, from_page, rf);
@@ -1043,7 +1069,11 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
     http_final = base;                                       /* 1.2.1: links are relative to the address that answered */
     http_final_cap = sizeof base;                            /* (archive.org/download/ID -> .../ID/ : its files) */
     http_referer = from_page && from_page[0] ? from_page : NULL;   /* 1.2.8 */
-    int rc = direct ? 0 : http_get(pu, cred ? s->user : NULL, cred ? s->pass : NULL, &m, herr, sizeof herr);
+    char prov[IPTV_URL_MAX];
+    if (!direct && !strpbrk(pu, "\"<>") && web_provider(pu, prov, sizeof prov) && (m.buf = malloc(IPTV_URL_MAX + 40))) {   /* 1.2.12: a provider's player given as the page */
+        m.len = (size_t)snprintf(m.buf, IPTV_URL_MAX + 40, "<iframe src=\"%s\"></iframe>", pu);
+    }
+    int rc = direct || m.buf ? 0 : http_get(pu, cred ? s->user : NULL, cred ? s->pass : NULL, &m, herr, sizeof herr);
     http_referer = NULL;
     http_final = NULL;
     if (!base[0]) snprintf(base, sizeof base, "%s", pu);
@@ -1086,6 +1116,26 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
     else if (direct && m.buf) { free(m.buf); memset(&m, 0, sizeof m); }   /* (its video is known) */
     if (direct && !m.buf && !(m.buf = calloc(1, 1))) rc = -1;
     int robot = rc == 0 ? cio_check_page(m.buf, m.len) : !strcmp(herr, CIO_CHECK_MSG);   /* 1.2.4z */
+    if (robot && !from_page && !sc->n && !net_cancel) {      /* 1.2.12: the page is for browsers only: does the site give a feed for programs? (one that wants the test too is left) */
+        static const char *const FEEDS[] = { "feed/", "rss.xml" };
+        char h[IPTV_URL_MAX], fu[IPTV_URL_MAX + 12], fb[IPTV_URL_MAX], fe2[160];
+        web_home(base, h, sizeof h);
+        for (int k = 0; k < 2; k++) {
+            Mem f2;
+            snprintf(fu, sizeof fu, "%s%s", h, FEEDS[k]);
+            int n = web_fetch(fu, NULL, &f2, fb, sizeof fb, rf, fe2, sizeof fe2) == 0 && f2.buf && web_is_feed(f2.buf, f2.len) ? web_feed_rows(s, f2.buf, f2.len, fb, rf, out) : 0;
+            free(f2.buf);
+            if (n) {
+                snprintf(note, notesz, "%s", T("The page wants a robot test: the site's open feed is listed"));
+                snprintf(web_at, sizeof web_at, "%s", base);
+                plog("web: %s: a robot test; its feed: %d rows", pu, n);
+                free(m.buf);
+                free(sc);
+                return 0;
+            }
+            if (!strcmp(fe2, CIO_CHECK_MSG)) break;
+        }
+    }
     if (rf && rc == 0 && robot) fprintf(rf, "robot test: the page has '%s'\n", cio_check_why(m.buf, m.len));   /* 1.2.6 */
     if (rf) fprintf(rf, "answer: %s, %u KB; title '%s'; scripts %d, JavaScript player %d, DRM named %d; %d videos, %d inner pages\n",
                     rc == 0 ? "ok" : herr, (unsigned)(m.len >> 10), sc->title, sc->scripts, sc->js_player, sc->drm, sc->n, sc->nframes);

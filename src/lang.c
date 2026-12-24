@@ -72,6 +72,9 @@ static const Pair FIXED[] = {
       "Burada video yok, sayfanın bağlantıları listelendi. (%s)" },
     { "No links on this page",
       "Bu sayfada bağlantı yok" },
+    /* 1.2.12 */
+    { "The page wants a robot test: the site's open feed is listed", "Sayfa robot testi istiyor: sitenin açık yayın akışı listelendi" },
+    { "Use Search the site to find videos", "Video bulmak için Sitede ara'yı kullanın" },
     /* 1.2.11 */
     { "The site's feed (RSS)", "Sitenin yayın akışı (RSS)" },
     { "No video on the page itself: its feed is listed", "Sayfanın kendisinde video yok: yayın akışı listelendi" },
@@ -604,6 +607,7 @@ static const Pair PATTERNS[] = {
       "Geçmeli (interlaced) görüntü (%sx%s, TV yayını): Vita çözücüsü kabul etmiyor" },
     { "Server answered HTTP 407 (the provider refuses: account busy or channel not in the package)",
       "Sunucu HTTP 407 dedi (sağlayıcı reddediyor: hesap başka yerde açık ya da kanal pakette yok)" },
+    { "The secure connection to the server failed (0x%08X)", "Sunucuyla güvenli bağlantı kurulamadı (0x%s)" },
     { "HTTPS failed (0x%08X): this site needs newer TLS than the Vita has",
       "HTTPS başarısız (0x%s): bu site Vita'dakinden yeni TLS istiyor" },
     { "No HLS variant answers", "HLS yayınının hiçbir kalitesi yanıt vermiyor" },

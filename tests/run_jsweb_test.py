@@ -97,13 +97,15 @@ MCF, MLIB = mbedtls_pc.build()
 src = open(f"{ROOT}/src/app/loading.c", encoding="utf-8").read()
 a, b = src.index("/* ---- 1.2.8: a web page's links as a list"), src.index("/* 1.5: an archive film opened")
 open(f"{T}/loadweb_part.h", "w").write(src[a:b])
-cc(f"gcc {SAN} {MCF} -DHAVE_TLS -DWEB_JS_MS=15000 -I{T} -I{Q} -I{ROOT}/src {ROOT}/tests/test_loadweb.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/jsweb.c {ROOT}/src/websrc.c {ROOT}/src/iptv.c {ROOT}/src/srt.c {QO} {MLIB} -lm -lpthread -o {T}/lw")
+cc(f"gcc {SAN} {MCF} -DHAVE_TLS -DWEB_JS_MS=15000 -DPT_INDEX='\"localhost\"' -I{T} -I{Q} -I{ROOT}/src {ROOT}/tests/test_loadweb.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/jsweb.c {ROOT}/src/websrc.c {ROOT}/src/iptv.c {ROOT}/src/srt.c {QO} {MLIB} -lm -lpthread -o {T}/lw")
 LOG = []
 import time
+ROBFEED = [1]
 FEED = """<?xml version="1.0"?>\n<rss xmlns:itunes="x"><channel><title>Yayin</title><itunes:image href="/i.jpg"/>
 <item><title><![CDATA[Bölüm 1 & co]]></title><enclosure url="/pod/1.mp3?a=1&amp;b=2" type="audio/mpeg" length="5"/><itunes:duration>1:02:00</itunes:duration><pubDate>Tue, 22 Dec 2026 10:00:00 GMT</pubDate><description>&lt;p&gt;Metin&lt;/p&gt;</description></item>
 <item><title>Yazi</title><link>/feed/page</link></item></channel></rss>"""
 PT_HEAD = '<title>PT</title><meta property="og:platform" content="PeerTube"/>' + "<script>1</script>" * 5 + "<script src=/app.js></script>"
+INDEX = [1]
 def pt_items(a, b): return [{"id": i, "uuid": f"u{i}", "shortUUID": f"a{i}", "name": f"Film {i}", "duration": 65, "isLive": False, "thumbnailPath": f"/t/{i}.jpg", "channel": {"name": "k", "id": 3}} for i in range(a, b)]
 class PT(BaseHTTPRequestHandler):                            # a PeerTube site
     protocol_version = "HTTP/1.1"
@@ -113,7 +115,12 @@ class PT(BaseHTTPRequestHandler):                            # a PeerTube site
     def do_GET(self):
         p = self.path
         LOG.append(("GET", p, "", dict(self.headers)))
-        if p.startswith("/api/v1/videos?start=0"): self.out(json.dumps({"total": 60, "data": pt_items(0, 50)}))
+        if self.headers["Host"].startswith("localhost"):     # 1.2.12: the search over all the sites
+            me = f"http://127.0.0.1:{self.server.server_port}"
+            it = [dict(x, url=f"{me}/videos/watch/{x['shortUUID']}", thumbnailUrl=f"{me}/t/x.jpg", thumbnailPath=None) for x in pt_items(5, 7)] + pt_items(8, 9)
+            if INDEX[0] or "search=deniz" in p: self.out(json.dumps({"total": 3, "data": it}))
+            else: self.out('{"error":"x"}', 400)
+        elif p.startswith("/api/v1/videos?start=0"): self.out(json.dumps({"total": 60, "data": pt_items(0, 50)}))
         elif p.startswith("/api/v1/videos?start=50"): self.out(json.dumps({"total": 60, "data": pt_items(50, 60)}))
         elif p.startswith("/api/v1/video-channels/kanal@x.org/videos?"): self.out(json.dumps({"total": 3, "data": pt_items(0, 3)}))
         elif p.startswith("/api/v1/video-playlists/9/videos?"): self.out(json.dumps({"total": 2, "data": [{"position": 1, "video": None}, {"position": 2, "video": pt_items(7, 8)[0]}]}))
@@ -164,6 +171,9 @@ class H(BaseHTTPRequestHandler):
         elif p == "/sj/": self.out("<a href=/sj/a>Sayfa A</a><a href=/sj/b>Sayfa B</a><a href=/sj/ara>Ara</a>")
         elif p == "/sj/ara": self.out("<div id=a></div><script>a.innerHTML='<input class=search-in>';document.addEventListener('keydown',e=>{if(e.key==='Enter')fetch('/spa/q.json?q='+encodeURIComponent(e.target.value)).then(r=>r.json()).then(x=>a.innerHTML=x.map(i=>`<a href=/watch/${i[0]}>${i[1]}</a>`).join(''))})</script>")
         # 1.2.11: PeerTube, feeds, providers
+        elif p == "/rob/": self.out("<title>Just a moment...</title><script src=/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1></script>", 403)
+        elif p == "/feed/": self.out(FEED if ROBFEED[0] else "<title>Just a moment...</title><script src=/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1></script>", 200 if ROBFEED[0] else 403)
+        elif p == "/endless/": self.out("<title>E</title><input type=search name=q id=q><div id=a></div><script>let n=0;const go=()=>fetch('/busy/x?'+(++n)).then(go,go);go();q.onkeydown=e=>{if(e.key==='Enter')a.innerHTML=Array.from({length:5},(x,i)=>`<a href=/g/${i}><img src=/p/${i}.jpg><h3>Deniz ${String.fromCharCode(65+i)}</h3></a>`).join('')}</script>")
         elif p == "/busy/": self.out("<title>G</title><div id=a></div><script>let n=0;const go=()=>fetch('/busy/x?'+(++n)).then(go,go);setTimeout(()=>{a.innerHTML=Array.from({length:14},(x,i)=>`<a href=/g/${i}><img src=/p/${i}.jpg><h3>Film ${String.fromCharCode(65+i)}</h3></a>`).join('');go()},700)</script>")
         elif p.startswith("/busy/x"): time.sleep(0.15); self.out("{}")
         elif p == "/feedpage/": self.out("<title>N</title><link rel=alternate type=application/rss+xml title='N Comments Feed' href=/feed/c><link rel=alternate type=application/rss+xml href=/feed/pod.xml><p>x</p>")
@@ -197,7 +207,7 @@ class H(BaseHTTPRequestHandler):
         elif p == "/player": self.out("<video id=v></video><script>fetch('/api',{method:'POST',headers:{'X-Key':'k','Content-Type':'application/json'},body:JSON.stringify({id:7})}).then(r=>r.json()).then(j=>{v.src=j.hls})</script>")
         elif p == "/live/x.m3u8": self.out("#EXTM3U\n#EXTINF:6,\ns.ts\n#EXT-X-ENDLIST\n")
         elif p == "/plain": self.out("<title>P</title><video src=/a.mp4></video><script src=/app.js></script>")
-        elif p == "/" or p.startswith(("/s/", "/none", "/hls10", "/gen", "/sp/", "/sj/", "/yt/", "/busy", "/feed", "/prov", "/head", "/slow", "/lists", "/os", "/spa", "/big", "/both", "/watch/")): self.site(p)
+        elif p == "/" or p.startswith(("/s/", "/none", "/hls10", "/gen", "/sp/", "/sj/", "/yt/", "/busy", "/rob", "/endless", "/feed", "/prov", "/head", "/slow", "/lists", "/os", "/spa", "/big", "/both", "/watch/")): self.site(p)
         elif p == "/empty": self.out("<title>E</title>" + "<script>1</script>" * 5)
         else: self.out("no", 404)
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -296,7 +306,21 @@ c, it, a, lg = site(js="1", path="/w/a6")
 check("PeerTube: a video's page: its file up to 720p", c == 0 and "/f/720.mp4|" in it[0][0] and "/app.js" not in lg, a)
 c, it, a, lg = site(js="1", path="/w/a9")
 check("PeerTube: no answer: as any other page", c == 0 and "0 videos" in a and "/app.js" in lg, a)
+# ---- 1.2.12 ----
+P0 = B; B = f"http://localhost:{psrv.server_port}"
+c, it, a, lg = site(1, js="1", path="/")
+check("the search over all PeerTube sites: the newest; a row plays from its own site", c == 0 and [x.split(" | ")[1] for x in it[0][1:]] == [f"web:{P0}/videos/watch/a5", f"web:{P0}/videos/watch/a6"] and "poster " + P0 in it[0][1] and it[1][0].startswith(f"Film 5 | {P0}/h/m.m3u8|") and "/videos/watch/a5" not in lg, a)
+INDEX[0] = 0
+c, it, a, lg = site("s=deniz", js="1", path="/")
+check("... without a list: its search row alone, the search works", c == 0 and len(it[0]) == 1 and it[0][0].endswith("web-search:") and len(it[1]) == 3, a)
 B = B0
+c, it, a, lg = site(1, js="1", path="/rob/")
+check("a robot test: the site's open feed", c == 0 and it[0][0].startswith("Bölüm 1") and "open feed is listed" in a and lg.count("/rob/") == 1, a)
+ROBFEED[0] = 0
+c, it, a, lg = site(js="1", path="/rob/")
+check("a robot test for the feed too: said, nothing else asked", c == 0 and "robot test" in a and "RESULT -1" in a and lg.count("/feed/") == 1 and "/rss.xml" not in lg, a)
+t = time.time(); c, it, a, lg = site("s=deniz", js="1", path="/endless/")
+check("search: scripts that never rest: its results end it", c == 0 and it[1][1].startswith("Deniz A") and int(a.rsplit(" requests, ", 1)[1].split()[0]) < 7000, a)
 for i in range(7): site(path="/none/")
 w = open(f"{T}/webcheck.txt").read()
 check("webcheck.txt keeps five pages", w.count("web page check") == 5 and w.startswith("Vita IPTV "), w)

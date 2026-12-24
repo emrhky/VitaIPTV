@@ -58,7 +58,7 @@ static int gz_sum(void *ctx, const uint8_t *d, size_t n)
 
 int main(int argc, char **argv)
 {
-    assert(argc == 4 || argc == 6 || argc == 8);
+    assert(argc == 4 || argc == 6 || argc == 8 || argc == 9);
     setvbuf(stdout, NULL, _IONBF, 0);
     signal(SIGPIPE, SIG_IGN);                                    /* 1.2.4m: (a server closing first: an error, not a kill) */
     int port = atoi(argv[1]);
@@ -204,7 +204,15 @@ race:
         memset(&a, 0, sizeof a);
         r = cio_get(&rt, &status, err, sizeof err);
         printf("TLS failing always: r=%d err='%s'\n", r, err);
-        assert(r < 0 && strstr(err, "TLS handshake failed") && strstr(err, "(twice)"));
+        assert(r < 0 && strstr(err, "TLS handshake failed") && strstr(err, "(twice)") && strstr(err, "step"));
+        for (int k = 0; k < 2 && argc > 8; k++) {            /* 1.2.12: TLS 1.3 fails there: 1.2, and the next time at once */
+            snprintf(ru, sizeof ru, "https://localhost:%d/ok", atoi(argv[8]));
+            Txt tx = { "", 0 };
+            CioRequest r12 = { ru, NULL, NULL, 10, 5, on_txt, NULL, &tx, 0, 0, 0, NULL, NULL, NULL };
+            r = cio_get(&r12, &status, err, sizeof err);
+            printf("TLS 1.3 failing: r=%d status %d failed ones so far '%.1s' %s\n", r, status, tx.buf, cio_last_suite());
+            assert(r == 0 && status == 200 && tx.n == 1 && tx.buf[0] == '1' && !strncmp(cio_last_suite(), "TLS-", 4));
+        }
     }
     {   /* 1.2.4p: a kept connection: the same server's next requests go over it (posters), in length and in chunks;
          * one whose server said "close", or closed it without saying so, is not used again */

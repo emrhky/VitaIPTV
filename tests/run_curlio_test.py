@@ -194,7 +194,27 @@ def tls_flaky(fail_first):
     threading.Thread(target=run, daemon=True).start()
     return s.getsockname()[1]
 pf1, pfa = tls_flaky(1), tls_flaky(1000)
-r = subprocess.run([f"{T}/test_curlio", str(port), f"{T}/file.ts", str(srv12.server_address[1]), str(p2), "%.2f" % plain, str(pf1), str(pfa)],
+# 1.2.12: a server that fails each handshake offering TLS 1.3, and works with 1.2
+def tls_no13():
+    s = so.socket(); s.setsockopt(so.SOL_SOCKET, so.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 0)); s.listen(8)
+    seen = [0]
+    def h(a):
+        try:
+            a.settimeout(5); time.sleep(0.1)
+            b = a.recv(4096, so.MSG_PEEK)
+            if b"\x00\x2b\x00\x05\x04\x03\x04\x03\x03" in b:
+                seen[0] += 1
+                a.recv(4096); a.sendall(b"\x15\x03\x03\x00\x02\x02\x50"); a.close(); return
+            t = ctx.wrap_socket(a, server_side=True)
+            if t.recv(4096): t.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n%d" % seen[0])
+            t.close()
+        except Exception: pass
+    def run():
+        while True: threading.Thread(target=h, args=(s.accept()[0],), daemon=True).start()
+    threading.Thread(target=run, daemon=True).start()
+    return s.getsockname()[1]
+p13 = tls_no13()
+r = subprocess.run([f"{T}/test_curlio", str(port), f"{T}/file.ts", str(srv12.server_address[1]), str(p2), "%.2f" % plain, str(pf1), str(pfa), str(p13)],
                    capture_output=True, text=True, timeout=120)
 print(r.stderr[-3000:]); print(r.stdout)                  # (the test's own lines last: they are what a failure shows)
 if r.returncode: print(f"test_curlio ended with {r.returncode}" + (" (a signal)" if r.returncode < 0 else ""))

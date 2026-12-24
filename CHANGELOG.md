@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.2.12 (test)
+- **PeerTube's search over all its sites** (Sepia Search) works as a *Web page* playlist: *Search the site* searches them
+  all, and a result plays from its own site.
+- **A page that wants a robot test**: the site's open feed (RSS), when it gives one to programs, is listed instead. When
+  the feed wants the test too, the app says so and stops, as before.
+- **More video providers**: Livepeer, Cloudinary, the Internet Archive's player. A provider's player address can be the
+  playlist itself.
+- **HTTPS**: a handshake that fails is tried with TLS 1.2 (then once more as before); the log says at which step it
+  failed. The player no longer says "needs newer TLS" for it.
+- **Search the site** ends when its results stand; its scripts get 30 s at most (15 s when the site's own search answered).
+- The log says how long the server took for a film's data after a jump.
+
 ## 1.2.11 (test)
 - **PeerTube sites** (and their channels, accounts, playlists and search) are read through the open interface every
   PeerTube site has, without running their scripts: the list, *Next page*, *Search the site*, a video with its subtitles.

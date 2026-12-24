@@ -47,6 +47,7 @@ static int http_get(const char *url, const char *user, const char *pass, Mem *m,
     rq.ua = http_ua; rq.referer = http_referer; rq.jar = http_jar;
     if (http_final) { rq.final_url = http_final; rq.final_cap = http_final_cap; }
     int r = cio_get(&rq, &st, err, cap);
+    if (st >= 400 && !strcmp(err, CIO_CHECK_MSG)) return -1;   /* (kept, as the app does) */
     if (st >= 400) { snprintf(err, cap, "Server answered HTTP %d", st); return -1; }
     return r < 0 || !m->buf ? -1 : 0;
 }

@@ -160,7 +160,8 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   you may watch this way.**
 - **PeerTube, feeds, podcasts:** also as a *Web page* playlist: a PeerTube site's address (its home page, a channel, an
   account, a playlist) lists its videos through the site's open interface, with its search; an RSS / Atom address lists
-  the feed's videos and sound files. Sound files (.mp3, .m4a) have a time line and jumps, as films do.
+  the feed's videos and sound files. PeerTube's own search over all its sites (Sepia Search) works the same way.
+  Sound files (.mp3, .m4a) have a time line and jumps, as films do.
 - **Search:** Square shows the last five searches first (and *New search...*).
 - **Optional transcoding server** (`tools/vita_iptv_proxy.py`, needs Python 3 and ffmpeg on a PC or an Android
   phone): plays what the Vita cannot - HEVC, interlaced video, 1080p at 50/60 fps - by converting it to 720p
