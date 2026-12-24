@@ -1058,6 +1058,26 @@ void web_home(const char *url, char *out, size_t cap)
     snprintf(out, cap, "%.*s/", (int)n, url);
 }
 
+int web_same_page(const char *a, const char *b)
+{
+    size_t n = strcspn(a, "#"), m = strcspn(b, "#");
+    if (n && a[n - 1] == '/') n--;
+    if (m && b[m - 1] == '/') m--;
+    return n == m && !strncmp(a, b, n);
+}
+int web_item_page(const char *html, size_t len)
+{
+    const char *end = html + len;
+    char a[64];
+    if (ci_find(html, end, "\"VideoObject\"")) return 1;
+    for (const char *p = html; (p = ci_find(p, end, "og:type")); p += 7) {
+        const char *s = p, *te = memchr(p, '>', (size_t)(end - p));
+        while (s > html && *s != '<') s--;
+        if (te && !strncasecmp(s, "<meta", 5) && tag_attr(s + 1, te, "content", a, sizeof a) && !strncasecmp(a, "video", 5)) return 1;
+    }
+    return 0;
+}
+
 /* a page of the site's own business, or a file: not a card */
 static int not_content(const char *url)
 {

@@ -89,7 +89,7 @@ MCF, MLIB = mbedtls_pc.build()
 src = open(f"{ROOT}/src/app/loading.c", encoding="utf-8").read()
 a, b = src.index("/* ---- 1.2.8: a web page's links as a list"), src.index("/* 1.5: an archive film opened")
 open(f"{T}/loadweb_part.h", "w").write(src[a:b])
-cc(f"gcc {SAN} {MCF} -DHAVE_TLS -I{T} -I{Q} -I{ROOT}/src {ROOT}/tests/test_loadweb.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/jsweb.c {ROOT}/src/websrc.c {ROOT}/src/iptv.c {QO} {MLIB} -lm -lpthread -o {T}/lw")
+cc(f"gcc {SAN} {MCF} -DHAVE_TLS -DWEB_JS_MS=15000 -I{T} -I{Q} -I{ROOT}/src {ROOT}/tests/test_loadweb.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/jsweb.c {ROOT}/src/websrc.c {ROOT}/src/iptv.c {QO} {MLIB} -lm -lpthread -o {T}/lw")
 LOG = []
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -119,6 +119,10 @@ class H(BaseHTTPRequestHandler):
         elif p == "/spa/l.json": self.out('[[1,"Bir"],[2,"Iki"],[3,"Uc"]]')
         elif p == "/spa/q.json?q=kara%20deniz": self.out('[[7,"Kara Deniz"],[8,"Karaman"]]')
         elif p == "/": self.out("".join(card(f"/big/{i}", f"Film {chr(65 + i)}", i) for i in range(8)) + "<script src=/app.js></script>")
+        elif p == "/head/": self.out("<title>H</title><video id=v></video><script>(async()=>{for(const u of ['/a','/b','/chunk']){const r=await fetch(u,{method:'HEAD'});if(r.status!==200||(await r.text())!=='')return}v.src='/v/h.m'+'p4'})()</script>")
+        elif p == "/slow/": self.out("<div id=a></div><script>a.innerHTML='<input class=search-in>';const burn=()=>{for(let i=0;i<3e5;i++);setTimeout(burn,0)};burn();document.addEventListener('keydown',e=>{if(e.key==='Enter')fetch('/spa/q.json?q='+encodeURIComponent(e.target.value)).then(r=>r.json()).then(x=>a.innerHTML=x.map(i=>`<a href=/watch/${i[0]}>${i[1]}</a>`).join(''))})</script>")
+        elif p == "/lists/": self.out(card("/lists/a", "Tür", 1) + card("/lists/b", "Film", 2))
+        elif p in ("/lists/a", "/lists/b"): self.out(("<meta property=og:type content=video.movie>" if p[-1] == "b" else "") + "<title>L</title>" + "".join(card(f"/l/{i}", f"Film {chr(65 + i)}", i) for i in range(12)) + "<video id=v></video><script>v.src='/v/l.m'+'p4'</script>")
         elif p == "/both/": self.out("<title>Fragman</title><video src=/v/t.mp4></video>" + "".join(card(f"/s/film/{i}", f"Film {i}", i) for i in range(1, 5)))
         else: self.out("no", 404)
     def do_POST(self):
@@ -128,6 +132,10 @@ class H(BaseHTTPRequestHandler):
         ok = body == '{"id":7}' and h.get("X-Key") == "k" and "s=1" in (h.get("Cookie") or "") and h.get("Origin", "").startswith("http://127.0.0.1") and h.get("Referer", "").endswith("/player") \
              and h.get("Content-Type") == "application/json"
         self.out(json.dumps({"hls": "/live/x.m3u8"}) if ok else "{}", 200 if ok else 403)
+    def do_HEAD(self):                                       # 1.2.9: a length, no body
+        LOG.append(("HEAD", self.path, "", dict(self.headers)))
+        if "chunk" in self.path: self.send_response(200); self.send_header("Transfer-Encoding", "chunked"); self.end_headers(); return
+        self.send_response(200); self.send_header("Content-Length", "5000"); self.send_header("Content-Encoding", "gzip"); self.end_headers()
     def do_GET(self):
         LOG.append(("GET", self.path, "", dict(self.headers)))
         p = self.path
@@ -136,7 +144,7 @@ class H(BaseHTTPRequestHandler):
         elif p == "/player": self.out("<video id=v></video><script>fetch('/api',{method:'POST',headers:{'X-Key':'k','Content-Type':'application/json'},body:JSON.stringify({id:7})}).then(r=>r.json()).then(j=>{v.src=j.hls})</script>")
         elif p == "/live/x.m3u8": self.out("#EXTM3U\n#EXTINF:6,\ns.ts\n#EXT-X-ENDLIST\n")
         elif p == "/plain": self.out("<title>P</title><video src=/a.mp4></video><script src=/app.js></script>")
-        elif p == "/" or p.startswith(("/s/", "/none", "/os", "/spa", "/big", "/both", "/watch/")): self.site(p)
+        elif p == "/" or p.startswith(("/s/", "/none", "/head", "/slow", "/lists", "/os", "/spa", "/big", "/both", "/watch/")): self.site(p)
         elif p == "/empty": self.out("<title>E</title>" + "<script>1</script>" * 5)
         else: self.out("no", 404)
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -157,7 +165,7 @@ check("load_web: scripts without a video", c == 0 and "scripts ran, but no video
 # ---- 1.2.8: a page's links, the site's search, O ----
 def site(*a, js="0", tmpl="-", path="/s/"):
     LOG.clear()
-    r = subprocess.run([f"{T}/lw", B + path, js, tmpl, *map(str, a)], capture_output=True, text=True, cwd=T, timeout=200)
+    r = subprocess.run([f"{T}/lw", B + path, js, tmpl, *map(str, a)], capture_output=True, text=True, cwd=T, timeout=90)
     parts = [x.split("\n") for x in r.stdout.split("== ")]
     items = [[l[5:] for l in p if l.startswith("ITEM ")] for p in parts]
     return r.returncode, items, r.stdout + r.stderr + open(f"{T}/webcheck.txt").read(), [x[1] for x in LOG]
@@ -186,5 +194,20 @@ c, it, a, lg = site(js="1", path="/")
 check("a home page with enough links: no scripts, the look for a video offered", c == 0 and "/app.js" not in lg and it[0][-1].startswith("Look for a video on this page | web-video:") , a)
 c, it, a, lg = site(2, path="/both/")
 check("a page with a video and a list: both", c == 0 and it[0][1].startswith("Links on this page | web-links:") and len(it[1]) == 2 or len(it[0]) == 2, a)
+# ---- 1.2.9 ----
+import time
+t = time.time(); c, it, a, lg = site(js="1", path="/head/")
+check("HEAD: no waiting for a body that does not come", c == 0 and "/v/h.mp4|" in it[0][0] and [x[0] for x in LOG].count("HEAD") == 3 and time.time() - t < 6, a)
+t = time.time(); c, it, a, lg = site("s=kara deniz", js="1", path="/slow/")
+check("search: a page that never rests: the words get in all the same", c == 0 and it[1][1].startswith("Kara Deniz |") and lg.count("/slow/") == 2, a)
+c, it, a, lg = site("s=kara deniz", js="1", path="")
+check("a home page without its last /: listed at once, its scripts once for the search", c == 0 and it[0][-1].startswith("Look for") and lg.count("/app.js") == 1 and lg.count("/") == 2, a)
+c, it, a, lg = site(1, 13, js="1", path="/lists/")
+check("a page that is mostly a list: no scripts; the look for a video plays it", c == 0 and len(it[1]) == 14 and it[1][13].startswith("Look for") and "/v/l.mp4|" in it[2][0] and "SINGLE 1" in a, a)
+c, it, a, lg = site(2, js="1", path="/lists/")
+check("the same with og:type video: its scripts run at once", c == 0 and len(it[1]) == 1 and "/v/l.mp4|" in it[1][0], a)
+for i in range(7): site(path="/none/")
+w = open(f"{T}/webcheck.txt").read()
+check("webcheck.txt keeps five pages", w.count("web page check") == 5 and w.startswith("Vita IPTV "), w)
 print("all jsweb tests passed" if not bad else f"{bad} jsweb tests FAILED")
 sys.exit(1 if bad else 0)

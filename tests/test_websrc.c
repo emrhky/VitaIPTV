@@ -351,6 +351,9 @@ static void site_lists(void)
     assert(web_search_template(NO, strlen(NO), "https://no.test/", u, sizeof u) == 0);
     assert(web_search_fill("https://no.test/", "x", u, sizeof u) == -1);
     assert(web_card_match("KARA Deniz (2020)", "kara deniz") == 2 && web_card_match("Mavi", "kara deniz") == 0);
+    /* 1.2.9 */
+    assert(web_same_page("https://a.test", "https://a.test/") && web_same_page("https://a.test/x/#y", "https://a.test/x") && !web_same_page("https://a.test/x", "https://a.test/"));
+    assert(web_item_page("<meta property=\"og:type\" content=\"video.movie\">", 48) && !web_item_page("<meta property=\"og:type\" content=\"website\">", 45) && !web_item_page("og:type", 7));
     /* cut in the middle anywhere: no reading past the end */
     for (size_t k = 0; k < sizeof WP; k++) {
         char *z = malloc(k + 1);

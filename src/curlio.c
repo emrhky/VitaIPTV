@@ -1308,7 +1308,7 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
             char next[HLS_URL_MAX];
             hls_resolve(url, val, -1, next, sizeof next);
             snprintf(url, sizeof url, "%s", next);
-            if (code < 307) to_get = 1;                      /* 1.2.7: (a POST sent elsewhere: a GET there, as browsers do) */
+            if (code < 307 && !(rq->method && !strcmp(rq->method, "HEAD"))) to_get = 1;                      /* 1.2.7: (a POST sent elsewhere: a GET there, as browsers do) */
             DROP_CP();
             continue;
         }
@@ -1339,6 +1339,8 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
         if (header((char *)hb, "Transfer-Encoding", val, sizeof val) && strstr(val, "chunked")) { b.chunked = 1; b.left = -1; }
         else if (header((char *)hb, "Content-Length", val, sizeof val)) b.left = atoll(val);
         if (b.chunked) b.left = -1;
+        int bare = (rq->method && !strcmp(rq->method, "HEAD")) || code == 204;
+        if (bare) { b.chunked = 0; b.left = 0; }             /* 1.2.9: no body follows, whatever its length says (it was waited for: 15 s) */
         /* 1.2.4p: kept afterwards only with a known end (length or chunks), HTTP/1.1 and no "Connection: close" */
         int keepable = (kp || pk >= 0) && (b.chunked || b.left >= 0) && !strncmp((char *)hb, "HTTP/1.1", 8) &&
                        !(header((char *)hb, "Connection", val, sizeof val) && has_close(val));
@@ -1355,7 +1357,7 @@ int cio_get(const CioRequest *rq, int *status, char *err, size_t errsz)
         if (rq->wire) *rq->wire = 0;
 #ifdef CIO_ZLIB
         Gz *gz = NULL;
-        if (rq->gzip && header((char *)hb, "Content-Encoding", val, sizeof val) && strstr(val, "gzip")) {   /* 1.2.5 */
+        if (rq->gzip && !bare && header((char *)hb, "Content-Encoding", val, sizeof val) && strstr(val, "gzip")) {   /* 1.2.5 */
             gz = calloc(1, sizeof *gz);
             if (!gz || inflateInit2(&gz->z, 16 + MAX_WBITS) != Z_OK) {
                 free(gz);

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.9 (test)
+- **Web pages with JavaScript open much sooner**: the answer to a HEAD request has no body; the app waited 15 s for one
+  each time (sites ask so before they load their next pages: 61 of a page's 82 s).
+- **Search the site**: the page's own start may take at most 40% of the time, so the words always get to the search box;
+  an address without its last "/" ran the same page twice; when the time was over before the search box, it says so.
+- A page that is mostly a list (12 pictured links or more, the home page 6) is listed without running its scripts,
+  unless it names a player or says it is one film's page. *Look for a video on this page* runs them.
+- A page's request without an answer is given up after 8 s (15).
+- webcheck.txt keeps the last five pages, the newest at the end.
+
 ## 1.2.8 (test)
 - **A web page without a video lists its links** (*Web page* playlists): the pages it leads to, each with its title and
   picture, episodes first. X opens one: its video plays at once; several videos, or no video but more links (a series'

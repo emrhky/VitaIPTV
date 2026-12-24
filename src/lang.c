@@ -49,6 +49,9 @@ static const Pair FIXED[] = {
       "archive.org/details/... (bir koleksiyon ya da film), archive.org/search?query=... ya da kelimeler (ör. charlie chaplin)." },
     { "A page with a video in it. A site that makes its video with JavaScript needs \"JavaScript on web pages\" in Settings.",
       "İçinde video olan bir sayfa. Videosunu JavaScript ile açan siteler için Ayarlar'dan \"Web sayfalarında JavaScript\" açılmalı." },
+    /* 1.2.9 */
+    { "The site was too slow: its search box was not reached",
+      "Site çok yavaştı: arama kutusuna sıra gelmedi" },
     /* 1.2.8 */
     { "Search the site",
       "Sitede ara" },

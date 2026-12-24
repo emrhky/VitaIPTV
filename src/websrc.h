@@ -102,6 +102,8 @@ int  web_card_match(const char *title, const char *words);   /* how many of the 
 int  web_search_template(const char *html, size_t len, const char *base, char *out, size_t cap);
 int  web_opensearch(const char *xml, size_t len, const char *base, char *out, size_t cap);   /* 1 = found */
 int  web_search_fill(const char *tmpl, const char *words, char *out, size_t cap);   /* 0 = ok, -1 = no %s / too long */
+int  web_item_page(const char *html, size_t len);   /* 1.2.9: it says it is one film's / episode's page (og:type video..., VideoObject) */
+int  web_same_page(const char *a, const char *b);   /* 1.2.9: the same address ("https://h" and "https://h/" too) */
 void web_home(const char *url, char *out, size_t cap);   /* "https://host/" of an address */
 int  web_next_page(const char *html, size_t len, const char *base, char *out, size_t cap);   /* 1 = there is one */
 /* an address made whole against base ("/a.mp4", "//host/a", "../a" ...) */

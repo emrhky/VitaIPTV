@@ -43,6 +43,7 @@ typedef struct {
     char *lists[MAX_PLAYLISTS];             /* playlists loaded (what is named in one is not another video) */
     int nlists;
     int polls;
+    int64_t soft;                           /* 1.2.9: loop() comes back at this time (0 = never), the page goes on after it */
 } Run;
 #define SLOW_MS 150                         /* 1.2.8: scripts and tasks at least this long are logged */
 
@@ -462,6 +463,7 @@ static double loop(Run *r, JSValue go, double until)
     for (;;) {
         jobs(r);
         if (over(r)) return -1;
+        if (r->soft && ms_now() > r->soft) return at;
         JSValue a = JS_NewFloat64(r->cx, until), f = JS_GetPropertyStr(r->cx, go, "step");
         int64_t t0 = ms_now();
         unsigned n0 = r->out->net_ms;
@@ -526,6 +528,9 @@ int js_web_run(const char *html, size_t len, const char *url, const JsWebCfg *cf
         /* 12 s of the page's time (its waits are skipped); then "play" is pressed; a video found: 1.5 s more of it */
         double at = 0;
         if (cfg->search) {                                   /* 1.2.8: 2.5 s of it, the words into its search box, 10 s more */
+            /* 1.2.9: a slow page does not use up the search's time: at most 40% of it before the words, 10% for a "search" button */
+            int whole = cfg->max_ms > 0 ? cfg->max_ms : 45000;
+            r->soft = r->t0 + whole * 4 / 10;
             at = loop(r, go, 2500);
             for (int k = 0; k < 3 && at >= 0 && !out->searched; k++) {
                 int32_t n = -1;
@@ -540,8 +545,16 @@ int js_web_run(const char *html, size_t len, const char *url, const JsWebCfg *cf
                 if (n == 1) out->searched = 1;
                 out->nav[0] = 0;
                 double until = 3000 + 1500 * k;
+                r->soft = n == 1 ? 0 : ms_now() + whole / 10;
                 if (n != 1) { at = loop(r, go, until + 1000); if (n < 0 && k) break; continue; }
-                for (int t = 500; t <= 10000 && at >= 0 && !out->nav[0]; t += 500) at = loop(r, go, until + t);
+                /* 1.2.9: until its requests are answered and 1.5 s went without a new one; 35% of the time at most */
+                r->soft = ms_now() + whole * 35 / 100;
+                int q0 = out->requests, last = q0, quiet = 0;
+                for (int t = 500; t <= 10000 && at >= 0 && !out->nav[0] && quiet < 3 && ms_now() < r->soft; t += 500) {
+                    at = loop(r, go, until + t);
+                    quiet = out->requests > q0 && out->requests == last ? quiet + 1 : 0;
+                    last = out->requests;
+                }
             }
         }
         for (int t = 500; !cfg->search && t <= (cfg->look ? 8000 : 12000) && at >= 0 && (!out->n || cfg->look); t += 500) at = loop(r, go, t);
