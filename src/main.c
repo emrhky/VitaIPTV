@@ -55,6 +55,7 @@
 #include "syscookie.h"                  /* 1.2.6 */
 #include "srt.h"
 #include "hls.h"
+#include "dash.h"
 #include <psp2/rtc.h>
 
 #define NET_POOL_SIZE (4 * 1024 * 1024)
@@ -336,6 +337,7 @@ static int net_stop_cb(void *ctx) { (void)ctx; poll_cancel(); return net_cancel;
 
 static const char *http_ua;                 /* 1.5.1 (http_get: this User-Agent instead of the app's; NULL = the app's) */
 static const char *http_referer;            /* 1.2.4y (http_get: this Referer, a page inside another; NULL = none) */
+static const char *http_body, *http_hdrs;   /* 1.2.13 (http_get_curl: POST this, with these header lines; NULL = a GET) */
 static CioJar *http_jar;                    /* 1.2.4z (http_get: send and keep these cookies; NULL = none) */
 static char *http_final;                    /* 1.2.1 (http_get: the address that answered, after redirects; NULL = not asked) */
 static size_t http_final_cap;
@@ -352,6 +354,8 @@ static int http_get_curl(const char *url, const char *user, const char *pass, Me
     rq.ua = http_ua;                                         /* 1.5.1 (web pages: a browser's) */
     rq.referer = http_referer;                               /* 1.2.4y */
     rq.jar = http_jar;                                       /* 1.2.4z */
+    if (http_body) { rq.method = "POST"; rq.body = http_body; rq.body_len = strlen(http_body); }
+    rq.headers = http_hdrs;
     int reused = 0;
     uint64_t wire = 0;
     rq.gzip = !no_gzip;                                      /* 1.2.5: lists and the API's text: 5-10 times less to load */
@@ -410,7 +414,7 @@ static int http_get(const char *url, const char *user, const char *pass, Mem *m,
      * when it cannot reach the server at all, the system HTTP below as before */
     if (cio_available() && !strncasecmp(url, "http:", 5)) {
         int r = http_get_curl(url, user, pass, m, err, errsz);
-        if (r <= 0) return r;
+        if (r <= 0 || http_body) return r > 0 ? -1 : r;      /* (1.2.13: the system HTTP below only GETs) */
         plog("http: own socket failed, system HTTP");
     }
     CioJar *jar = http_jar;                                  /* 1.2.6: the web page type's cookies here too */

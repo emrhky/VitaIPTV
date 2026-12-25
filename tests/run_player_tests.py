@@ -116,6 +116,15 @@ if not os.path.exists(f"{T}/pod/cbr.mp3"):
     open(f"{T}/pod/cbr.mp3", "wb").write(b"ID3\x04\0\0" + bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127]) + (b"APIC\xff\xfb\x90\x00" * 90000)[:n] + open(f"{T}/pod/raw.mp3", "rb").read())
 sh(f"ffmpeg -loglevel error -y -f lavfi -i 'aevalsrc=if(lt(t\\,6)\\,0\\,0.5*random(0)):s=22050:d=12' -ac 1 -c:a libmp3lame -q:a 4 {T}/pod/vbr.mp3")
 sh(f"ffmpeg -loglevel error -y {SND} -ac 2 -c:a aac -movflags +faststart {T}/pod/a.m4a")
+# 1.2.13: DASH: numbers, a time line, one file with an index; two sizes and two sounds; HLS with the sound in fMP4 of its own
+os.makedirs(f"{T}/dash", exist_ok=True)
+DV = (f"-f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 12 -map 0:v -map 0:v -map 1:a -c:v libx264 -preset ultrafast -bf 2 -g 50 -keyint_min 50 -sc_threshold 0 "
+      f"-pix_fmt yuv420p -b:v:0 800k -s:v:0 640x360 -b:v:1 2000k -c:a aac -metadata:s:a:0 language=tur")
+for d, o in (("num", "-seg_duration 2 -use_template 1 -use_timeline 0"), ("tl", "-seg_duration 2 -use_template 1 -use_timeline 1"), ("one", "-seg_duration 2 -single_file 1 -global_sidx 1")):
+    os.makedirs(f"{T}/dash/{d}", exist_ok=True)
+    sh(f"cd {T}/dash/{d} && ffmpeg -loglevel error -y {DV} -adaptation_sets 'id=0,streams=v id=1,streams=a' {o} -f dash m.mpd")
+os.makedirs(f"{T}/dash/cmaf", exist_ok=True)
+sh(f"cd {T}/dash/cmaf && ffmpeg -loglevel error -y {DV} -adaptation_sets 'id=0,streams=v id=1,streams=a' -seg_duration 2 -hls_playlist 1 -f dash m.mpd")
 # 1.2.10: the same as parts of one file (#EXT-X-BYTERANGE, as PeerTube gives its films)
 os.makedirs(f"{T}/fmp4one", exist_ok=True)
 sh(f"ffmpeg -loglevel error -y -i {T}/fmp4/index.m3u8 -c copy -f hls -hls_segment_type fmp4 -hls_flags single_file -hls_time 2 -hls_playlist_type vod "
@@ -406,7 +415,7 @@ A52L = (f"{FP}/lib/libavcodec.a " + (f"{FP}/lib/libswresample.a " if os.path.exi
         f"{FP}/lib/libavutil.a") if A52 else ""
 print("AC-3 decoding:", "with FFmpeg from " + FP if A52 else "not built in")
 sh(f"gcc -O1 -g -fsanitize=address,undefined -Wall -Wextra -pthread -DSTALL_US=1500000ULL {A52} -I{ROOT}/src -I{M} "
-   f"{ROOT}/tests/test_tsplayer.c {ROOT}/src/tsplayer.c {ROOT}/src/spsfix.c {ROOT}/src/tsdemux.c {ROOT}/src/mkvdemux.c {ROOT}/src/flvdemux.c {ROOT}/src/mpadec.c {ROOT}/src/a52dec.c {ROOT}/src/audiofx.c {ROOT}/src/aac51.c {ROOT}/src/vsurr.c {ROOT}/src/hls.c {ROOT}/src/hlsaes.c {ROOT}/src/swvdec.c {ROOT}/src/avidemux.c {ROOT}/src/psdemux.c {ROOT}/src/pgs.c {ROOT}/src/curlio.c {ROOT}/src/vod.c {ROOT}/src/srt.c {M}/mock_rt.c {A52L} -lm -o {T}/test_tsplayer")
+   f"{ROOT}/tests/test_tsplayer.c {ROOT}/src/tsplayer.c {ROOT}/src/spsfix.c {ROOT}/src/tsdemux.c {ROOT}/src/mkvdemux.c {ROOT}/src/flvdemux.c {ROOT}/src/mpadec.c {ROOT}/src/a52dec.c {ROOT}/src/audiofx.c {ROOT}/src/aac51.c {ROOT}/src/vsurr.c {ROOT}/src/hls.c {ROOT}/src/dash.c {ROOT}/src/hlsaes.c {ROOT}/src/swvdec.c {ROOT}/src/avidemux.c {ROOT}/src/psdemux.c {ROOT}/src/pgs.c {ROOT}/src/curlio.c {ROOT}/src/vod.c {ROOT}/src/srt.c {M}/mock_rt.c {A52L} -lm -o {T}/test_tsplayer")
 # 1.2.1: a channel whose picture size changes on the way (720p, then 1024x576, then 720p again)
 sh(f"ffmpeg -loglevel error -y {SRC.format(s='1024x576', r=30)} -c:v libx264 -profile:v high -bf 3 -g 30 -pix_fmt yuv420p -c:a aac -ac 2 -f mpegts {T}/s576.ts")
 sh(f"ffmpeg -loglevel error -y -i \"concat:{T}/s720g30.ts|{T}/s576.ts|{T}/s720g30.ts\" -c copy -f mpegts {T}/sizechange.ts")

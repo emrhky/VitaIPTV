@@ -150,7 +150,7 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   kept in memory only (never written to the memory card), each only for its own site. A site that makes its video
   with JavaScript needs **Settings > *JavaScript on web pages*** (off unless you turn it on): the page's own scripts
   then run in the app until they name the video. It takes some seconds and does not work with every site. What hides
-  or protects its video gives nothing, and the app says why (also: DRM, DASH, H.265, WebM / Ogg). A site that first wants a browser check (a robot test) is told
+  or protects its video gives nothing, and the app says why (also: DRM, H.265, WebM / Ogg). A site that first wants a browser check (a robot test) is told
   as such; the app does not try to pass it.
   **A page without a video lists its links** (title and picture; episodes first): X opens one and plays its video, O
   goes back. **Search the site** (the first row, or Square) uses the site's own search. When it finds nothing: search
@@ -162,6 +162,13 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   account, a playlist) lists its videos through the site's open interface, with its search; an RSS / Atom address lists
   the feed's videos and sound files. PeerTube's own search over all its sites (Sepia Search) works the same way.
   Sound files (.mp3, .m4a) have a time line and jumps, as films do.
+- **MediaCMS, Owncast:** also as a *Web page* playlist: a MediaCMS site's address lists its videos through the site's
+  open interface, with its search; an Owncast address opens the channel, or says that it is not live now.
+- **Jellyfin:** a playlist of the type *Jellyfin* opens your own Jellyfin server (address, username, password): its
+  libraries, folders, series and *Continue watching* (what was left half-way on the server), with search. A film the Vita
+  can play comes as it is; for the others (HEVC, 10-bit, above 1080p...) the server is asked to convert it to 720p H.264,
+  if it is allowed to. Text subtitles come with it. The app keeps the server's key in `ux0:data/VitaIPTV/jellyfin.txt`
+  (it goes when the playlist is deleted); what is watched on the Vita is not reported to the server.
 - **Search:** Square shows the last five searches first (and *New search...*).
 - **Optional transcoding server** (`tools/vita_iptv_proxy.py`, needs Python 3 and ffmpeg on a PC or an Android
   phone): plays what the Vita cannot - HEVC, interlaced video, 1080p at 50/60 fps - by converting it to 720p
@@ -181,6 +188,7 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
 |---|---|
 | Xtream | Server address (e.g. `http://example.com:8080`), username, password - or paste a full `get.php` link |
 | M3U playlist | The playlist link (`http://` or `https://`, short links work); username/password only if the server asks |
+| Jellyfin | Your own server's address (e.g. `http://192.168.1.10:8096`), username, password |
 | Single stream | A direct stream link; Referer and User-Agent only if the stream needs them |
 
 **Triangle** edits (*Delete playlist* is at the end of the edit form), **START** saves a form, **Select** opens the
@@ -197,6 +205,7 @@ My playlist      | m3u    | https://example.com/list.m3u
 Locked playlist  | m3u    | http://example.com/list.m3u      | user | pass
 My provider      | xtream | http://example.com:8080          | user | pass
 One channel      | stream | http://example.com/live/1.ts
+My server        | jellyfin | http://192.168.1.10:8096       | user | pass
 With headers     | stream | https://cdn.example.com/live.flv | https://example.com/page | Mozilla/5.0 ...
 ```
 
@@ -221,7 +230,8 @@ Kodi style as `link|User-Agent=...&Referer=...`. The app sends them with every r
 | Films: MKV, MP4, TS, AVI, MPG / VOB, VCD .dat, FLV files (FLV: from the start, no jumping); MP3, M4A sound files | WMV, RealVideo |
 | AC-3 / E-AC-3, DTS, 5.1 / 7.1 AAC, Opus, Vorbis audio (as stereo) | Interlaced broadcasts (576i, 1080i may stutter) |
 | http and https | TrueHD audio (DTS-HD: its DTS core plays) |
-| AES-128 HLS, HLS with fMP4 / CMAF segments (also as parts of one file) | SAMPLE-AES / DRM |
+| AES-128 HLS, HLS with fMP4 / CMAF segments (also as parts of one file, or with the sound in its own list) | SAMPLE-AES / DRM |
+| DASH (.mpd) with H.264 video and AAC sound, films and live | DASH with VP9, AV1 or HEVC only |
 | Subtitles: SRT / ASS text, PGS pictures (MKV) | VobSub (DVD picture subtitles) |
 
 **About "720p":** through the public API, the Vita's hardware decoder is limited to roughly H.264 level 3.1:

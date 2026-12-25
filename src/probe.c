@@ -11,6 +11,7 @@
 #include "curlio.h"
 #include "syscookie.h"
 #include "hls.h"
+#include "dash.h"
 #include "vod.h"
 #include <psp2/net/http.h>
 #include <psp2/kernel/threadmgr.h>
@@ -282,7 +283,7 @@ done:
 
 /* ---- a stream (TS or MKV) into the demuxer; what the first bytes are decides the rest ---- */
 enum { SNIFF_STREAM, SNIFF_PLAYLIST, SNIFF_MP4, SNIFF_WEB };
-typedef struct { ProbeCtx *c; Demux *d; uint32_t got; unsigned long long t0; int sniff, first; } StCtx;
+typedef struct { ProbeCtx *c; Demux *d; uint32_t got; unsigned long long t0; int sniff, first, dash; } StCtx;
 
 static int st_data(void *x, const uint8_t *b, size_t n)
 {
@@ -294,6 +295,7 @@ static int st_data(void *x, const uint8_t *b, size_t n)
         if (s->c->res.bytes == 0) {                         /* only the first thing fetched can be a playlist */
             if (hls_is_playlist((const char *)b, n)) { s->sniff = SNIFF_PLAYLIST; return 1; }
             if (vod_container(b, n) == VOD_MP4) { s->sniff = SNIFF_MP4; return 1; }
+            if (dash_is_mpd((const char *)b, n)) { s->dash = 1; s->sniff = SNIFF_WEB; return 1; }   /* 1.2.13 */
             if (b[0] == '<') { s->sniff = SNIFF_WEB; return 1; }
         }
     }
@@ -306,12 +308,13 @@ static int st_data(void *x, const uint8_t *b, size_t n)
 
 static int probe_stream(ProbeCtx *c, const char *url, Demux *d, int *status, unsigned long long t0, int *sniff)
 {
-    StCtx s = { c, d, 0, t0, SNIFF_STREAM, 1 };
+    StCtx s = { c, d, 0, t0, SNIFF_STREAM, 1, 0 };
     char err[100];
     int r = pget(c, url, -1, -1, st_data, &s, status, err, sizeof err);
     *sniff = s.sniff;
     plog("probe: HTTP status %d, %u KB", *status, (unsigned)(s.got / 1024));
     if (*status >= 400) { char m[64]; snprintf(m, sizeof m, "Server answered HTTP %d", *status); fail(&c->res, m); return -1; }
+    if (s.dash) { fail(&c->res, "A DASH stream (.mpd): the player opens it, the analysis does not"); return -1; }
     if (s.sniff == SNIFF_WEB) { fail(&c->res, "Server sent a web page, not video"); return -1; }
     if (r < 0 && s.got == 0 && s.sniff == SNIFF_STREAM) { fail(&c->res, err[0] ? err : "Connection failed"); return -1; }
     return 0;

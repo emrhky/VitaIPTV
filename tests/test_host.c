@@ -516,6 +516,11 @@ int main(void)
             snprintf(w[1].name, sizeof w[1].name, "Plain"); w[1].type = SRC_WEB; snprintf(w[1].url, sizeof w[1].url, "https://b.test/");
             assert(sources_format(w, 2, t, sizeof t) > 0 && strstr(t, "Plain | web | https://b.test/\n"));
             assert(sources_parse(t, r, 2) == 2 && r[0].type == SRC_WEB && !strcmp(r[0].user, w[0].user) && !r[1].user[0]);
+            /* 1.2.13: Jellyfin: with a password and without one */
+            for (int i = 0; i < 2; i++) { w[i].type = SRC_JELLYFIN; snprintf(w[i].user, sizeof w[i].user, "ali"); }
+            snprintf(w[0].pass, sizeof w[0].pass, "p w");
+            assert(sources_format(w, 2, t, sizeof t) > 0 && strstr(t, "Site | jellyfin | https://a.test/ | ali | p w\n"));
+            assert(sources_parse(t, r, 2) == 2 && r[0].type == SRC_JELLYFIN && r[1].type == SRC_JELLYFIN && !strcmp(r[1].user, "ali") && !strcmp(r[0].pass, "p w") && !r[1].pass[0]);
         }
         assert(sources_format(sv, 2, outs, sizeof outs) > 0);
         Source sw[2];

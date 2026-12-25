@@ -437,14 +437,26 @@ static void apis(void)
     static const char PL[] = "{\"total\":2,\"data\":[{\"shortUUID\":\"a\",\"name\":\"\\u0130\",\"duration\":3700,\"thumbnailPath\":\"/t\"},{\"uuid\":\"b\",\"name\":\"L\",\"isLive\":true}]}";
     static WebCard c[4];
     assert(pt_is_list(PL, strlen(PL)) && pt_list(PL, strlen(PL), "https://t.org/api/v1/videos?start=0&count=2", c, 4, o, sizeof o) == 2 && !o[0] && strstr(c[0].title, "1:01:40") && strstr(c[1].title, "LIVE"));
-    const char *ALL[] = { ATOM, MED, PL, JW, TAGS };
-    for (int i = 0; i < 5; i++) for (size_t k = 0; k <= strlen(ALL[i]); k++) {   /* cut anywhere */
+    /* 1.2.13 */
+    assert(mc_api("https://v.org/view?a=1&m=Ab_1", o, sizeof o) == 2 && !strcmp(o, "https://v.org/api/v1/media/Ab_1") && mc_api("https://v.org/view?mm=1", o, sizeof o) == 0);
+    assert(mc_api("https://v.org/user/ali/playlists", o, sizeof o) == 1 && !strcmp(o, "https://v.org/api/v1/media?author=ali") && mc_api("https://v.org/about", o, sizeof o) == 0);
+    jf_base("192.168.1.10:8096/web/index.html#!/home", o, sizeof o); assert(!strcmp(o, "http://192.168.1.10:8096"));
+    jf_base("https://h.test/jelly/web", o, sizeof o); assert(!strcmp(o, "https://h.test/jelly"));
+    static const char JI[] = "{\"Id\":\"a1\",\"Name\":\"S\",\"Type\":\"Audio\",\"MediaType\":\"Audio\",\"MediaSources\":[{\"Id\":\"a1\",\"Container\":\"flac\",\"MediaStreams\":[{\"Type\":\"Audio\",\"Codec\":\"flac\"},{\"Type\":\"Video\",\"Codec\":\"mjpeg\"}]}]}";
+    static const char MI[] = "{\"count\":1,\"next\":\"http://v.org/api/v1/media?page=2\",\"results\":[{\"title\":\"T\",\"url\":\"http://v.org/view?m=1\",\"media_type\":\"video\"}]}";
+    memset(&s, 0, sizeof s);
+    assert(jf_item(JI, strlen(JI), "http://h", "K", &s, t, sizeof t) && strstr(s.v[0].url, "/Audio/a1/main.m3u8?") && !strcmp(t, "flac"));
+    assert(mc_list(MI, strlen(MI), "https://v.org/api/v1/media", c, 4, o, sizeof o) == 1 && !strcmp(o, "https://v.org/api/v1/media?page=2") && !strcmp(c[0].url, "https://v.org/view?m=1"));
+    const char *ALL[] = { ATOM, MED, PL, JW, TAGS, JI, MI };
+    for (int i = 0; i < 7; i++) for (size_t k = 0; k <= strlen(ALL[i]); k++) {   /* cut anywhere */
         char *z = malloc(k + 1);
         memcpy(z, ALL[i], k); z[k] = 0;
         web_is_feed(z, k); web_feed(z, k, "https://b.test/", f, 8, t, sizeof t); web_feed_link(z, k, "https://b.test/", o, sizeof o);
         pt_is_list(z, k); pt_list(z, k, "https://t.org/x?start=0", c, 4, o, sizeof o); pt_site(z, k);
         memset(&s, 0, sizeof s); pt_video(z, k, "https://t.org/", &s); pt_captions(z, k, "https://t.org/", &s);
         memset(&s, 0, sizeof s); web_scan(z, k, "https://b.test/", &s);
+        mc_is_list(z, k); mc_list(z, k, "https://v.org/", c, 4, o, sizeof o); jf_items(z, k, "http://h", "u", "x", c, 4, o, sizeof o); jf_login(z, k, o, 64, t, 64); oc_status(z, k);
+        memset(&s, 0, sizeof s); jf_item(z, k, "http://h", "K", &s, t, sizeof t); mc_video(z, k, "https://v.org/", &s);
         free(z);
     }
 }

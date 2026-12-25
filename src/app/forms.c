@@ -275,10 +275,12 @@ static int form_ask;                                     /* 1.1: O with changes:
 static const char *const AUTO_NAMES[3] = { "Off", "When needed", "Always" };
 static const char *const BOOST_NAMES[4] = { "Off", "+3 dB", "+6 dB", "+9 dB" };
 static const char *const LANG_NAMES[3] = { "Automatic (system)", "English", "Türkçe" };
-static const char *const TYPE_NAMES[5] = { "Xtream (server + username + password)", "M3U playlist (link)", "Single stream (link)",
+static const char *const TYPE_NAMES[6] = { "Xtream (server + username + password)", "M3U playlist (link)", "Single stream (link)",
                                            "Internet Archive: free films of archive.org (an address or words)",   /* 1.5 */
-                                           "Web page: the videos of a page" };
-#define NTYPES 5
+                                           "Web page: the videos of a page",
+                                           "Jellyfin: your own media server (address + username + password)" };   /* 1.2.13 */
+#define NTYPES 6
+#define NO_ACCOUNT (f_type == 3 || f_type == 4)
 
 static void open_source_form(int index)
 {
@@ -292,7 +294,7 @@ static void open_source_form(int index)
     f_name[0] = f_url[0] = f_user[0] = f_pass[0] = 0;
     if (index >= 0) {
         const Source *s = &sources[index];
-        f_type = s->type == SRC_XTREAM ? 0 : s->type == SRC_STREAM ? 2 : s->type == SRC_ARCHIVE ? 3 : s->type == SRC_WEB ? 4 : 1;
+        f_type = s->type == SRC_XTREAM ? 0 : s->type == SRC_STREAM ? 2 : s->type == SRC_ARCHIVE ? 3 : s->type == SRC_WEB ? 4 : s->type == SRC_JELLYFIN ? 5 : 1;
         snprintf(f_name, sizeof f_name, "%s", s->name);
         snprintf(f_url, sizeof f_url, "%s", s->url);
         snprintf(f_user, sizeof f_user, "%s", s->user);
@@ -338,7 +340,7 @@ static void set_form_type(int type)
 static int source_field_enabled(int i)
 {
     if (f_type == 4 && i == 3) return 1;                     /* 1.2.8: the site's search address */
-    return !(f_type >= 3 && (i == 3 || i == 4));             /* (1.5: the archive and web pages need no account) */
+    return !(NO_ACCOUNT && (i == 3 || i == 4));             /* (1.5: the archive and web pages need no account) */
 }
 
 #define SRC_FIELDS 5                                     /* (+1: "Delete playlist" when editing one; 1.1: no Save / Cancel rows) */
@@ -404,7 +406,7 @@ static void save_source_form(void)
     source_clean_field(f_url);
     source_clean_field(f_user);
     source_clean_field(f_pass);
-    if (!f_url[0]) { set_status(1, f_type == 0 ? "Enter the server address" : "Enter the link", NULL); form_sel = 2; return; }
+    if (!f_url[0]) { set_status(1, f_type == 0 || f_type == 5 ? "Enter the server address" : "Enter the link", NULL); form_sel = 2; return; }
     Source s;
     memset(&s, 0, sizeof s);
     char h[IPTV_URL_MAX], u[IPTV_CRED_MAX], p[IPTV_CRED_MAX];
@@ -426,8 +428,9 @@ static void save_source_form(void)
         f_pass[0] = 0;
         if (f_user[0] && !strstr(f_user, "%s")) { set_status(1, "Write %s where the search words are", "%s"); form_sel = 3; return; }
     }
+    if (f_type == 5 && !f_user[0]) { set_status(1, "Jellyfin needs a username", NULL); form_sel = 3; return; }
     if (f_type == 0 && (!f_user[0] || !f_pass[0])) { set_status(1, "Xtream needs a username and a password", NULL); form_sel = f_user[0] ? 4 : 3; return; }
-    s.type = f_type == 0 ? SRC_XTREAM : f_type == 1 ? SRC_M3U_URL : f_type == 3 ? SRC_ARCHIVE : f_type == 4 ? SRC_WEB : SRC_STREAM;
+    s.type = f_type == 0 ? SRC_XTREAM : f_type == 1 ? SRC_M3U_URL : f_type == 3 ? SRC_ARCHIVE : f_type == 4 ? SRC_WEB : f_type == 5 ? SRC_JELLYFIN : SRC_STREAM;
     if (!strncasecmp(f_url, "ux0:", 4) && s.type == SRC_M3U_URL) s.type = SRC_M3U_FILE;
     if (!f_name[0]) host_of(f_url, f_name, sizeof f_name);
     snprintf(s.name, sizeof s.name, "%s", f_name);
@@ -519,6 +522,7 @@ static void save_settings_form(void)
 static void delete_source(int i)
 {
     if (i < 0 || i >= nsources) return;
+    if (sources[i].type == SRC_JELLYFIN) jf_forget(&sources[i]);   /* 1.2.13 */
     if (sources[i].type == SRC_XTREAM || sources[i].type == SRC_M3U_URL) {   /* 1.1: its saved copy goes too */
         char path[128];
         cache_path(&sources[i], path, sizeof path);
@@ -583,12 +587,12 @@ static void form_activate(void)
         switch (form_sel) {
         case 0: set_form_type((f_type + 1) % NTYPES); break;
         case 1: ime_open("Name", f_name, 0, IME_FIELD, f_name, sizeof f_name); break;
-        case 2: ime_open(f_type == 0 ? "Server address (e.g. http://host:8080)" : f_type == 3 ? "archive.org address or words" : f_type == 4 ? "Page link" : "Link",
+        case 2: ime_open(f_type == 0 ? "Server address (e.g. http://host:8080)" : f_type == 3 ? "archive.org address or words" : f_type == 4 ? "Page link" : f_type == 5 ? "Server address (e.g. http://192.168.1.10:8096)" : "Link",
                          f_url, 0, IME_FIELD, f_url, sizeof f_url); break;
         case 3: if (f_type == 4) { ime_open("Search address (%s = the words)", f_user[0] ? f_user : "https://", 0, IME_FIELD, f_user, sizeof f_user); break; }   /* 1.2.8 */
-                if (f_type >= 3) break;
+                if (NO_ACCOUNT) break;
                 ime_open(f_type == 2 ? "Referer (e.g. https://site/page)" : "Username", f_user, 0, IME_FIELD, f_user, sizeof f_user); break;
-        case 4: if (f_type >= 3) break;
+        case 4: if (NO_ACCOUNT) break;
                 ime_open(f_type == 2 ? "User-Agent" : "Password", f_pass, f_type != 2, IME_FIELD, f_pass, sizeof f_pass); break;
         case 5: if (edit_index >= 0) confirm_delete = 1; break;   /* Delete playlist: asks first */
         default: break;
@@ -611,7 +615,7 @@ static int form_changed(void)
     if (edit_index < 0) return f_name[0] || f_url[0] || f_user[0] || f_pass[0];
     if (edit_index >= nsources) return 0;
     const Source *o = &sources[edit_index];
-    int t0 = o->type == SRC_XTREAM ? 0 : o->type == SRC_STREAM ? 2 : o->type == SRC_ARCHIVE ? 3 : o->type == SRC_WEB ? 4 : 1;
+    int t0 = o->type == SRC_XTREAM ? 0 : o->type == SRC_STREAM ? 2 : o->type == SRC_ARCHIVE ? 3 : o->type == SRC_WEB ? 4 : o->type == SRC_JELLYFIN ? 5 : 1;
     return f_type != t0 || strcmp(f_name, o->name) || strcmp(f_url, o->url) || strcmp(f_user, o->user) || strcmp(f_pass, o->pass);
 }
 
@@ -634,25 +638,26 @@ static void draw_form(void)
         if (np >= sizeof stars) np = sizeof stars - 1;
         memset(stars, '*', np);
         stars[np] = 0;
-        static const char *const TYPE_SHORT[NTYPES] = { "Xtream", "M3U playlist", "Single stream", "Internet Archive", "Web page" };   /* 1.1: as cards */
+        static const char *const TYPE_SHORT[NTYPES] = { "Xtream", "M3U playlist", "Single stream", "Internet Archive", "Web page", "Jellyfin" };   /* 1.1: as cards */
         f[0] = (ScrField){ T("Type"), T(TYPE_SHORT[f_type]), SCR_F_CHOICE, 1, 0 };
         f[1] = (ScrField){ T("Name"), f_name, SCR_F_TEXT, 1, 0 };
-        f[2] = (ScrField){ T(f_type == 0 ? "Server address" : f_type == 1 ? "Playlist link" : f_type == 3 ? "Address or words" :
+        f[2] = (ScrField){ T(f_type == 0 || f_type == 5 ? "Server address" : f_type == 1 ? "Playlist link" : f_type == 3 ? "Address or words" :
                              f_type == 4 ? "Page link" : "Stream link"), f_url, SCR_F_TEXT, 1, 0 };
-        f[3] = (ScrField){ T(f_type == 2 ? "Referer (if needed)" : f_type == 1 ? "Username (if needed)" : f_type == 4 ? "Search address (if needed)" : f_type >= 3 ? "Username (not needed)" : "Username"),
+        f[3] = (ScrField){ T(f_type == 2 ? "Referer (if needed)" : f_type == 1 ? "Username (if needed)" : f_type == 4 ? "Search address (if needed)" : NO_ACCOUNT ? "Username (not needed)" : "Username"),
                            f_type == 3 ? "" : f_user, SCR_F_TEXT, f_type != 3, 0 };
-        f[4] = (ScrField){ T(f_type == 2 ? "User-Agent (if needed)" : f_type == 1 ? "Password (if needed)" : f_type >= 3 ? "Password (not needed)" : "Password"),
-                           f_type >= 3 ? "" : f_type == 2 ? f_pass : stars, SCR_F_TEXT, f_type < 3, 0 };
+        f[4] = (ScrField){ T(f_type == 2 ? "User-Agent (if needed)" : f_type == 1 ? "Password (if needed)" : NO_ACCOUNT ? "Password (not needed)" : "Password"),
+                           NO_ACCOUNT ? "" : f_type == 2 ? f_pass : stars, SCR_F_TEXT, !NO_ACCOUNT, 0 };
         f[5] = (ScrField){ T("Delete playlist"), NULL, SCR_F_DANGER, 1, 0 };
         const char *info = NULL;
         switch (form_sel) {
         case 0: info = T(TYPE_NAMES[f_type]); break;
         case 1: info = T("The name in the playlists (empty: made from the address)."); break;
         case 2: info = f_type == 0 ? T("Tip: a pasted get.php link fills everything") :
+                       f_type == 5 ? T("Your own Jellyfin server's address, as in its web page: http://192.168.1.10:8096") :
                        f_type == 3 ? T("archive.org/details/... (a collection or a film), archive.org/search?query=... or words (e.g. charlie chaplin).") :
                        f_type == 4 ? T("A page with a video in it. A site that makes its video with JavaScript needs \"JavaScript on web pages\" in Settings.") :
                        T("The address, http:// or https:// (short links work)."); break;
-        case 3: case 4: info = f_type == 4 ? T("Only if \"Search the site\" finds nothing: search on the site in a browser, copy the address and write %s where the words are.") : f_type == 0 ? T("The account's username and password.") : T("Only if the server or the stream asks for it."); break;
+        case 3: case 4: info = f_type == 4 ? T("Only if \"Search the site\" finds nothing: search on the site in a browser, copy the address and write %s where the words are.") : f_type == 0 || f_type == 5 ? T("The account's username and password.") : T("Only if the server or the stream asks for it."); break;
         default: info = T("Removes this playlist (asks first)."); break;
         }
         scr_settings(T(edit_index >= 0 ? "Edit playlist" : "Add playlist"), f, src_field_count(), form_sel, &set_scroll, H, NH(H),

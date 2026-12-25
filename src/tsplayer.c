@@ -7,6 +7,8 @@
 #include "mpadec.h"
 #include "a52dec.h"
 #include "hls.h"
+#include "dash.h"
+#include <time.h>
 #include "spsfix.h"
 #include "curlio.h"
 #include "syscookie.h"
@@ -214,6 +216,11 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     VodChapter *ch;                     /* 1.2.6: the film's chapters (set once, before st.ch_n) */
     uint64_t film_ask_us;               /* 1.2.12: when the film's own data was asked for (0: said already) */
     int film_asked;
+    char *mpd;                          /* 1.2.13: DASH: the list as it came (hls_fetch_text makes playlists of it), its address */
+    char mpd_url[HLS_URL_MAX];
+    uint64_t mpd_us;                    /* when it came */
+    DashSeq mpd_sq[2];                  /* the picture's, the sound's */
+    Mp4Demux *amp4;                     /* 1.2.13: the sound's own playlist in fMP4 (CMAF, DASH) */
     int64_t apos_last;                  /* 1.2.11: the sound's last known time + 1 (sound only; 0: none yet) */
     int vod, vod_start_ms, vod_norange, vod_last_status;
     int vod_file;                       /* 1.3: a film on the memory card (vod_get reads the file, a range = a seek) */
@@ -3281,7 +3288,7 @@ static void on_alt_audio(void *ctx, const uint8_t *data, size_t len, int64_t pts
     Tsp *t = ctx;
     if (stopping(t) || t->audio_off || !t->alt_on || !t->adm) return;
     if (!t->first_audio_us) t->first_audio_us = now_us();
-    int c = ts_info(t->adm)->audio_codec;
+    int c = t->amp4 ? mp4_info(t->amp4)->audio_codec : ts_info(t->adm)->audio_codec;
     alt_codec_seen(t, c);
     audio_push(t, c, data, len, pts);
 }
@@ -4309,7 +4316,7 @@ static int hs_data(void *ctx, const uint8_t *d, size_t n)
     Tsp *t = h->t;
     if (stopping(t)) return 1;
     if (t->st.bytes == 0) {                                 /* say clearly what we got if it is not a stream */
-        if (hls_is_playlist((const char *)d, n)) { t->is_hls = 1; return 1; }
+        if (hls_is_playlist((const char *)d, n) || dash_is_mpd((const char *)d, n)) { t->is_hls = 1; return 1; }   /* (1.2.13: DASH) */
         if (d[0] == '<') { set_error_kind(t, TSP_ERRK_NET, "The server sent a web page instead of video"); return 1; }
     }
     if (!h->got) log_rcvbuf(t);
@@ -4396,7 +4403,7 @@ again:
         if (n < 0) { plog("tsp: read error 0x%08X after %u KB", (unsigned)n, (unsigned)(*got / 1024)); retry = 1; break; }
         if (n == 0) { plog("tsp: server closed the stream after %u KB", (unsigned)(*got / 1024)); retry = 1; break; }
         if (t->st.bytes == 0) {                             /* say clearly what we got if it is not a stream */
-            if (hls_is_playlist((const char *)buf, (size_t)n)) { t->is_hls = 1; break; }   /* read_http switches to HLS */
+            if (hls_is_playlist((const char *)buf, (size_t)n) || dash_is_mpd((const char *)buf, (size_t)n)) { t->is_hls = 1; break; }   /* read_http switches to HLS */
             if (buf[0] == '<') { set_error_kind(t, TSP_ERRK_NET, "The server sent a web page instead of video"); break; }
         }
         *got += (uint32_t)n;
@@ -4597,11 +4604,25 @@ static int hg_stop(void *ctx) { return stopping(((HgCtx *)ctx)->t); }
 /* One HLS segment arrived: how fast the network brought it, against how long it plays. Two of the last
  * three slower than they play: the line cannot carry this picture size (the UI then takes a smaller one).
  * Measured without the time the reader waited for room in the queues. */
+/* 1.2.13: the speed the last HLS segments came at, from which server, when */
+static char g_line_host[128];
+static unsigned g_line_kbs;
+static uint64_t g_line_us;
+
 static void hls_speed(Tsp *t, uint64_t net_us, uint32_t bytes, int dur_ms)
 {
     if (dur_ms <= 0 || bytes < 16384 || net_us == 0) return;
     t->st.need_kbs = (unsigned)((uint64_t)bytes * 1000 / (uint64_t)dur_ms / 1024);   /* (one segment's, as before) */
     t->st.seg_kbs = (unsigned)((uint64_t)bytes * 1000000 / net_us / 1024);
+    if (bytes >= 131072) {                                   /* 1.2.13: the line to this server, for the next film's size */
+        const char *h = strstr(t->url, "://");
+        h = h ? h + 3 : t->url;
+        size_t hn = strcspn(h, "/");
+        if (hn >= sizeof g_line_host) hn = sizeof g_line_host - 1;
+        if (strncmp(g_line_host, h, hn) || g_line_host[hn]) { memcpy(g_line_host, h, hn); g_line_host[hn] = 0; g_line_kbs = t->st.seg_kbs; }
+        else g_line_kbs = (g_line_kbs * 3 + t->st.seg_kbs) / 4;
+        g_line_us = now_us();
+    }
     int slow = net_us > (uint64_t)dur_ms * 1000, k = t->seg_n++ % 3;
     t->seg_slow[k] = slow;
     t->seg_b[k] = bytes;
@@ -4899,8 +4920,48 @@ static int hls_get_seg_once(Tsp *t, const HlsSegment *g, const char *url, uint8_
 }
 
 /* *base (may be NULL) gets the address that answered: what the playlist's short names are relative to */
+static int hls_fetch_text(Tsp *t, const char *url, char *text, const char *what, int quiet, char *base);
+
+/* 1.2.13: DASH: the playlist url ("dash://x/v0") made of the MPD; a live one's update reads the MPD again */
+#define DASH_TEXT_MAX (2 * 1024 * 1024)                      /* (a film of 3 h in parts of 2 s: 5400 names) */
+static int dash_fetch(Tsp *t, const char *url, char *text, const char *what, int quiet, char *base)
+{
+    const char *name = strrchr(url, '/') + 1;
+    char err[128];
+    DashIndex ix;
+    if (strstr(what, "update") && dash_is_live(t->mpd) && now_us() - t->mpd_us > 1500000) {
+        char *nt = malloc(HLS_TEXT_MAX), nb[HLS_URL_MAX];
+        if (nt && hls_fetch_text(t, t->mpd_url, nt, what, quiet, nb) > 0 && dash_is_mpd(nt, strlen(nt))) { free(t->mpd); t->mpd = nt; t->mpd_us = now_us(); }
+        else { free(nt); if (!quiet) return -1; }
+    }
+    DashSeq *sq = &t->mpd_sq[name[0] == 'a'];
+    int64_t now = (int64_t)time(NULL) * 1000;
+    char b2[HLS_URL_MAX];
+    int r = dash_media(t->mpd, t->mpd_url, name, now, sq, NULL, 0, text, DASH_TEXT_MAX, base ? base : b2, HLS_URL_MAX, &ix, err, sizeof err);
+    if (r == 1) {                                            /* its index first */
+        uint8_t *x = malloc((size_t)ix.len + 1);
+        int st = 0, n = -1;
+        for (int k = 0; k < 2 && x && n <= 0 && !stopping(t); k++) {
+            t->rg_from = ix.from;
+            t->rg_len = ix.len;
+            n = hls_get(t, ix.url, (char *)x, (size_t)ix.len + 1, NULL, &st);
+            t->rg_len = 0;
+            if (st >= 400) n = -1;
+        }
+        r = n > 0 ? dash_media(t->mpd, t->mpd_url, name, now, sq, x, (size_t)n, text, DASH_TEXT_MAX, base ? base : b2, HLS_URL_MAX, &ix, err, sizeof err) : -1;
+        if (n <= 0) snprintf(err, sizeof err, "DASH: its index could not be got");
+        free(x);
+    }
+    if (r == 0) return (int)strlen(text);
+    if (stopping(t)) return -1;
+    plog("tsp: %s: %s", name, err);
+    if (!quiet) set_error_kind(t, TSP_ERRK_FORMAT, "%s", err);
+    return -1;
+}
+
 static int hls_fetch_text(Tsp *t, const char *url, char *text, const char *what, int quiet, char *base)
 {
+    if (t->mpd && !strncmp(url, "dash://", 7)) return dash_fetch(t, url, text, what, quiet, base);
     int status = 0, n = -1;
     /* 1.2.4y: a live playlist's update while it plays: 5 tries 2 s apart, a 403 / 404 too, and an account busy
      * for a moment waited out (one failed update ended the stream: a provider answering 403 while the last
@@ -4955,6 +5016,8 @@ typedef struct {
     int back_ms;                                /* live: where the picture starts, ms before the playlist's end */
     int seek_ms;                                /* 1.2.4s: a film from a later time: the picture's first segment's time */
     int end, fails;
+    char map[HLS_URL_MAX];                      /* 1.2.13: fMP4: the init segment read */
+    uint64_t map_from;
 } AltAudio;
 
 static void alt_off(Tsp *t, const char *why)
@@ -5012,10 +5075,33 @@ static void alt_fill(Tsp *t, AltAudio *A, int64_t until_ms, uint8_t *buf)
     while (!stopping(t) && t->alt_on && !A->end && A->ms < until_ms) {
         HlsMedia am;
         if (hls_parse_media(A->text, &am) < 0) { alt_off(t, "no segments"); return; }
-        if (am.encrypted || am.aes || am.fmp4 || (am.nseg && seg_is_mp4(am.seg[0].uri, am.seg[0].uri_len))) {
+        if (am.encrypted || am.aes || (am.fmp4 ? !am.map_uri : am.nseg && seg_is_mp4(am.seg[0].uri, am.seg[0].uri_len))) {
             hls_media_free(&am);
             alt_off(t, "encrypted or MP4 segments");
             return;
+        }
+        if (am.fmp4) {                                       /* 1.2.13: fMP4 (CMAF, DASH): the init segment first */
+            char mu[HLS_URL_MAX];
+            hls_resolve(A->base, am.map_uri, am.map_uri_len, mu, sizeof mu);
+            if (!t->amp4 || strcmp(mu, A->map) || am.map_from != A->map_from) {
+                int st = 0, r = -1;
+                for (int k = 0; k < 2 && r <= 0 && !stopping(t); k++) {
+                    t->rg_from = am.map_from;
+                    t->rg_len = am.map_len;
+                    r = hls_get(t, mu, (char *)A->seg, ALT_SEG_MAX, buf, &st);
+                    t->rg_len = 0;
+                    if (st >= 300) r = -1;
+                }
+                TsSink as = { on_alt_video, on_alt_audio, t, NULL };
+                char err[96] = "its init segment does not come";
+                Mp4Demux *nd = r > 0 ? mp4_create_frag(A->seg, (size_t)r, &as, err, sizeof err) : NULL;
+                if (!nd) { hls_media_free(&am); if (!stopping(t)) alt_off(t, err); return; }
+                if (t->amp4) mp4_destroy(t->amp4);
+                t->amp4 = nd;
+                snprintf(A->map, sizeof A->map, "%s", mu);
+                A->map_from = am.map_from;
+                plog("tsp: the sound's playlist: fMP4 segments, %s", ts_codec_name(mp4_info(nd)->audio_codec));
+            }
         }
         if (A->next < 0) {
             if (am.endlist || am.nseg == 0) {
@@ -5059,7 +5145,8 @@ static void alt_fill(Tsp *t, AltAudio *A, int64_t until_ms, uint8_t *buf)
         if (stopping(t)) return;
         if (r > 0 && status < 400) {
             t->st.bytes += (uint32_t)r;
-            if (A->seg[0] == 0x47) ts_feed(t->adm, A->seg, (size_t)r);
+            if (t->amp4) mp4_frag_segment(t->amp4, A->seg, (size_t)r);
+            else if (A->seg[0] == 0x47) ts_feed(t->adm, A->seg, (size_t)r);
             else alt_feed_packed(t, A->seg, (size_t)r);
             A->fails = 0;
         } else {
@@ -5085,6 +5172,17 @@ static void read_hls(Tsp *t, uint8_t *buf)
     snprintf(url, sizeof url, "%s", t->url);
     plog("tsp: HLS stream");
     if (hls_fetch_text(t, url, text, "playlist", 0, base) < 0) goto out;
+    if (dash_is_mpd(text, strlen(text))) {                   /* 1.2.13: DASH: as HLS from here on */
+        char err[128], *big = malloc(DASH_TEXT_MAX);
+        if (!big) { set_error(t, "Out of memory"); goto out; }
+        t->mpd = text;
+        text = big;
+        t->mpd_us = now_us();
+        memset(t->mpd_sq, 0, sizeof t->mpd_sq);
+        snprintf(t->mpd_url, sizeof t->mpd_url, "%s", base);
+        plog("tsp: a DASH list (MPD), %s", dash_is_live(t->mpd) ? "live" : "a film");
+        if (dash_master(t->mpd, text, DASH_TEXT_MAX, err, sizeof err) < 0) { set_error_kind(t, TSP_ERRK_FORMAT, "%s", err); goto out; }
+    }
     if (!hls_is_playlist(text, strlen(text))) { set_error_kind(t, TSP_ERRK_NET, "The server sent a web page instead of video"); goto out; }
     if (hls_is_master(text)) {
         HlsVariant *v = malloc(sizeof *v * 32);
@@ -5095,6 +5193,19 @@ static void read_hls(Tsp *t, uint8_t *buf)
         int want = !g_hd1080 && g_hls_want > 720 ? 720 : g_hls_want;
         t->st.hls_hd = g_hd1080 && hls_has_variant_above(v, n, 720, 1080);   /* the player offers R: 1080p */
         int k = hls_pick_wanted(v, n, want, g_hls_bw);
+        /* 1.2.13: a film from a server whose line was too slow for that size minutes ago: the next smaller one that fits */
+        const char *lh = strstr(t->url, "://");
+        if (k >= 0 && t->vod && !g_hls_bw && lh && g_line_host[0] && !strncmp(lh + 3, g_line_host, strlen(g_line_host)) && now_us() - g_line_us < 600000000ull) {
+            long can = (long)g_line_kbs * 1024 * 8 / 10 * 9, was = v[k].bandwidth;
+            while (v[k].bandwidth > can && v[k].height > 0) {
+                int lo = -1;
+                for (int i = 0; i < n; i++)
+                    if (!v[i].hevc && !v[i].audio_only && v[i].height > 0 && v[i].bandwidth < v[k].bandwidth && (lo < 0 || v[i].bandwidth > v[lo].bandwidth)) lo = i;
+                if (lo < 0) break;
+                k = lo;
+            }
+            if (v[k].bandwidth != was) plog("tsp: this server's line gave %u KB/s: a smaller picture, %ld kbit/s instead of %ld", g_line_kbs, v[k].bandwidth / 1000, was / 1000);
+        }
         if (k >= 0) {                                       /* is there a smaller one to go to on a slow line? */
             t->st.hls_h = v[k].height;
             for (int i = 0; i < n; i++)
@@ -5132,7 +5243,7 @@ static void read_hls(Tsp *t, uint8_t *buf)
     }
     if (alt_pick >= 0 && rend && !stopping(t)) {             /* 0.6.0: the sound's playlist */
         alt = calloc(1, sizeof *alt);
-        if (alt) { alt->text = malloc(HLS_TEXT_MAX); alt->seg = malloc(ALT_SEG_MAX); }
+        if (alt) { alt->text = malloc(t->mpd ? DASH_TEXT_MAX : HLS_TEXT_MAX); alt->seg = malloc(ALT_SEG_MAX); }
         TsSink as = { on_alt_video, on_alt_audio, t, NULL };
         if (alt && alt->text && alt->seg && (t->adm = ts_create(&as)) != NULL) {
             snprintf(alt->url, sizeof alt->url, "%s", rend[alt_pick].uri);
@@ -5301,6 +5412,9 @@ static void read_hls(Tsp *t, uint8_t *buf)
 out:
     if (alt) { free(alt->text); free(alt->seg); free(alt); }
     t->alt_on = 0;
+    if (t->amp4) { mp4_destroy(t->amp4); t->amp4 = NULL; }   /* 1.2.13 */
+    free(t->mpd);
+    t->mpd = NULL;
     if (t->adm) { ts_destroy(t->adm); t->adm = NULL; }      /* (only this thread feeds it) */
     free(t->fbuf);                                          /* 1.2.2b */
     t->fbuf = NULL;
@@ -5796,7 +5910,7 @@ static void read_vod(Tsp *t, uint8_t *buf)
         else set_error_kind(t, TSP_ERRK_NET, "The server did not answer");
         return;
     }
-    if (!t->vod_file && hls_is_playlist((const char *)head, (size_t)n)) {   /* 1.2.1: the film's address gave an HLS
+    if (!t->vod_file && (hls_is_playlist((const char *)head, (size_t)n) || dash_is_mpd((const char *)head, (size_t)n))) {   /* 1.2.1: the film's address gave an HLS
                                                               * playlist (some providers send films so): played as one */
         free(io.win);
         plog("tsp: VOD: the address answered with an HLS playlist: played as HLS%s", t->vod_start_ms > 0 ? " (from the segment of that time)" : "");

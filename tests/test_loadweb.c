@@ -40,11 +40,14 @@ static unsigned mem_free_kb(void) { return 80 * 1024; }
 static void set_stage(const char *s) { (void)s; }
 #define plog(...) (printf(__VA_ARGS__), puts(""))
 int hlsaes_available(void) { return 1; }
+static const char *http_body, *http_hdrs;
 static int http_get(const char *url, const char *user, const char *pass, Mem *m, char *err, size_t cap)
 {
     CioRequest rq = { url, user, pass, 5, 5, mem_data, net_stop_cb, m };
     int st = 0;
     rq.ua = http_ua; rq.referer = http_referer; rq.jar = http_jar;
+    if (http_body) { rq.method = "POST"; rq.body = http_body; rq.body_len = strlen(http_body); }
+    rq.headers = http_hdrs;
     if (http_final) { rq.final_url = http_final; rq.final_cap = http_final_cap; }
     int r = cio_get(&rq, &st, err, cap);
     if (st >= 400 && !strcmp(err, CIO_CHECK_MSG)) return -1;   /* (kept, as the app does) */
@@ -67,6 +70,7 @@ static int sceKernelWaitThreadEnd(int t, void *a, void *b) { (void)t; (void)a; (
 /* the app's list (1.2.8: a page's links, the search, O) */
 #define T(x) (x)
 #include "hls.h"
+#include "dash.h"
 #include "srt.h"
 static const struct SrtList *now_subs;
 static void tsp_set_ext_subs(const struct SrtList *s, int n) { (void)n; now_subs = s; }
@@ -123,6 +127,11 @@ int main(int argc, char **argv)
     snprintf(s->name, sizeof s->name, "Test");
     if (argc > 3 && strcmp(argv[3], "-")) snprintf(s->user, sizeof s->user, "%s", argv[3]);
     s->type = SRC_WEB;
+    if (getenv("JF")) {                                      /* 1.2.13: "user|password" */
+        s->type = SRC_JELLYFIN;
+        snprintf(s->user, sizeof s->user, "%.*s", (int)strcspn(getenv("JF"), "|"), getenv("JF"));
+        snprintf(s->pass, sizeof s->pass, "%s", strchr(getenv("JF"), '|') + 1);
+    }
     int r = load_web(s, &chans, err, sizeof err, note, sizeof note);
     build_groups();
     show(r);

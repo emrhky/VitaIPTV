@@ -4,6 +4,7 @@
 #include "urlhdr.h"
 #include "httpio.h"                     /* plog() */
 #include "hls.h"
+#include "dash.h"
 #include "hlsaes.h"
 #include <psp2/kernel/threadmgr.h>
 #ifdef __vita__
@@ -378,6 +379,7 @@ typedef struct {
     uint64_t *tot;                      /* (curlio: the whole file's size, known before the first data) */
     DlItem *it;
     int first_seen, size_new, too_big;
+    int dash;                           /* 1.2.13: ... a DASH list: said, not downloaded */
     int hls;                            /* 1.2.4d: the answer is an HLS playlist: kept in pl, not written */
     uint8_t *pl;
     size_t pln;
@@ -513,6 +515,7 @@ static int job_data(void *ctx, const uint8_t *d, size_t len)
         j->pl[j->pln] = 0;
         return 0;
     }
+    if (!j->first_seen && dash_is_mpd((const char *)d, len)) { j->dash = 1; return 1; }   /* 1.2.13 */
     if (!j->first_seen) {                                    /* the size: now known; does the rest fit? */
         j->first_seen = 1;
         if (*j->tot && *j->tot != j->it->size) { j->it->size = *j->tot; j->size_new = 1; }
@@ -1025,6 +1028,7 @@ static void run_one(const char *dir)
             need_mb = (int)((it->size - (it->size > j.have ? j.have : it->size) + DL_RESERVE) >> 20); free_mb = (int)(fr >> 20);
             break;
         }
+        if (j.dash) { err = "This film is DASH (.mpd): it plays, it cannot be downloaded"; break; }
         if (j.werr) { err = "Cannot write to the memory card"; break; }
         if (j.nospace) { err = "The memory card is full"; break; }
         if (g_stop_cur || g_quit) break;

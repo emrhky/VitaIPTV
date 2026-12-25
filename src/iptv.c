@@ -1206,6 +1206,11 @@ int sources_parse(const char *text, Source *out, int max)
             src.type = SRC_M3U_FILE;
         } else if (!strcasecmp(f[1], "archive")) {               /* 1.5 */
             src.type = SRC_ARCHIVE;
+        } else if (!strcasecmp(f[1], "jellyfin")) {              /* 1.2.13 */
+            if (nf < 4) continue;
+            src.type = SRC_JELLYFIN;
+            copy_trunc(src.user, sizeof src.user, f[3], strlen(f[3]));
+            if (nf >= 5) copy_trunc(src.pass, sizeof src.pass, f[4], strlen(f[4]));
         } else if (!strcasecmp(f[1], "web")) {
             src.type = SRC_WEB;
             if (nf >= 4) copy_trunc(src.user, sizeof src.user, f[3], strlen(f[3]));   /* 1.2.8: the site's search address ("%s") */
@@ -1358,6 +1363,7 @@ static const char *type_word(SourceType t)
     case SRC_M3U_FILE: return "file";
     case SRC_ARCHIVE: return "archive";                      /* 1.5 */
     case SRC_WEB: return "web";
+    case SRC_JELLYFIN: return "jellyfin";
     default: return "m3u";
     }
 }
@@ -1366,14 +1372,14 @@ int sources_format(const Source *src, int n, char *out, size_t outsz)
 {
     size_t o = 0;
     int w = snprintf(out, outsz, "# Vita IPTV sources (written by the app; you can also edit it by hand)\n"
-                                 "# Name | type | address [| username | password]   types: m3u, xtream, stream, file, archive, web\n"
+                                 "# Name | type | address [| username | password]   types: m3u, xtream, stream, file, archive, web, jellyfin\n"
                                  "# (stream: address [| referer | user agent], for streams that need them; web: address [| search address with %%s])\n");
     if (w < 0 || (size_t)w >= outsz) return -1;
     o = (size_t)w;
     for (int i = 0; i < n; i++) {
         const Source *s = &src[i];
         if (s->auto_added) continue;
-        if (s->type == SRC_XTREAM || ((s->type == SRC_M3U_URL || s->type == SRC_STREAM || s->type == SRC_WEB) && (s->user[0] || s->pass[0])))
+        if (s->type == SRC_XTREAM || s->type == SRC_JELLYFIN || ((s->type == SRC_M3U_URL || s->type == SRC_STREAM || s->type == SRC_WEB) && (s->user[0] || s->pass[0])))
             w = snprintf(out + o, outsz - o, "%s | %s | %s | %s | %s\n", s->name, type_word(s->type), s->url, s->user, s->pass);
         else
             w = snprintf(out + o, outsz - o, "%s | %s | %s\n", s->name, type_word(s->type), s->url);

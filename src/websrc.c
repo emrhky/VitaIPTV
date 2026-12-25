@@ -2048,6 +2048,430 @@ int web_feed(const char *xml, size_t len, const char *base, WebFeedItem *out, in
     return n;
 }
 
+/* ================================================================ 1.2.13 ================ */
+
+/* ---- MediaCMS (docs.mediacms.io, its API as in files/serializers.py), a program many video sites run ---- */
+int mc_site(const char *html, size_t len) { return ci_find(html, html + len, "window.MediaCMS") != NULL || ci_find(html, html + len, "MediaCMS[mediacms]") != NULL; }
+static void q_value(const char *q, const char *name, char *out, size_t cap)   /* "?name=" / "&name=": as written */
+{
+    size_t n = strlen(name);
+    out[0] = 0;
+    for (const char *p = q; p && *p; p = strpbrk(p + 1, "?&"))
+        if ((*p == '?' || *p == '&') && !strncmp(p + 1, name, n) && p[n + 1] == '=') { snprintf(out, cap, "%.*s", (int)strcspn(p + n + 2, "&#"), p + n + 2); return; }
+}
+int mc_api(const char *url, char *out, size_t cap)           /* as pt_api */
+{
+    char home[IPTV_URL_MAX], v[200], c[120];
+    web_home(url, home, sizeof home);
+    const char *p = strstr(url, "://");
+    if (!p) return 0;
+    p += 3;
+    p += strcspn(p, "/?#");
+    if (*p == '/') p++;
+    size_t n = strcspn(p, "?#");
+    const char *q = p + n;
+    while (n && p[n - 1] == '/') n--;
+#define MC_IS(x) (n == sizeof(x) - 1 && !strncmp(p, x, sizeof(x) - 1))
+    if (MC_IS("view") || MC_IS("embed")) {
+        q_value(q, "m", v, sizeof v);
+        if (!v[0] || strlen(v) != id_len(v)) return 0;
+        snprintf(out, cap, "%sapi/v1/media/%s", home, v);
+        return 2;
+    }
+    if (MC_IS("search")) {
+        q_value(q, "q", v, sizeof v);
+        q_value(q, "c", c, sizeof c);
+        if (v[0]) snprintf(out, cap, "%sapi/v1/search?q=%s", home, v);
+        else if (c[0]) snprintf(out, cap, "%sapi/v1/search?c=%s", home, c);
+        else { q_value(q, "t", c, sizeof c); if (!c[0]) return 0; snprintf(out, cap, "%sapi/v1/search?t=%s", home, c); }
+        return 1;
+    }
+    if (!n || MC_IS("latest")) { snprintf(out, cap, "%sapi/v1/media?show=latest", home); return 1; }
+    if (MC_IS("featured") || MC_IS("recommended")) { snprintf(out, cap, "%sapi/v1/media?show=%.*s", home, (int)n, p); return 1; }
+    if (n > 5 && !strncmp(p, "user/", 5)) {
+        const char *u = p + 5;
+        size_t k = 0;
+        while (u + k < p + n && u[k] != '/') k++;
+        snprintf(out, cap, "%sapi/v1/media?author=%.*s", home, (int)k, u);
+        return 1;
+    }
+    return 0;
+}
+int mc_search(const char *url, char *out, size_t cap)
+{
+    char home[IPTV_URL_MAX];
+    web_home(url, home, sizeof home);
+    int n = snprintf(out, cap, "%sapi/v1/search?q=%%s", home);
+    return n > 0 && (size_t)n < cap;
+}
+typedef struct { const char *res; char next[IPTV_URL_MAX]; int count; } McTop;
+static void mc_top(void *ctx, const char *key, const char *v, const char *end)
+{
+    McTop *t = ctx;
+    if (!strcmp(key, "results") && v < end && *v == '[') t->res = v;
+    else if (!strcmp(key, "next") && v < end && *v == '"') js_text(v, end, t->next, sizeof t->next);
+    else if (!strcmp(key, "count")) t->count = 1;
+}
+int mc_is_list(const char *json, size_t len)
+{
+    McTop *t = calloc(1, sizeof *t);
+    const char *end = json + len, *p = js_ws(json, end);
+    int ok = t && p < end && *p == '{' && js_object(p, end, mc_top, t) && t->res && t->count;
+    free(t);
+    return ok;
+}
+typedef struct {
+    char url[IPTV_URL_MAX], title[IPTV_NAME_MAX * 2], thumb[400], poster[400], desc[480], type[16], orig[600];
+    int dur;
+    const char *hls, *enc, *subs;
+} McItem;
+static void mc_member(void *ctx, const char *key, const char *v, const char *end)
+{
+    McItem *x = ctx;
+    char b[32];
+    if (!strcmp(key, "url")) js_text(v, end, x->url, sizeof x->url);
+    else if (!strcmp(key, "title")) js_text(v, end, x->title, sizeof x->title);
+    else if (!strcmp(key, "description")) js_text(v, end, x->desc, sizeof x->desc);
+    else if (!strcmp(key, "thumbnail_url") && *v == '"') js_text(v, end, x->thumb, sizeof x->thumb);
+    else if (!strcmp(key, "poster_url") && *v == '"') js_text(v, end, x->poster, sizeof x->poster);
+    else if (!strcmp(key, "media_type")) js_text(v, end, x->type, sizeof x->type);
+    else if (!strcmp(key, "original_media_url") && *v == '"') js_text(v, end, x->orig, sizeof x->orig);
+    else if (!strcmp(key, "duration")) { js_text(v, end, b, sizeof b); x->dur = atoi(b); }
+    else if (!strcmp(key, "hls_info") && *v == '{') x->hls = v;
+    else if (!strcmp(key, "encodings_info") && *v == '{') x->enc = v;
+    else if (!strcmp(key, "subtitles_info") && *v == '[') x->subs = v;
+}
+static void same_scheme(const char *home, char *u, size_t cap)   /* (behind a proxy the site writes http:// for itself) */
+{
+    if (!strncasecmp(home, "https://", 8) && !strncasecmp(u, "http://", 7) && !strncasecmp(home + 8, u + 7, strlen(home + 8)) && strlen(u) + 1 < cap) {
+        memmove(u + 5, u + 4, strlen(u + 4) + 1);
+        u[4] = 's';
+    }
+}
+static void title_dur(char *out, size_t cap, const char *name, const char *d)
+{
+    size_t room = cap - 1 - strlen(d), k = strlen(name);
+    if (k > room) { k = room; while (k && ((unsigned char)name[k] & 0xC0) == 0x80) k--; }
+    memcpy(out, name, k);
+    snprintf(out + k, cap - k, "%s", d);
+}
+static void dur_text(int s, char *d, size_t cap)
+{
+    if (s >= 3600) snprintf(d, cap, " \xC2\xB7 %d:%02d:%02d", s / 3600 % 1000, s / 60 % 60, s % 60);
+    else if (s > 0) snprintf(d, cap, " \xC2\xB7 %d:%02d", s / 60, s % 60);
+    else d[0] = 0;
+}
+int mc_list(const char *json, size_t len, const char *url, WebCard *out, int max, char *next, size_t ncap)
+{
+    McTop *t = calloc(1, sizeof *t);
+    McItem *x = malloc(sizeof *x);
+    const char *end = json + len;
+    char home[IPTV_URL_MAX];
+    int n = 0;
+    if (ncap) next[0] = 0;
+    web_home(url, home, sizeof home);
+    if (t) js_object(json, end, mc_top, t);
+    for (const char *p = t && x && t->res ? t->res + 1 : NULL; p && n < max; ) {
+        p = js_ws(p, end);
+        if (p >= end || *p == ']') break;
+        if (*p == ',') { p++; continue; }
+        if (*p != '{') { p = js_skip(p, end); continue; }
+        memset(x, 0, sizeof *x);
+        p = js_object(p, end, mc_member, x);
+        if (!x->title[0] || !x->url[0] || (x->type[0] && strcmp(x->type, "video") && strcmp(x->type, "audio"))) continue;
+        WebCard *c = &out[n++];
+        memset(c, 0, sizeof *c);
+        web_resolve(home, x->url, c->url, sizeof c->url);
+        same_scheme(home, c->url, sizeof c->url);
+        char d[24];
+        dur_text(x->dur, d, sizeof d);
+        title_dur(c->title, sizeof c->title, x->title, d);
+        if (x->thumb[0]) { web_resolve(home, x->thumb, c->img, sizeof c->img); same_scheme(home, c->img, sizeof c->img); }
+        c->q = 3;
+    }
+    if (t && t->next[0]) {
+        web_resolve(home, t->next, next, ncap);
+        same_scheme(home, next, ncap);
+        if (strncmp(next, home, strlen(home)) || strlen(t->next) >= ncap) next[0] = 0;
+    }
+    free(t);
+    free(x);
+    return n;
+}
+typedef struct { char url[600], ok[16]; } McEnc;
+static void mc_enc(void *ctx, const char *key, const char *v, const char *end)
+{
+    McEnc *e = ctx;
+    if (!strcmp(key, "url") && *v == '"') js_text(v, end, e->url, sizeof e->url);
+    else if (!strcmp(key, "status")) js_text(v, end, e->ok, sizeof e->ok);
+}
+typedef struct { char best[600]; int score; } McBest;
+static void mc_res(void *ctx, const char *key, const char *v, const char *end)   /* {"720": {"h264": {"url": ...}}} */
+{
+    McBest *b = ctx;
+    int y = atoi(key);
+    const char *h = *v == '{' ? js_find_key(v, js_skip(v, end) ? js_skip(v, end) : end, "h264") : NULL;
+    McEnc e = { "", "" };
+    if (!h || *h != '{' || !js_object(h, end, mc_enc, &e) || !e.url[0] || (e.ok[0] && strcmp(e.ok, "success"))) return;
+    int sc = y > 1080 ? 0 : y > 720 ? 1500 - y : y ? 1000 + y : 900;
+    if (sc > b->score) { b->score = sc; memcpy(b->best, e.url, sizeof b->best); }
+}
+int mc_video(const char *json, size_t len, const char *url, WebScan *s)
+{
+    McItem *x = calloc(1, sizeof *x);
+    const char *end = json + len;
+    int before = s->n;
+    if (!x || !js_object(json, end, mc_member, x)) { free(x); return 0; }
+    McBest b = { "", 0 };
+    char m[600] = "";
+    if (x->hls) { const char *e2 = js_skip(x->hls, end), *f = js_find_key(x->hls, e2 ? e2 : end, "master_file"); if (f && *f == '"') js_text(f, end, m, sizeof m); }
+    if (!m[0] && x->enc) js_object(x->enc, end, mc_res, &b);
+    if (!s->title[0]) snprintf(s->title, sizeof s->title, "%.*s", (int)sizeof s->title - 1, x->title);
+    if (!s->plot[0]) { html_text(x->desc); snprintf(s->plot, sizeof s->plot, "%s", x->desc); }
+    if (!s->poster[0] && (x->poster[0] || x->thumb[0])) web_resolve(url, x->poster[0] ? x->poster : x->thumb, s->poster, sizeof s->poster);
+    const char *u = m[0] ? m : b.best[0] ? b.best : x->orig;
+    if (u[0]) add_video(s, url, u, strlen(u), m[0] ? WV_HLS : WV_FILE, NULL);
+    for (const char *p = x->subs ? x->subs + 1 : NULL; p; ) {
+        p = js_ws(p, end);
+        if (p >= end || *p == ']') break;
+        if (*p != '{') { p++; continue; }
+        const char *e2 = js_skip(p, end), *f = js_find_key(p, e2 ? e2 : end, "src");
+        if (f && *f == '"') { js_text(f, end, m, sizeof m); add_video(s, url, m, strlen(m), 0, NULL); }
+        p = e2;
+    }
+    free(x);
+    return s->n > before;
+}
+
+/* ---- Owncast: one live channel of its own; /api/status says whether it is on ---- */
+int oc_site(const char *html, size_t len)
+{
+    const char *end = html + len;
+    return ci_find(html, end, "/embed/video") && ci_find(html, end, "/hls/stream.m3u8");
+}
+int oc_status(const char *json, size_t len)                  /* 1 on, 0 off, -1 not Owncast's answer */
+{
+    const char *end = json + len, *p = js_ws(json, end), *o;
+    if (p >= end || *p != '{' || !js_find_key(p, end, "versionNumber") || !(o = js_find_key(p, end, "online"))) return -1;
+    return *o == 't';
+}
+
+/* ---- Jellyfin: the user's own media server (api.jellyfin.org) ---- */
+void jf_base(const char *url, char *out, size_t cap)         /* ".../web/index.html#/home" -> without it, without a last "/" */
+{
+    snprintf(out, cap, "%s%s", strstr(url, "://") ? "" : "http://", url);
+    char *w = strstr(out, "/web/");
+    if (w) *w = 0;
+    out[strcspn(out, "?#")] = 0;
+    size_t n = strlen(out);
+    if (n > 4 && !strcmp(out + n - 4, "/web")) out[n -= 4] = 0;
+    while (n && out[n - 1] == '/') out[--n] = 0;
+}
+static size_t js_quote(char *o, size_t cap, const char *s)
+{
+    size_t n = 0;
+    for (; *s && n + 7 < cap; s++) {
+        if (*s == '"' || *s == '\\') { o[n++] = '\\'; o[n++] = *s; }
+        else if ((unsigned char)*s < 32) n += (size_t)snprintf(o + n, cap - n, "\\u%04x", *s);
+        else o[n++] = *s;
+    }
+    o[n] = 0;
+    return n;
+}
+void jf_login_body(const char *user, const char *pass, char *out, size_t cap)
+{
+    char u[IPTV_CRED_MAX * 2], p[IPTV_CRED_MAX * 2];
+    js_quote(u, sizeof u, user);
+    js_quote(p, sizeof p, pass);
+    snprintf(out, cap, "{\"Username\":\"%s\",\"Pw\":\"%s\"}", u, p);
+}
+typedef struct { char *tok, *uid; size_t tc, uc; } JfLog;
+static void jf_uid(void *ctx, const char *key, const char *v, const char *end) { JfLog *l = ctx; if (!strcmp(key, "Id")) js_text(v, end, l->uid, l->uc); }
+static void jf_log(void *ctx, const char *key, const char *v, const char *end)
+{
+    JfLog *l = ctx;
+    if (!strcmp(key, "AccessToken") && *v == '"') js_text(v, end, l->tok, l->tc);
+    else if (!strcmp(key, "User") && *v == '{') js_object(v, end, jf_uid, l);
+}
+int jf_login(const char *json, size_t len, char *tok, size_t tc, char *uid, size_t uc)   /* 1 = both are there */
+{
+    JfLog l = { tok, uid, tc, uc };
+    tok[0] = uid[0] = 0;
+    js_object(json, json + len, jf_log, &l);
+    return tok[0] && uid[0] && strlen(tok) == id_len(tok) && strlen(uid) == id_len(uid);
+}
+typedef struct {
+    char id[64], name[IPTV_NAME_MAX * 2], type[32], media[16], ctype[24], over[480], series[IPTV_NAME_MAX], cont[64];
+    int folder, no, season, year, total;
+    int64_t ticks;
+    const char *items, *src, *img;
+} JfItem;
+static void jf_member(void *ctx, const char *key, const char *v, const char *end)
+{
+    JfItem *x = ctx;
+    char b[40];
+    if (!strcmp(key, "Id")) js_text(v, end, x->id, sizeof x->id);
+    else if (!strcmp(key, "Name")) js_text(v, end, x->name, sizeof x->name);
+    else if (!strcmp(key, "Type")) js_text(v, end, x->type, sizeof x->type);
+    else if (!strcmp(key, "MediaType")) js_text(v, end, x->media, sizeof x->media);
+    else if (!strcmp(key, "CollectionType")) js_text(v, end, x->ctype, sizeof x->ctype);
+    else if (!strcmp(key, "Overview") && *v == '"') js_text(v, end, x->over, sizeof x->over);
+    else if (!strcmp(key, "SeriesName") && *v == '"') js_text(v, end, x->series, sizeof x->series);
+    else if (!strcmp(key, "Container") && *v == '"') js_text(v, end, x->cont, sizeof x->cont);
+    else if (!strcmp(key, "IsFolder")) x->folder = *v == 't';
+    else if (!strcmp(key, "IndexNumber")) x->no = atoi(v);
+    else if (!strcmp(key, "ParentIndexNumber")) x->season = atoi(v);
+    else if (!strcmp(key, "ProductionYear")) x->year = atoi(v);
+    else if (!strcmp(key, "TotalRecordCount")) x->total = atoi(v);
+    else if (!strcmp(key, "RunTimeTicks")) { js_text(v, end, b, sizeof b); x->ticks = strtoll(b, NULL, 10); }
+    else if (!strcmp(key, "Items") && *v == '[') x->items = v;
+    else if (!strcmp(key, "MediaSources") && *v == '[') x->src = v;
+    else if (!strcmp(key, "ImageTags") && *v == '{') x->img = v;
+}
+/* the rows of a folder / the libraries / a search. url: what was asked (without the key). Returns how many */
+int jf_items(const char *json, size_t len, const char *base, const char *uid, const char *url, WebCard *out, int max, char *next, size_t ncap)
+{
+    JfItem *t = calloc(1, sizeof *t), *x = malloc(sizeof *x);
+    const char *end = json + len;
+    int n = 0, seen = 0, flat = strstr(url, "earchTerm=") || strstr(url, "/Resume");
+    if (ncap) next[0] = 0;
+    if (t) js_object(json, end, jf_member, t);
+    for (const char *p = t && x && t->items ? t->items + 1 : NULL; p; ) {
+        p = js_ws(p, end);
+        if (p >= end || *p == ']') break;
+        if (*p == ',') { p++; continue; }
+        if (*p != '{') { p = js_skip(p, end); continue; }
+        memset(x, 0, sizeof *x);
+        p = js_object(p, end, jf_member, x);
+        seen++;
+        if (n >= max || !x->id[0] || !x->name[0] || strlen(x->id) != id_len(x->id)) continue;
+        if (!strcmp(x->ctype, "livetv") || !strcmp(x->ctype, "books") || !strcmp(x->ctype, "photos")) continue;
+        if (!x->folder && strcmp(x->media, "Video") && strcmp(x->media, "Audio")) continue;
+        WebCard *c = &out[n++];
+        memset(c, 0, sizeof *c);
+        if (x->folder) snprintf(c->url, sizeof c->url, "%s/Users/%s/Items?ParentId=%s&SortBy=IsFolder,ParentIndexNumber,IndexNumber,SortName&SortOrder=Ascending&StartIndex=0&Limit=%d", base, uid, x->id, JF_PAGE);
+        else snprintf(c->url, sizeof c->url, "%s/Users/%s/Items/%s", base, uid, x->id);
+        char d[40], nm[IPTV_NAME_MAX * 4] = "";
+        dur_text(x->folder ? 0 : (int)(x->ticks / 10000000), d, sizeof d);
+        if (!strcmp(x->type, "Episode")) {
+            if (flat && x->series[0]) snprintf(nm, sizeof nm, "%s ", x->series);
+            size_t o = strlen(nm);
+            if (x->no && x->season) snprintf(nm + o, sizeof nm - o, "S%02dE%02d %s", x->season, x->no, x->name);
+            else if (x->no) snprintf(nm + o, sizeof nm - o, "%d. %s", x->no, x->name);
+            else snprintf(nm + o, sizeof nm - o, "%s", x->name);
+        } else if (x->year && (!strcmp(x->type, "Movie") || !strcmp(x->type, "Series"))) snprintf(nm, sizeof nm, "%s (%d)", x->name, x->year);
+        else snprintf(nm, sizeof nm, "%s", x->name);
+        title_dur(c->title, sizeof c->title, nm, d);
+        const char *ie = x->img ? js_skip(x->img, end) : NULL;
+        if (ie && js_find_key(x->img, ie, "Primary")) snprintf(c->img, sizeof c->img, "%s/Items/%s/Images/Primary?maxHeight=360&quality=80&format=Jpg", base, x->id);
+        c->q = 3;
+    }
+    const char *s = strstr(url, "StartIndex=");
+    if (t && s && seen) {
+        int at = atoi(s + 11) + seen;
+        if (at < t->total && snprintf(next, ncap, "%.*sStartIndex=%d%s", (int)(s - url), url, at, s + 11 + strspn(s + 11, "0123456789")) >= (int)ncap) next[0] = 0;
+    }
+    free(t);
+    free(x);
+    return n;
+}
+typedef struct { char type[16], codec[24], lang[16], prof[48]; int w, h, bits, level, ext, idx, txt; } JfStream;
+static void jf_stream(void *ctx, const char *key, const char *v, const char *end)
+{
+    JfStream *s = ctx;
+    if (!strcmp(key, "Type")) js_text(v, end, s->type, sizeof s->type);
+    else if (!strcmp(key, "Codec")) js_text(v, end, s->codec, sizeof s->codec);
+    else if (!strcmp(key, "Language") && *v == '"') js_text(v, end, s->lang, sizeof s->lang);
+    else if (!strcmp(key, "Profile") && *v == '"') js_text(v, end, s->prof, sizeof s->prof);
+    else if (!strcmp(key, "Width")) s->w = atoi(v);
+    else if (!strcmp(key, "Height")) s->h = atoi(v);
+    else if (!strcmp(key, "BitDepth")) s->bits = atoi(v);
+    else if (!strcmp(key, "Level")) s->level = atoi(v);
+    else if (!strcmp(key, "Index")) s->idx = atoi(v);
+    else if (!strcmp(key, "IsExternal")) s->ext = *v == 't';
+    else if (!strcmp(key, "IsTextSubtitleStream")) s->txt = *v == 't';
+}
+typedef struct { char id[64], cont[64]; const char *st; } JfSrc;
+static void jf_src(void *ctx, const char *key, const char *v, const char *end)
+{
+    JfSrc *s = ctx;
+    if (!strcmp(key, "Id") && *v == '"') js_text(v, end, s->id, sizeof s->id);
+    else if (!strcmp(key, "Container") && *v == '"') js_text(v, end, s->cont, sizeof s->cont);
+    else if (!strcmp(key, "MediaStreams") && *v == '[') s->st = v;
+}
+static int in_list(const char *list, const char *w)          /* one of w's ("mov,mp4") is in "|a|b|" */
+{
+    char b[70];
+    for (const char *p = w; *p; p += strspn(p, ",")) {
+        size_t n = strcspn(p, ",");
+        snprintf(b, sizeof b, "|%.*s|", (int)(n > 60 ? 60 : n), p);
+        if (n && strstr(list, b)) return 1;
+        p += n;
+    }
+    return 0;
+}
+/* one film / episode / song: its address into s: the file itself when the Vita plays it, else the server converts it (HLS,
+ * H.264 720p). key: the access key. why (may be NULL): the reason it is converted, "" = it is not. 1 = ok */
+int jf_item(const char *json, size_t len, const char *base, const char *key, WebScan *s, char *why, size_t wcap)
+{
+    JfItem *x = calloc(1, sizeof *x);
+    const char *end = json + len;
+    char w2[80] = "", u[IPTV_URL_MAX];
+    int video = 0, vok = 1, na = 0, aok = 0, nsub = 0;
+    JfSrc src = { "", "", NULL };
+    struct { int idx, ext; char lang[16]; } sub[24];
+    if (!x || !js_object(json, end, jf_member, x) || !x->id[0] || strlen(x->id) != id_len(x->id)) { free(x); return 0; }
+    if (x->src) { const char *p = js_ws(x->src + 1, end); if (p < end && *p == '{') js_object(p, end, jf_src, &src); }
+    if (!src.id[0] || strlen(src.id) != id_len(src.id)) snprintf(src.id, sizeof src.id, "%s", x->id);
+    for (const char *p = src.st ? src.st + 1 : NULL; p; ) {
+        p = js_ws(p, end);
+        if (p >= end || *p == ']') break;
+        if (*p != '{') { p++; continue; }
+        JfStream t;
+        memset(&t, 0, sizeof t);
+        p = js_object(p, end, jf_stream, &t);
+        for (char *c = t.codec; *c; c++) *c = (char)tolower((unsigned char)*c);
+        if (!strcmp(t.type, "Video") && strcmp(t.codec, "mjpeg") && strcmp(t.codec, "png") && !video++) {
+            if (!in_list("|h264|mpeg4|mpeg2video|mpeg1video|msmpeg4v3|", t.codec)) { vok = 0; snprintf(w2, sizeof w2, "%s", t.codec); }
+            else if (t.bits > 8 || strstr(t.prof, "10") || strstr(t.prof, "4:")) { vok = 0; snprintf(w2, sizeof w2, "%s %s", t.codec, t.prof); }
+            else if (t.w > 1920 || t.h > 1088) { vok = 0; snprintf(w2, sizeof w2, "%dx%d", t.w, t.h); }
+        } else if (!strcmp(t.type, "Audio")) {
+            na++;
+            if (in_list("|aac|ac3|eac3|mp3|mp2|dts|dca|opus|vorbis|", t.codec)) aok = 1;
+            else if (!w2[0]) snprintf(w2, sizeof w2, "%s", t.codec);
+        } else if (!strcmp(t.type, "Subtitle") && t.txt && nsub < 24) {
+            sub[nsub].idx = t.idx;
+            sub[nsub].ext = t.ext;
+            snprintf(sub[nsub++].lang, sizeof sub[0].lang, "%s", t.lang);
+        }
+    }
+    const char *cont = src.cont[0] ? src.cont : x->cont;
+    int song = !strcmp(x->media, "Audio") || (!video && na);
+    int cok = song ? in_list("|mp3|m4a|mp4|aac|m4b|", cont) : in_list("|mkv|matroska|webm|mp4|mov|m4v|ts|mpegts|avi|flv|mpeg|mpg|vob|", cont);
+    if (!cok && !w2[0]) snprintf(w2, sizeof w2, "%s", cont[0] ? cont : "?");
+    int direct = cok && vok && (aok || !na);
+    if (direct) { snprintf(u, sizeof u, "%s/%s/%s/stream?static=true&MediaSourceId=%s&ApiKey=%s", base, song ? "Audio" : "Videos", x->id, src.id, key); w2[0] = 0; }
+    else if (song) snprintf(u, sizeof u, "%s/Audio/%s/main.m3u8?MediaSourceId=%s&AudioCodec=aac&AudioBitRate=192000&MaxAudioChannels=2&SegmentContainer=ts&DeviceId=vitaiptv&PlaySessionId=v%.30s&ApiKey=%s", base, x->id, src.id, x->id, key);
+    else snprintf(u, sizeof u, "%s/Videos/%s/master.m3u8?MediaSourceId=%s&VideoCodec=h264&AudioCodec=aac&MaxHeight=720&VideoBitRate=3000000&AudioBitRate=160000&MaxAudioChannels=2"
+                  "&SegmentContainer=ts&h264-profile=high&h264-level=41&h264-videobitdepth=8&DeviceId=vitaiptv&PlaySessionId=v%.15s&ApiKey=%s", base, x->id, src.id, x->id, key);
+    if (strlen(u) + 1 >= sizeof u) { free(x); return 0; }
+    if (why && wcap) snprintf(why, wcap, "%s", w2);
+    if (s->n < WEB_MAX_VIDEOS) { WebVideo *v = &s->v[s->n++]; memset(v, 0, sizeof *v); snprintf(v->url, sizeof v->url, "%s", u); v->kind = direct ? WV_FILE : WV_HLS; }
+    char nm[IPTV_NAME_MAX * 4];
+    if (!strcmp(x->type, "Episode") && x->series[0]) {
+        if (x->no && x->season) snprintf(nm, sizeof nm, "%s S%02dE%02d %s", x->series, x->season, x->no, x->name);
+        else snprintf(nm, sizeof nm, "%s %s", x->series, x->name);
+    } else snprintf(nm, sizeof nm, "%s", x->name);
+    title_dur(s->title, sizeof s->title, nm, "");
+    snprintf(s->plot, sizeof s->plot, "%s", x->over);
+    snprintf(s->poster, sizeof s->poster, "%s/Items/%s/Images/Primary?maxHeight=360&quality=80&format=Jpg", base, x->id);
+    for (int k = 0; k < nsub && s->nsubs < WEB_MAX_SUBS; k++)   /* (those inside a file that plays as it is come with it) */
+        if (!direct || sub[k].ext)
+            snprintf(s->subs[s->nsubs++], IPTV_URL_MAX, "%s/Videos/%s/%s/Subtitles/%d/0/Stream.srt?ApiKey=%s#lang=%s", base, x->id, src.id, sub[k].idx, key, sub[k].lang);
+    free(x);
+    return 1;
+}
+
 int web_hls_check(const char *m3u8, size_t len)
 {
     const char *end = m3u8 + len;

@@ -129,6 +129,22 @@ typedef struct { char url[IPTV_URL_MAX], title[IPTV_NAME_MAX], img[IPTV_URL_MAX]
 int  web_is_feed(const char *b, size_t len);
 int  web_feed(const char *xml, size_t len, const char *base, WebFeedItem *out, int max, char *title, size_t tcap);   /* how many */
 int  web_feed_link(const char *html, size_t len, const char *base, char *out, size_t cap);   /* 1 = the page names one */
+/* 1.2.13: MediaCMS (a program many video sites run), as pt_*; Owncast (one live channel) */
+int  mc_site(const char *html, size_t len);
+int  mc_api(const char *url, char *out, size_t cap);
+int  mc_search(const char *url, char *out, size_t cap);
+int  mc_is_list(const char *json, size_t len);
+int  mc_list(const char *json, size_t len, const char *url, WebCard *out, int max, char *next, size_t ncap);
+int  mc_video(const char *json, size_t len, const char *url, WebScan *s);
+int  oc_site(const char *html, size_t len);
+int  oc_status(const char *json, size_t len);       /* 1 on, 0 off, -1 not Owncast's answer */
+/* 1.2.13: Jellyfin: the user's own media server, with its account */
+#define JF_PAGE 100
+void jf_base(const char *url, char *out, size_t cap);
+void jf_login_body(const char *user, const char *pass, char *out, size_t cap);
+int  jf_login(const char *json, size_t len, char *tok, size_t tc, char *uid, size_t uc);
+int  jf_items(const char *json, size_t len, const char *base, const char *uid, const char *url, WebCard *out, int max, char *next, size_t ncap);
+int  jf_item(const char *json, size_t len, const char *base, const char *key, WebScan *s, char *why, size_t wcap);
 /* an HLS playlist's problems for the Vita (WH_* bits; 0 = none seen) */
 enum { WH_AES = 1, WH_DRM = 2, WH_HEVC = 4, WH_FMP4 = 8, WH_MASTER = 16, WH_VOD = 32 };
 int  web_hls_check(const char *m3u8, size_t len);

@@ -14,7 +14,7 @@ UNIT = [   # name, sources (after tests/test_<name>.c), extra flags
     ("epg", "src/epg.c", ""), ("fav", "src/fav.c src/iptv.c", ""), ("host", "src/iptv.c src/lang.c", ""),
     ("listcache", "src/listcache.c", ""),
     ("mylist", "src/mylist.c src/fav.c src/iptv.c", ""), ("srt", "src/srt.c", ""), ("websrc", "src/websrc.c src/iptv.c", ""),
-    ("hls", "src/hls.c", ""), ("applog", "src/applog.c -lpthread", "-Itests/mock_applog"),   # (1.2.4n: it was not run)
+    ("hls", "src/hls.c", ""), ("dash", "src/dash.c src/hls.c", ""), ("applog", "src/applog.c -lpthread", "-Itests/mock_applog"),   # (1.2.4n: it was not run)
     ("guide", "src/guide.c src/epg.c src/iptv.c src/catchup.c -lz", "-DGUIDE_ZLIB"),
 ]
 SCRIPTS = ["check_lang.py", "run_hlsaes_test.py", "run_ts_tests.py", "run_mkv_tests.py", "run_flv_tests.py", "run_vod_tests.py", "run_ps_tests.py",

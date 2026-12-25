@@ -16,7 +16,7 @@ set(VITA_TITLEID  "VIPTV0001")
 # the version, in one place: the VPK's "00.70" and the app's "v0.7.0" (shown in About and in the log) both come from here
 set(APP_VER_MAJOR 1)
 set(APP_VER_MINOR 2)
-set(APP_VER_PATCH 12)
+set(APP_VER_PATCH 13)
 # The VPK takes "XX.YY" (two digits each side): minor and patch share the two digits, so a patch above 9
 # is written as 9 (0.2.10 -> "00.29"; 0.3.0 -> "00.30" is still higher).
 if(APP_VER_PATCH GREATER 9)
@@ -48,6 +48,7 @@ add_executable(${PROJECT_NAME}.elf
   src/lang.c
   src/mpadec.c
   src/hls.c
+  src/dash.c
   src/hlsaes.c
   src/swvdec.c
   src/avidemux.c

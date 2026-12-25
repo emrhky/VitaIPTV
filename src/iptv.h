@@ -51,7 +51,8 @@ typedef enum {
     SRC_DOWNLOADS, /* 1.3: "Downloads" (dl.h); 1.3.1: shown while there is one, can be moved; never saved */
     SRC_DEVICE,    /* 1.3.1: "Videos on the Vita": the video files on the memory cards, folder by folder */
     SRC_ARCHIVE,   /* 1.5: Internet Archive (archive.org): a collection, a search or an item (websrc.h) */
-    SRC_WEB        /* 1.5: a web page: the videos found in it (websrc.h) */
+    SRC_WEB,       /* 1.5: a web page: the videos found in it (websrc.h) */
+    SRC_JELLYFIN   /* 1.2.13: the user's own media server */
 } SourceType;
 
 typedef struct {

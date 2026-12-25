@@ -454,7 +454,7 @@ static WebBack web_backs[WEB_BACKS];
 static int web_nback, web_sel;
 static int web_row(const Channel *c) { return !strncmp(c->url, "web:", 4) || !strncmp(c->url, "web-", 4); }
 static int web_is_card(const Channel *c) { return !strncmp(c->url, "web:", 4); }
-static int web_on(void) { return section == SEC_LIVE && cur_src >= 0 && cur_src < nsources && sources[cur_src].type == SRC_WEB; }
+static int web_on(void) { return section == SEC_LIVE && cur_src >= 0 && cur_src < nsources && (sources[cur_src].type == SRC_WEB || sources[cur_src].type == SRC_JELLYFIN); }
 static int web_can_search(void) { return web_on() && chans.count > 0 && !strncmp(chans.items[0].url, "web-search:", 11); }
 static void web_clear(void)                 /* (the playlists again, or another list) */
 {
@@ -646,13 +646,17 @@ static void web_subs_load(const WebScan *sc, const char *url, const char *page, 
     for (int k = 0; k < sc->nsubs && !net_cancel; k++) {
         Mem m = {0};
         char e[160] = "";
+        char su[IPTV_URL_MAX], lg[24] = "";                  /* 1.2.13: "#lang=tur": the server said it */
+        snprintf(su, sizeof su, "%.*s", (int)strcspn(sc->subs[k], "#"), sc->subs[k]);
+        const char *lp = strstr(sc->subs[k], "#lang=");
+        if (lp) snprintf(lg, sizeof lg, "x.%.12s.srt", lp + 6);
         http_referer = page;
-        int r = http_get(sc->subs[k], NULL, NULL, &m, e, sizeof e);
+        int r = http_get(su, NULL, NULL, &m, e, sizeof e);
         http_referer = NULL;
         SrtList *l = &web_subs[web_nsubs];
         int ok = r == 0 && srt_parse(l, m.buf, m.len) == 0;
-        if (ok) { char f[IPTV_URL_MAX]; snprintf(f, sizeof f, "%.*s", (int)strcspn(sc->subs[k], "?#"), sc->subs[k]); srt_guess_lang(l, f, l->lang); web_nsubs++; }
-        if (rf) fprintf(rf, "subtitles %s: %s%s\n", sc->subs[k], ok ? "ok " : r ? e : "not readable", ok ? l->lang : "");
+        if (ok) { char f[IPTV_URL_MAX]; snprintf(f, sizeof f, "%.*s", (int)strcspn(sc->subs[k], "?#"), sc->subs[k]); if (lp) snprintf(f, sizeof f, "%s", lg); srt_guess_lang(l, f, l->lang); web_nsubs++; }
+        if (rf) fprintf(rf, "subtitles %.*s: %s%s\n", (int)strcspn(sc->subs[k], lp ? "?" : ""), sc->subs[k], ok ? "ok " : r ? e : "not readable", ok ? l->lang : "");
         free(m.buf);
     }
     if (web_nsubs) snprintf(web_subs_for, sizeof web_subs_for, "%s", url);
@@ -725,7 +729,7 @@ static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url
     js_web_free(res);
     return ret;
 }
-static int web_has_video(const WebScan *sc) { for (int i = 0; i < sc->n; i++) if (sc->v[i].kind != WV_DASH) return 1; return 0; }
+static int web_has_video(const WebScan *sc) { return sc->n > 0; }   /* (1.2.13: DASH plays too) */
 
 /* ---- 1.2.8: the page's links and the site's search ---- */
 static int web_found_one;                   /* the page of the chosen row gave one video: it plays at once */
@@ -795,6 +799,7 @@ static void web_learn_search(const char *html, size_t len, const char *base)   /
     char t[IPTV_URL_MAX];
     if (web_tmpl[0] || !html) return;
     if (pt_site(html, len) && pt_search(base, web_tmpl, sizeof web_tmpl)) return;   /* 1.2.11 */
+    if (mc_site(html, len) && mc_search(base, web_tmpl, sizeof web_tmpl)) return;   /* 1.2.13 */
     if (!web_spage[0]) web_search_page(html, len, base, web_spage, sizeof web_spage);   /* 1.2.10 */
     int k = web_search_template(html, len, base, t, sizeof t);
     if (k == 1) snprintf(web_tmpl, sizeof web_tmpl, "%s", t);
@@ -823,12 +828,172 @@ static int web_hits(const WebCard *cd, int n, const char *words)   /* how many t
     return k;
 }
 /* the links of a page; few of them (or none with the words): as its scripts make it. Returns how many */
+/* ---- 1.2.13: Jellyfin: the user's own media server. Its rows are "web:" ones (their addresses without the key) ---- */
+#ifndef JF_FILE
+#define JF_FILE "ux0:data/VitaIPTV/jellyfin.txt"
+#endif
+static const Source *web_jf;                /* the playlist being loaded is one */
+static char jf_at[IPTV_URL_MAX], jf_key[128], jf_uid_[64], jf_who[IPTV_URL_MAX + IPTV_CRED_MAX];
+/* the key is kept on the card, as the password is (a new one each time would make new addresses: no "continue from") */
+static void jf_keep(int save)
+{
+    static char l[6][IPTV_URL_MAX + IPTV_CRED_MAX + 256];
+    int n = 0;
+    memset(l, 0, sizeof l);
+    FILE *f = fopen(JF_FILE, "r");
+    size_t wl = strlen(jf_who);
+    while (f && n < 5 && fgets(l[n], sizeof l[n], f)) {
+        l[n][strcspn(l[n], "\r\n")] = 0;
+        if (!strncmp(l[n], jf_who, wl) && l[n][wl] == '\t') { if (!save) sscanf(l[n] + wl + 1, "%63[0-9A-Za-z-]\t%127[0-9A-Za-z-]", jf_uid_, jf_key); continue; }
+        if (l[n][0]) n++;
+    }
+    if (f) fclose(f);
+    if (!save) return;
+    f = fopen(JF_FILE, "w");
+    if (!f) return;
+    if (jf_key[0]) fprintf(f, "%s\t%s\t%s\n", jf_who, jf_uid_, jf_key);
+    for (int i = 0; i < n; i++) fprintf(f, "%s\n", l[i]);
+    fclose(f);
+}
+static int jf_log_in(char *err, size_t errsz)
+{
+    char u[IPTV_URL_MAX + 40], body[IPTV_CRED_MAX * 4 + 40];
+    Mem m = {0};
+    jf_key[0] = jf_uid_[0] = 0;
+    snprintf(u, sizeof u, "%s/Users/AuthenticateByName", jf_at);
+    jf_login_body(web_jf->user, web_jf->pass, body, sizeof body);
+    http_body = body;
+    http_hdrs = "Content-Type: application/json\r\nAuthorization: MediaBrowser Client=\"Vita IPTV\", Device=\"PS Vita\", DeviceId=\"vitaiptv\", Version=\"1.3\"\r\n";
+    int r = http_get(u, NULL, NULL, &m, err, errsz);
+    http_body = http_hdrs = NULL;
+    memset(body, 0, sizeof body);
+    int ok = r == 0 && jf_login(m.buf, m.len, jf_key, sizeof jf_key, jf_uid_, sizeof jf_uid_);
+    free(m.buf);
+    if (!ok) {
+        if (r == 0) snprintf(err, errsz, "This is not a Jellyfin server's answer");
+        else if (strstr(err, "HTTP 401") || strstr(err, "HTTP 403")) snprintf(err, errsz, "Jellyfin: wrong username or password");
+        jf_key[0] = 0;
+        return -1;
+    }
+    plog("jellyfin: logged in");
+    jf_keep(1);
+    return 0;
+}
+/* url: without the key (it goes into no log and no row) */
+static int jf_get(const char *url, Mem *m, FILE *rf, char *err, size_t errsz)
+{
+    char *u = malloc(IPTV_URL_MAX * 2);
+    int r = -1;
+    for (int k = 0; u && k < 2; k++) {
+        if (!jf_key[0] && jf_log_in(err, errsz) != 0) break;
+        const char *id = strstr(url, "/Users/*");            /* (the user's id: known after the login) */
+        if (id) snprintf(u, IPTV_URL_MAX * 2, "%.*s/Users/%s%s%cApiKey=%s", (int)(id - url), url, jf_uid_, id + 8, strchr(url, '?') ? '&' : '?', jf_key);
+        else snprintf(u, IPTV_URL_MAX * 2, "%s%cApiKey=%s", url, strchr(url, '?') ? '&' : '?', jf_key);
+        memset(m, 0, sizeof *m);
+        r = http_get(u, NULL, NULL, m, err, errsz);
+        if (rf) fprintf(rf, "%s: %s, %u KB\n", url, r == 0 ? "ok" : err, (unsigned)(m->len >> 10));
+        if (r == 0 || !strstr(err, "HTTP 401") || net_cancel) break;
+        free(m->buf);                                        /* (the kept key is not good any more: in again) */
+        memset(m, 0, sizeof *m);
+        jf_key[0] = 0;
+    }
+    free(u);
+    if (r != 0) { free(m->buf); memset(m, 0, sizeof *m); }
+    return r == 0 ? 0 : -1;
+}
+static int jf_links(const char *url, FILE *rf, WebCard *cd, char *next, char *err, size_t errsz)
+{
+    Mem m;
+    next[0] = 0;
+    if (jf_get(url, &m, rf, err, errsz) != 0) return 0;
+    int n = jf_items(m.buf, m.len, jf_at, jf_uid_, url, cd, WEB_MAX_CARDS, next, IPTV_URL_MAX);
+    if (rf) fprintf(rf, "Jellyfin's list: %d%s\n", n, next[0] ? ", more after them" : "");
+    free(m.buf);
+    return n;
+}
+static void jf_begin(const Source *s)
+{
+    char who[sizeof jf_who];
+    web_jf = s;
+    jf_base(s->url, jf_at, sizeof jf_at);
+    snprintf(who, sizeof who, "%s|%s", jf_at, s->user);
+    if (strcmp(who, jf_who)) { memcpy(jf_who, who, sizeof who); jf_key[0] = jf_uid_[0] = 0; }
+    if (!jf_key[0]) jf_keep(0);
+}
+/* its playlist is deleted: the kept key goes too */
+static void jf_forget(const Source *s)
+{
+    jf_begin(s);
+    jf_key[0] = 0;
+    jf_keep(1);
+    web_jf = NULL;
+}
+/* the libraries (url NULL), a folder, or one film: it plays at once */
+static int jf_page(const Source *s, const char *url, FILE *rf, ChannelList *out, char *err, size_t errsz, char *note, size_t notesz)
+{
+    char next[IPTV_URL_MAX] = "", u[IPTV_URL_MAX + 40];
+    const char *it = url ? strstr(url, "/Items/") : NULL;
+    if (it && !strchr(it, '?')) {
+        WebScan *sc = calloc(1, sizeof *sc);
+        Mem m = {0};
+        char why[80] = "";
+        int ok = sc && jf_get(url, &m, rf, err, errsz) == 0;
+        if (ok && !jf_item(m.buf, m.len, jf_at, jf_key, sc, why, sizeof why)) { ok = 0; snprintf(err, errsz, "Nothing to play here"); }
+        free(m.buf);
+        if (ok) {
+            Channel c;
+            memset(&c, 0, sizeof c);
+            snprintf(c.name, sizeof c.name, "%s", sc->title);
+            snprintf(c.group, sizeof c.group, "%s", s->name);
+            snprintf(c.url, sizeof c.url, "%s", sc->v[0].url);
+            c.kind = CH_FILM;
+            const char *vals[2] = { sc->poster, sc->plot };
+            channel_list_add(out, &c, "pd", vals, 420);
+            web_subs_load(sc, c.url, url, rf);
+            web_found_one = 1;
+            if (rf) fprintf(rf, "result: %s%s\n", why[0] ? "the server converts it: " : "plays as it is", why);
+            plog("jellyfin: %s%s", why[0] ? "the server converts it: " : "the file as it is", why);
+            if (why[0]) snprintf(note, notesz, T("The server converts this one (%s)"), why);
+        }
+        free(sc);
+        return ok ? 0 : -1;
+    }
+    WebCard *cd = malloc(sizeof *cd * WEB_MAX_CARDS);
+    if (!cd) { snprintf(err, errsz, "No memory"); return -1; }
+    err[0] = 0;
+    int n = 0;
+    if (url) n = jf_links(url, rf, cd, next, err, errsz);
+    else {                                                   /* what was left half-way first, as one row, then the libraries */
+        snprintf(u, sizeof u, "%s/Users/*/Views", jf_at);
+        n = jf_links(u, rf, cd + 1, next, err, errsz);
+        next[0] = 0;
+        if (n > 0) {
+            memset(&cd[0], 0, sizeof cd[0]);
+            snprintf(cd[0].title, sizeof cd[0].title, "%s", T("Continue watching"));
+            snprintf(cd[0].url, sizeof cd[0].url, "%s/Users/%s/Items/Resume?Limit=50&MediaTypes=Video", jf_at, jf_uid_);
+            n++;
+        }
+    }
+    if (!n) { if (!err[0]) snprintf(err, errsz, "Nothing in this folder"); free(cd); return -1; }
+    snprintf(web_tmpl, sizeof web_tmpl, "jellyfin");
+    web_put(out, s->name, cd, n, NULL, next[0] ? next : NULL, NULL);
+    free(cd);
+    return 0;
+}
+
 static int web_links_of(const char *url, const char *referer, const char *words, FILE *rf, WebCard *cd, char *at, size_t cap, char *next, int *robot, char *err, size_t errsz)
 {
+    if (web_jf) { snprintf(at, cap, "%s", jf_at); return jf_links(url, rf, cd, next, err, errsz); }   /* 1.2.13 */
     Mem m;
     int n = 0;
     next[0] = 0;
     if (web_fetch(url, referer, &m, at, cap, rf, err, errsz) != 0) { *robot |= !strcmp(err, CIO_CHECK_MSG); free(m.buf); return 0; }
+    if (strstr(url, "/api/v1/") && m.buf && mc_is_list(m.buf, m.len)) {   /* 1.2.13: MediaCMS's */
+        n = mc_list(m.buf, m.len, url, cd, WEB_MAX_CARDS, next, IPTV_URL_MAX);
+        if (rf) fprintf(rf, "MediaCMS's list: %d videos%s\n", n, next[0] ? ", more after them" : "");
+        free(m.buf);
+        return n;
+    }
     if (strstr(url, "/api/v1/") && m.buf && pt_is_list(m.buf, m.len)) {   /* 1.2.11: PeerTube's answer (a list, the search, the next part) */
         n = pt_list(m.buf, m.len, url, cd, WEB_MAX_CARDS, next, IPTV_URL_MAX);
         if (rf) fprintf(rf, "PeerTube's list: %d videos%s\n", n, next[0] ? ", more after them" : "");
@@ -877,6 +1042,11 @@ static int web_search_site(const Source *s, const char *words, FILE *rf, WebCard
     Mem m = {0};
     int n = 0, own = strstr(s->user, "%s") != NULL;
     *way = web_late = 0;
+    if (web_jf) {                                            /* 1.2.13 */
+        snprintf(t, sizeof t, "%s/Users/*/Items?Recursive=true&IncludeItemTypes=Movie,Series,Episode,Video,MusicVideo,Audio&StartIndex=0&Limit=%d&SearchTerm=%%s", jf_at, JF_PAGE);
+        *way = 1;
+        return web_search_fill(t, words, url, sizeof url) == 0 ? web_links_of(url, NULL, words, rf, cd, at, cap, next, robot, err, errsz) : 0;
+    }
     web_home(s->url, home, sizeof home);
     if (!own && !web_tmpl[0] && !web_os[0] && !web_same_page(home, s->url)) {   /* (not seen on the pages so far) */
         if (web_fetch(home, NULL, &m, url, sizeof url, rf, err, errsz) != 0) *robot |= !strcmp(err, CIO_CHECK_MSG);
@@ -901,7 +1071,7 @@ static int web_search_site(const Source *s, const char *words, FILE *rf, WebCard
         if (rf) fprintf(rf, "search address: %s\n", url);
         n = web_links_of(url, web_at, words, rf, cd, at, cap, next, robot, err, errsz);
         if (n && web_hits(cd, n, words)) return n;
-        if (strstr(url, "/api/v1/search/") && !err[0]) return n;   /* 1.2.11: (its answer is the site's own) */
+        if ((strstr(url, "/api/v1/search/") || strstr(url, "/api/v1/search?q=")) && !err[0]) return n;   /* 1.2.11: (its answer is the site's own) */
     }
     if (own || *robot || net_cancel || !settings.web_js || !js_web_available()) return n;
     /* 1.2.12: the site's search answered, without the words: its search box gets 15 s; without any answer 30 s (it was 60) */
@@ -1008,6 +1178,16 @@ static int web_pt_video(WebScan *sc, const char *page, const char *referer, FILE
     }
     return ok;
 }
+static int web_mc_video(WebScan *sc, const char *page, const char *referer, FILE *rf)   /* 1.2.13: MediaCMS's, the same way */
+{
+    char api[IPTV_URL_MAX], base[IPTV_URL_MAX], e[160] = "";
+    if (mc_api(page, api, sizeof api) != 2) return 0;
+    Mem m;
+    int ok = web_fetch(api, referer, &m, base, sizeof base, rf, e, sizeof e) == 0 && m.buf && mc_video(m.buf, m.len, api, sc);
+    free(m.buf);
+    if (rf) fprintf(rf, "MediaCMS's video data: %s\n", ok ? "found" : "nothing to play in it");
+    return ok;
+}
 /* 1.2.11: a feed's items: the ones with a file play at once, the others lead to their pages. How many */
 static int web_feed_rows(const Source *s, const char *b, size_t len, const char *base, FILE *rf, ChannelList *out)
 {
@@ -1065,7 +1245,7 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         char h[IPTV_URL_MAX];
         web_home(pu, h, sizeof h);
         if (!strncmp(web_tmpl, h, strlen(h))) direct = web_pt_video(sc, pu, from_page, rf);
-    }
+    } else if (from_page && !force && strstr(web_tmpl, "/api/v1/search?q=")) direct = web_mc_video(sc, pu, from_page, rf);   /* 1.2.13 */
     http_final = base;                                       /* 1.2.1: links are relative to the address that answered */
     http_final_cap = sizeof base;                            /* (archive.org/download/ID -> .../ID/ : its files) */
     http_referer = from_page && from_page[0] ? from_page : NULL;   /* 1.2.8 */
@@ -1094,12 +1274,47 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         plog("web: %s: a feed, %d rows", pu, n);
         return 0;
     }
-    int pt = rc == 0 && !direct && m.buf && !force ? pt_site(m.buf, m.len) : 0;   /* 1.2.11: PeerTube: through its interface, without its scripts */
+    if (rc == 0 && !direct && m.buf && oc_site(m.buf, m.len)) {   /* 1.2.13: Owncast: is the channel on now? */
+        char h[IPTV_URL_MAX], su[IPTV_URL_MAX + 12], sb[IPTV_URL_MAX], e2[160];
+        Mem sm;
+        web_home(base, h, sizeof h);
+        snprintf(su, sizeof su, "%sapi/status", h);
+        int on = web_fetch(su, base, &sm, sb, sizeof sb, rf, e2, sizeof e2) == 0 && sm.buf ? oc_status(sm.buf, sm.len) : -1;
+        free(sm.buf);
+        if (on == 0) {
+            snprintf(err, errsz, "This Owncast channel is not live now");
+            if (rf) fprintf(rf, "an Owncast channel, not live now\n");
+            free(m.buf);
+            free(sc);
+            return -1;
+        }
+        if (on == 1) {
+            snprintf(su, sizeof su, "%shls/stream.m3u8", h);
+            Channel c;
+            WebScan *t = calloc(1, sizeof *t);
+            if (t) web_scan(m.buf, m.len, base, t);
+            memset(&c, 0, sizeof c);
+            snprintf(c.name, sizeof c.name, "%s", t && t->title[0] ? t->title : s->name);
+            snprintf(c.group, sizeof c.group, "%s", s->name);
+            web_with_headers(su, base, c.url, sizeof c.url);
+            c.kind = CH_LIVE;
+            const char *vals[2] = { t ? t->poster : "", t ? t->plot : "" };
+            channel_list_add(out, &c, "pd", vals, 420);
+            snprintf(web_at, sizeof web_at, "%s", base);
+            web_found_one = from_page != NULL;
+            plog("web: %s: Owncast, live", pu);
+            free(t);
+            free(m.buf);
+            free(sc);
+            return 0;
+        }
+    }
+    int pt = rc == 0 && !direct && m.buf && !force ? pt_site(m.buf, m.len) ? 1 : mc_site(m.buf, m.len) ? 2 : 0 : 0;   /* 1.2.11: PeerTube: through its interface, without its scripts (1.2.13: 2 MediaCMS) */
     if (pt) {
         char api[IPTV_URL_MAX], next[IPTV_URL_MAX], at[IPTV_URL_MAX];
-        int k = pt_api(base, api, sizeof api), rob = 0;
-        if (rf) fprintf(rf, "a PeerTube site: %s\n", k ? api : "a page without videos");
-        if (k == 2) direct = web_pt_video(sc, base, base, rf);
+        int k = pt == 1 ? pt_api(base, api, sizeof api) : mc_api(base, api, sizeof api), rob = 0;
+        if (rf) fprintf(rf, "a %s site: %s\n", pt == 1 ? "PeerTube" : "MediaCMS", k ? api : "a page without videos");
+        if (k == 2) direct = pt == 1 ? web_pt_video(sc, base, base, rf) : web_mc_video(sc, base, base, rf);
         WebCard *cd = k == 1 ? malloc(sizeof *cd * WEB_MAX_CARDS) : NULL;
         int n = cd ? web_links_of(api, base, NULL, rf, cd, at, sizeof at, next, &rob, err, errsz) : 0;
         err[0] = 0;
@@ -1107,7 +1322,7 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
             web_learn_search(m.buf, m.len, base);
             web_put(out, s->name, cd, n, NULL, next[0] ? next : NULL, NULL);
             snprintf(web_at, sizeof web_at, "%s", base);
-            plog("web: %s: PeerTube, %d videos", pu, n);
+            plog("web: %s: %s, %d videos", pu, pt == 1 ? "PeerTube" : "MediaCMS", n);
         }
         free(cd);
         if (n) { free(m.buf); free(sc); return 0; }
@@ -1248,11 +1463,30 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         free(hv);
         free(hm.buf);
     }
+    /* 1.2.13: DASH: beside an HLS list or a file it is the same video once more; alone it plays: a film or live, its problems */
+    char dash_no[WEB_MAX_VIDEOS] = {0}, dash_why[128] = "";
+    int other = 0;
+    for (int k = 0; k < sc->n; k++) if (sc->v[k].kind != WV_DASH) other = 1;
+    for (int k = 0; k < sc->n && k < 3 && !other && !net_cancel; k++) {
+        Mem dm = {0};
+        char he[160] = "";
+        http_referer = sc->v[k].page ? sc->frames[sc->v[k].page - 1] : pu;
+        int dr = http_get(sc->v[k].url, NULL, NULL, &dm, he, sizeof he);
+        http_referer = NULL;
+        char *mt = dr == 0 && dash_is_mpd(dm.buf, dm.len) ? malloc(65536) : NULL;
+        if (mt) {
+            if (dash_master(dm.buf, mt, 65536, dash_why, sizeof dash_why) < 0) dash_no[k] = 1;
+            else if (!dash_is_live(dm.buf)) vbits[k] |= WH_VOD;
+        } else if (rf) fprintf(rf, "DASH list %s: %s\n", sc->v[k].url, he[0] ? he : "not one");
+        free(mt);
+        free(dm.buf);
+    }
     const char *why[WEB_MAX_VIDEOS];
     int added = 0, left = 0, playable = 0;
     for (int k = 0; k < sc->n; k++) {
         const WebVideo *v = &sc->v[k];
-        why[k] = v->kind == WV_DASH ? "DASH (.mpd): not played" :
+        why[k] = v->kind == WV_DASH && other ? "DASH: the same as the others" :   /* 1.2.13 */
+                 dash_no[k] ? dash_why :
                  (vbits[k] & WH_DRM) ? "encrypted (DRM)" : ((vbits[k] & WH_AES) && !hlsaes_available()) ? "encrypted (AES)" :   /* (1.2.2: AES-128 plays) */
                  (vbits[k] & WH_HEVC) ? "H.265 only" : NULL;   /* (1.2.2b: fMP4 HLS plays) */
         if (rf) fprintf(rf, "video %d: %s %s: %s\n", k + 1, v->kind == WV_HLS ? "HLS" : v->kind == WV_DASH ? "DASH" : "file", v->url, why[k] ? why[k] : "plays");
@@ -1285,7 +1519,7 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
                      !strcmp(js_ended, "time") ? "The page's scripts took too long (webcheck.txt says more)" :
                      "The page's scripts ran, but no video came out (webcheck.txt says more)");
         } else {
-            const char *w = web_reason(sc, rc == 0 ? "" : herr, all_bits);
+            const char *w = dash_why[0] ? dash_why : web_reason(sc, rc == 0 ? "" : herr, all_bits);
             if (!settings.web_js && js_web_available() && strstr(w, "with JavaScript")) w = "The site makes its video with JavaScript: turn on \"JavaScript on web pages\" in Settings";
             snprintf(err, errsz, "%s", w);
         }
@@ -1396,7 +1630,10 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
     set_stage("Reading the page...");
     http_ua = WEB_UA;                                        /* 1.5.1 */
     http_jar = cio_web_jar();                                /* 1.2.4z: the site's cookies, as a browser */
-    if (!row || w == WEB_OPEN || w == WEB_FIND) r = web_page_videos(s, row ? web_req.url : s->url, row ? before : NULL, row && w == WEB_FIND, rf, out, err, errsz, note, notesz);
+    web_jf = NULL;
+    if (s->type == SRC_JELLYFIN) jf_begin(s);                /* 1.2.13 */
+    if (web_jf && (!row || w == WEB_OPEN || w == WEB_FIND)) { snprintf(web_at, sizeof web_at, "%s", jf_at); r = jf_page(s, row ? web_req.url : NULL, rf, out, err, errsz, note, notesz); }
+    else if (!row || w == WEB_OPEN || w == WEB_FIND) r = web_page_videos(s, row ? web_req.url : s->url, row ? before : NULL, row && w == WEB_FIND, rf, out, err, errsz, note, notesz);
     else r = web_page_links(s, w, before, rf, out, err, errsz, note, notesz);
     if (rf) fclose(rf);
     http_ua = NULL;
@@ -1444,6 +1681,7 @@ static int load_list(const Source *s, ChannelList *out, char *err, size_t errsz,
         return load_mylist_channels(out, err, errsz);
     case SRC_ARCHIVE:                                        /* 1.5 */
         return load_archive(s, out, err, errsz, note, notesz);
+    case SRC_JELLYFIN:                                       /* 1.2.13: its rows work as a web page's */
     case SRC_WEB:
         return load_web(s, out, err, errsz, note, notesz);
     case SRC_M3U_URL:

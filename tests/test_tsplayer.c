@@ -745,6 +745,7 @@ int main(int argc, char **argv)
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "pgs")) goto pgs;       /* 1.2.2b */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "fmp4")) goto fmp4;     /* 1.2.2b */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "pod")) goto pod;       /* 1.2.11 */
+    if (getenv("ONLY") && !strcmp(getenv("ONLY"), "dash")) goto dash;     /* 1.2.13 */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "slots")) goto slots;
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "heaac")) goto heaac;   /* 1.2.5 */
     if (getenv("ONLY") && !strcmp(getenv("ONLY"), "slow")) goto slow;
@@ -1009,6 +1010,41 @@ pod:
             assert(v.r.st.audio_frames >= per * (k & 1 ? 4 : 11) && v.r.st.audio_frames <= per * (k & 1 ? 6 : 13) + 8);
         }
         if (getenv("ONLY") && !strcmp(getenv("ONLY"), "pod")) { printf("pod tests passed\n"); return 0; }
+    }
+dash:
+    {   /* 1.2.13: DASH (and HLS whose sound is fMP4 of its own): a film with its length, a jump; as a channel */
+        static char dir[512], nm[64][40], pth[64][700];
+        snprintf(dir, sizeof dir, "%s", argv[12]);
+        char *sl = strrchr(dir, '/');
+        if (sl) *sl = 0;
+        static const char *const F[] = { "num/m.mpd", "tl/m.mpd", "one/m.mpd", "cmaf/master.m3u8" };
+        for (int k = 0; k < 9; k++) {
+            char sub[8], u[100];
+            const char *f = F[k == 8 ? 1 : k / 2];
+            snprintf(sub, sizeof sub, "%.*s", (int)strcspn(f, "/"), f);
+            int q = 0;
+            mock_http_reset();
+#define DF(...) do { char x_[32]; snprintf(x_, sizeof x_, __VA_ARGS__); snprintf(nm[q], 40, "%s/%s", sub, x_); snprintf(pth[q], 700, "%s/dash/%s/%s", dir, sub, x_); \
+                     if (access(pth[q], R_OK) == 0) { mock_http_map[q][0] = nm[q]; mock_http_map[q][1] = pth[q]; q++; } } while (0)
+            DF("m.mpd"); DF("master.m3u8");
+            for (int i = 0; i < 3; i++) { DF("media_%d.m3u8", i); DF("m-stream%d.mp4", i); DF("init-stream%d.m4s", i); for (int j = 1; j < 9; j++) DF("chunk-stream%d-%05d.m4s", i, j); }
+            if (!q) { printf("dash: %s missing, skipped\n", f); continue; }
+            snprintf(u, sizeof u, "http://example.invalid/%s", f);
+            if (k == 8) {
+                Run r = play(u, 6);
+                printf("dash as a channel: state %d, %d pictures, %u sound frames\n", r.st.state, r.changes, r.st.audio_frames);
+                assert(r.changes > 90 && r.st.audio_frames > 200);
+                mock_http_reset();
+                continue;
+            }
+            VRun v = play_vod_url(u, NULL, k & 1 ? 7000 : 0, 18, 0, 0);
+            vshow(f, &v);
+            mock_http_reset();
+            assert(v.r.st.state == TSP_ENDED && !v.r.st.audio_only && abs(v.dur - 12000) < 300);
+            assert(k & 1 ? v.first_pos >= 5900 && v.first_pos <= 7100 : v.first_pos < 300);
+            assert(v.r.changes >= (k & 1 ? 110 : 280) && v.r.st.audio_frames >= (k & 1 ? 200u : 520u));
+        }
+        if (getenv("ONLY") && !strcmp(getenv("ONLY"), "dash")) { printf("dash tests passed\n"); return 0; }
     }
 pgs:
     {   /* 1.2.2b: picture subtitles (PGS) in MKV: where and when they are, their colours */

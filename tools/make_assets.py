@@ -123,29 +123,6 @@ def startup(w, h):
     return img.convert("RGB")
 
 
-def livearea_bg(w, h):
-    """LiveArea page: the system puts the Start gate in the middle, so the middle stays calm
-    (glow and scan lines only) and the name sits in the top-left corner."""
-    img = Image.new("RGB", (w, h), (10, 12, 20))
-    glow = Image.new("RGB", (w, h), (10, 12, 20))
-    gd = ImageDraw.Draw(glow)
-    gd.ellipse([w * 0.10, h * 0.10, w * 0.90, h * 1.20], fill=(32, 42, 92))
-    gd.ellipse([w * 0.62, -h * 0.30, w * 1.20, h * 0.40], fill=(70, 50, 140))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=w // 8))
-    img = Image.blend(img, glow, 0.92).convert("RGBA")
-    lines = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(lines)
-    for y in range(0, h, 4):
-        ld.line([(0, y), (w, y)], fill=(255, 255, 255, 7))
-    img.alpha_composite(lines)
-    lg = logo(64)
-    img.alpha_composite(lg, (34, 30))
-    d = ImageDraw.Draw(img)
-    d.text((112, 32), "Vita IPTV", font=ImageFont.truetype(BOLD, 34), fill=(240, 242, 250))
-    d.text((113, 74), "Live TV and radio", font=ImageFont.truetype(REG, 17), fill=(150, 160, 192))
-    return img.convert("RGB")
-
-
 def waiting(w, h):
     """Background behind the loading screens: a soft glow, the logo above the message box and the name below."""
     img = Image.new("RGB", (w, h), (10, 12, 20))
@@ -176,7 +153,7 @@ def save_palette(img, path):
 
 def main(version=""):
     save_palette(bubble(128), os.path.join(ROOT, "sce_sys", "icon0.png"))
-    save_palette(livearea_bg(840, 500), os.path.join(ROOT, "sce_sys", "livearea", "contents", "bg.png"))
+    # 1.2.13: the LiveArea picture (bg.png) is drawn from tools/livearea_bg.svg (840x500, then 256 colours without transparency)
     save_palette(startup(280, 158), os.path.join(ROOT, "sce_sys", "livearea", "contents", "startup.png"))
     with open(os.path.join(ROOT, "sce_sys", "livearea", "contents", "template.xml"), "w") as f:
         f.write('<?xml version="1.0" encoding="utf-8"?>\n'

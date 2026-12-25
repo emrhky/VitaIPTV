@@ -97,7 +97,7 @@ MCF, MLIB = mbedtls_pc.build()
 src = open(f"{ROOT}/src/app/loading.c", encoding="utf-8").read()
 a, b = src.index("/* ---- 1.2.8: a web page's links as a list"), src.index("/* 1.5: an archive film opened")
 open(f"{T}/loadweb_part.h", "w").write(src[a:b])
-cc(f"gcc {SAN} {MCF} -DHAVE_TLS -DWEB_JS_MS=15000 -DPT_INDEX='\"localhost\"' -I{T} -I{Q} -I{ROOT}/src {ROOT}/tests/test_loadweb.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/jsweb.c {ROOT}/src/websrc.c {ROOT}/src/iptv.c {ROOT}/src/srt.c {QO} {MLIB} -lm -lpthread -o {T}/lw")
+cc(f"gcc {SAN} {MCF} -DHAVE_TLS -DWEB_JS_MS=15000 -DJF_FILE='\"{T}/jf.txt\"' -DPT_INDEX='\"localhost\"' -I{T} -I{Q} -I{ROOT}/src {ROOT}/tests/test_loadweb.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/dash.c {ROOT}/src/jsweb.c {ROOT}/src/websrc.c {ROOT}/src/iptv.c {ROOT}/src/srt.c {QO} {MLIB} -lm -lpthread -o {T}/lw")
 LOG = []
 import time
 ROBFEED = [1]
@@ -107,6 +107,63 @@ FEED = """<?xml version="1.0"?>\n<rss xmlns:itunes="x"><channel><title>Yayin</ti
 PT_HEAD = '<title>PT</title><meta property="og:platform" content="PeerTube"/>' + "<script>1</script>" * 5 + "<script src=/app.js></script>"
 INDEX = [1]
 def pt_items(a, b): return [{"id": i, "uuid": f"u{i}", "shortUUID": f"a{i}", "name": f"Film {i}", "duration": 65, "isLive": False, "thumbnailPath": f"/t/{i}.jpg", "channel": {"name": "k", "id": 3}} for i in range(a, b)]
+MPD1 = """<MPD type='static' mediaPresentationDuration='PT8S'><Period><AdaptationSet mimeType='video/mp4'>%s<SegmentTemplate duration='2' media='$Number$.m4s' initialization='i'/><Representation id='1' codecs='%s' width='640' height='360' bandwidth='1'/></AdaptationSet></Period></MPD>"""
+OC_ON = [1]
+class M13(BaseHTTPRequestHandler):                           # 1.2.13: MediaCMS, Owncast, DASH pages, Jellyfin (by the path or Host)
+    protocol_version = "HTTP/1.1"
+    TOK = [0]
+    def log_message(self, *a): pass
+    def out(self, b, code=200):
+        b = b.encode() if isinstance(b, str) else b
+        self.send_response(code); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_POST(self):
+        b = self.rfile.read(int(self.headers.get("Content-Length", 0))); LOG.append(("POST", self.path, b.decode(), dict(self.headers)))
+        if self.path != "/jf/Users/AuthenticateByName": return self.out("no", 405)
+        j = json.loads(b)
+        if j != {"Username": 'ali "x"', "Pw": "gizli\\1"} or 'Client="Vita IPTV"' not in self.headers.get("Authorization", ""): return self.out("no", 401)
+        M13.TOK[0] += 1
+        self.out(json.dumps({"User": {"Name": "ali", "Id": "uid1"}, "SessionInfo": {"Id": "s"}, "AccessToken": f"tok{M13.TOK[0]}"}))
+    def do_GET(self):
+        p = self.path; h = f"http://{self.headers['Host']}"
+        LOG.append(("GET", p, "", dict(self.headers)))
+        if p.startswith("/jf/"): return self.jf(p[3:])
+        item = lambda i, t="video": {"title": f"Clip {i}", "url": f"{h}/view?m=t{i}", "duration": 61, "thumbnail_url": f"/th/{i}.jpg", "media_type": t, "friendly_token": f"t{i}", "user": "u"}
+        if p == "/api/v1/media?show=latest": self.out(json.dumps({"count": 5, "next": f"{h}/api/v1/media?page=2&show=latest", "previous": None, "results": [item(1), item(2, "image"), item(3)]}))
+        elif p == "/api/v1/media?page=2&show=latest": self.out(json.dumps({"count": 5, "next": None, "previous": "x", "results": [item(4)]}))
+        elif p == "/api/v1/search?q=clip": self.out(json.dumps({"count": 1, "next": None, "results": [item(3)]}))
+        elif p == "/api/v1/media/t1": self.out(json.dumps(dict(item(1), hls_info={"master_file": "/media/hls/x/master.m3u8", "720_playlist": "/media/hls/y.m3u8"}, original_media_url="/o.mov", subtitles_info=[{"src": "/s/tr.vtt", "srclang": "tr"}], poster_url="/po.jpg")))
+        elif p == "/api/v1/media/t3": self.out(json.dumps(dict(item(3), hls_info={}, subtitles_info=[], encodings_info={str(y): {"h264": {"url": f"/e/{y}.mp4", "status": "success" if y != 480 else "fail"}, "vp9": {"url": f"/e/{y}.webm"}} for y in (2160, 1080, 720, 480)})))
+        elif p == "/media/hls/x/master.m3u8": self.out("#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n")
+        elif p == "/s/tr.vtt": self.out("WEBVTT\n\n00:00.000 --> 00:02.000\nSelam\n")
+        elif p == "/oc/" : self.out(f"<title>Kanal</title><meta property='og:image' content='/i.png'><meta property=og:video content='{h}/hls/stream.m3u8'><meta property=og:video content='{h}/embed/video'><script src=/app.js></script>")
+        elif p == "/api/status": self.out(json.dumps({"online": bool(OC_ON[0]), "versionNumber": "0.2.3", "streamTitle": "x"}))
+        elif p == "/dash/": self.out("<title>D</title><video><source src='/d/1.mpd' type='application/dash+xml'></video>")
+        elif p == "/dash/drm": self.out("<title>D</title><video><source src='/d/2.mpd' type='application/dash+xml'></video>")
+        elif p == "/dash/both": self.out("<title>D</title><video><source src='/d/1.mpd' type='application/dash+xml'><source src='/v.mp4' type='video/mp4'></video>")
+        elif p == "/d/1.mpd": self.out(MPD1 % ("", "avc1.42c01e"))
+        elif p == "/d/2.mpd": self.out(MPD1 % ("<ContentProtection schemeIdUri='x'/>", "avc1.42c01e"))
+        elif p in ("/", "/view?m=t1", "/latest"): self.out("<title>MC</title><script>var MediaCMS = {}; window.MediaCMS = MediaCMS;</script><script src=/app.js></script>")
+        else: self.out("no", 404)
+    def jf(self, p):
+        p, _, key = p.rpartition("ApiKey="); p = p.rstrip("?&")
+        if key != f"tok{M13.TOK[0]}": return self.out("no", 401)
+        fold = lambda i, n, **k: dict({"Id": i, "Name": n, "IsFolder": True, "ImageTags": {}}, **k)
+        def film(i, n, codec="h264", cont="mkv", ac="ac3", **k):
+            return dict({"Id": i, "Name": n, "IsFolder": False, "MediaType": "Video", "Type": "Movie", "RunTimeTicks": 36610000000, "ImageTags": {"Primary": "a"}, "Overview": "Konu", "Container": cont,
+                         "MediaSources": [{"Id": "ms" + i, "Container": cont, "MediaStreams": [{"Type": "Video", "Codec": codec, "Width": 1920, "Height": 804, "BitDepth": 8, "Profile": "High", "Index": 0},
+                         {"Type": "Audio", "Codec": ac, "Index": 1}, {"Type": "Subtitle", "Codec": "subrip", "Index": 2, "IsExternal": True, "IsTextSubtitleStream": True, "Language": "tur"},
+                         {"Type": "Subtitle", "Codec": "subrip", "Index": 3, "IsExternal": False, "IsTextSubtitleStream": True, "Language": "eng"}]}]}, **k)
+        L = lambda *a, n=None: self.out(json.dumps({"Items": a, "TotalRecordCount": n or len(a), "StartIndex": 0}))
+        if p == "/Users/uid1/Views": L(fold("lib1", "Filmler", CollectionType="movies"), fold("tv", "TV", CollectionType="livetv"), fold("lib2", "Diziler", CollectionType="tvshows"))
+        elif p.startswith("/Users/uid1/Items?ParentId=lib1&") and "StartIndex=0&" in p: L(film("f1", "Film A", ProductionYear=1999), film("f2", "Film B", "hevc"), n=3)
+        elif p.startswith("/Users/uid1/Items?ParentId=lib1&") and "StartIndex=2&" in p: L(film("f3", "Film C"), n=3)
+        elif p.startswith("/Users/uid1/Items?ParentId=lib2&"): L(film("e1", "Pilot", Type="Episode", IndexNumber=2, ParentIndexNumber=1, SeriesName="Dizi"))
+        elif p.startswith("/Users/uid1/Items?Recursive=true") and p.endswith("SearchTerm=film%20b"): L(film("f2", "Film B", "hevc"))
+        elif p.startswith("/Users/uid1/Items?Recursive=true"): L()
+        elif p == "/Users/uid1/Items/f1": self.out(json.dumps(film("f1", "Film A")))
+        elif p == "/Users/uid1/Items/f2": self.out(json.dumps(film("f2", "Film B", "hevc")))
+        elif "/Subtitles/" in p: self.out("1\n00:00:01,000 --> 00:00:02,000\nSelam\n")
+        else: self.out("no", 404)
 class PT(BaseHTTPRequestHandler):                            # a PeerTube site
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -313,6 +370,47 @@ check("the search over all PeerTube sites: the newest; a row plays from its own 
 INDEX[0] = 0
 c, it, a, lg = site("s=deniz", js="1", path="/")
 check("... without a list: its search row alone, the search works", c == 0 and len(it[0]) == 1 and it[0][0].endswith("web-search:") and len(it[1]) == 3, a)
+# ---- 1.2.13 ----
+msrv = ThreadingHTTPServer(("127.0.0.1", 0), M13)
+threading.Thread(target=msrv.serve_forever, daemon=True).start()
+B = f"http://127.0.0.1:{msrv.server_port}"
+c, it, a, lg = site(1, "o", 2, js="1", path="/")
+check("MediaCMS: its list without scripts; a video as HLS with subtitles; one as its best file up to 720p", c == 0 and it[0][1] == f"Clip 1 \u00b7 1:01 | web:{B}/view?m=t1 | poster {B}/th/1.jpg" and len(it[0]) == 4 and it[0][3].startswith("Next page")
+      and it[1][0].startswith(f"Clip 1 | {B}/media/hls/x/master.m3u8|") and "SUBS tur 1 for it" in a and it[3][0].startswith(f"Clip 3 | {B}/e/720.mp4|") and "/app.js" not in lg, a)
+c, it, a, lg = site(3, "s=clip", js="1", path="/")
+check("MediaCMS: the next part, the search", c == 0 and [x.split(" ")[1] for x in it[1][1:]] == ["1", "3", "4"] and it[2][1].startswith("Clip 3") and len(it[2]) == 2, a)
+c, it, a, lg = site(js="1", path="/view?m=t1")
+check("MediaCMS: a video's page", c == 0 and "/media/hls/x/master.m3u8|" in it[0][0], a)
+c, it, a, lg = site(js="1", path="/oc/")
+check("Owncast: on: the channel", c == 0 and len(it[0]) == 1 and it[0][0].startswith(f"Kanal | {B}/hls/stream.m3u8|") and "FILM 0" not in a, a)
+OC_ON[0] = 0
+c, it, a, lg = site(js="1", path="/oc/")
+check("Owncast: off: said", c == 0 and "This Owncast channel is not live now" in a and "/app.js" not in lg, a)
+c, it, a, lg = site(js="1", path="/dash/")
+check("DASH: a film to play", c == 0 and it[0][0].startswith(f"D | {B}/d/1.mpd|") and "FILM 0" in a, a)
+c, it, a, lg = site(js="0", path="/dash/drm")
+check("DASH with DRM: said", c == 0 and "RESULT -1 The video is protected (DRM)" in a, a)
+c, it, a, lg = site(js="0", path="/dash/both")
+check("DASH beside a file: the file", c == 0 and len(it[0]) == 1 and "/v.mp4|" in it[0][0], a)
+JF = f"{T}/jf.txt"
+if os.path.exists(JF): os.remove(JF)
+os.environ["JF"] = 'ali "x"|gizli\\1'
+c, it, a, lg = site(2, 1, "o", 2, "o", 3, js="1", path="/jf/web/index.html#/home")
+U = f"{B}/jf/Users/uid1/Items"
+check("Jellyfin: the libraries, a folder, a film as it is, a film converted, the next part", c == 0 and [x.split(" | ")[0] for x in it[0]] == ["Search the site", "Continue watching", "Filmler", "Diziler"]
+      and it[1][1] == f"Film A (1999) \u00b7 1:01:01 | web:{U}/f1 | poster {B}/jf/Items/f1/Images/Primary?maxHeight=360&quality=80&format=Jpg"
+      and it[2][0].startswith(f"Film A | {B}/jf/Videos/f1/stream?static=true&MediaSourceId=msf1&ApiKey=tok1 |") and "SUBS tur 1 for it" in a and a.count("SUBS") >= 3 and "SUBS eng 1" in a
+      and it[4][0].startswith(f"Film B | {B}/jf/Videos/f2/master.m3u8?MediaSourceId=msf2&VideoCodec=h264") and "converts this one (hevc)" in a and it[6][3].startswith("Film C") and "FILM 0" in a, a)
+check("Jellyfin: the key is in no row and not in the report", "ApiKey" not in "".join(it[0] + it[1] + it[6]) and all("ApiKey" not in x for x in a.split("\n") if x.startswith((" ", "page", "http"))), a)
+c, it, a, lg = site(3, "s=film b", "s=yok", js="1", path="/jf")
+check("Jellyfin: the kept key (no second login), a series' episode, the search", c == 0 and not any("AuthenticateByName" in x for x in lg) and it[1][1].startswith("S01E02 Pilot") and it[2][1].startswith("Film B") and "Nothing found" in a, a)
+M13.TOK[0] = 5
+c, it, a, lg = site(js="1", path="/jf")
+check("Jellyfin: the key is not good any more: in again", c == 0 and len(it[0]) == 4 and "tok6" in open(JF).read() and open(JF).read().count("\n") == 1, a)
+os.environ["JF"] = "ali|x"
+c, it, a, lg = site(js="1", path="/jf")
+check("Jellyfin: a wrong password: said", c == 0 and "Jellyfin: wrong username or password" in a and sum("Authenticate" in x for x in lg) == 1, a)
+del os.environ["JF"]
 B = B0
 c, it, a, lg = site(1, js="1", path="/rob/")
 check("a robot test: the site's open feed", c == 0 and it[0][0].startswith("Bölüm 1") and "open feed is listed" in a and lg.count("/rob/") == 1, a)

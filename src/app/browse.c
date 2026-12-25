@@ -60,6 +60,7 @@ static void src_row(int i, ScrRow *r, void *ctx)
     case SRC_M3U_URL:  r->badge = "M3U";    r->badge_col = RGBA8(33, 120, 235, 255); break;
     case SRC_M3U_FILE: r->badge = "FILE";   r->badge_col = RGBA8(222, 128, 30, 255); break;
     case SRC_ARCHIVE:  r->badge = "ARCHIVE"; r->badge_col = RGBA8(60, 150, 160, 255); break;   /* 1.5 */
+    case SRC_JELLYFIN: r->badge = "JELLYFIN"; r->badge_col = RGBA8(120, 90, 210, 255); break;   /* 1.2.13 */
     case SRC_WEB:      r->badge = "WEB";    r->badge_col = RGBA8(190, 90, 200, 255); break;
     default:
         if (!strncmp(s->name, "[Local] ", 8)) { r->badge = "LOCAL"; r->badge_col = RGBA8(96, 104, 132, 255); r->name = s->name + 8; }
@@ -172,7 +173,7 @@ static void draw_channels(void)
     d.nhints = searching ? NH(HS) : focus == 0 ? (vod ? NH(HLV) : NH(HL)) : nhr;
     d.status = foot_line(&d.status_err);                     /* 1.5.2: a note, else the download going on */
     static ScrVodCard card;                                  /* 0.8.0: films / series: the chosen one's card beside the list */
-    int src_films = !vod && cur_src >= 0 && cur_src < nsources && (sources[cur_src].type == SRC_ARCHIVE || sources[cur_src].type == SRC_WEB);
+    int src_films = !vod && cur_src >= 0 && cur_src < nsources && (sources[cur_src].type == SRC_ARCHIVE || sources[cur_src].type == SRC_WEB || sources[cur_src].type == SRC_JELLYFIN);
     if (src_films && (focus == 1 || searching) && nvis && sel < nvis && !fav_moving && strncmp(chans.items[vis[sel]].url, "ia-more:", 8) &&
         (!web_row(&chans.items[vis[sel]]) || channel_extra(&chans, &chans.items[vis[sel]], CX_POSTER))) {   /* 1.5 (1.2.8: a page's row: with a picture) */
         vod_card_of(&chans, &chans.items[vis[sel]], &card, 0);

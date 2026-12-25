@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.13 (test)
+- **DASH (.mpd)** plays, as a link, in an M3U list and in a web page: films with jumps, and live. H.264 video, AAC sound,
+  without DRM; it cannot be downloaded.
+- **HLS with its sound in a list of its own as fMP4** (CMAF) plays with sound.
+- **Jellyfin**: a new playlist type for your own media server: libraries, series, *Continue watching*, search, subtitles.
+  What the Vita cannot decode the server converts.
+- **MediaCMS sites** as a *Web page* playlist: the list, *Next page*, search, a video with its subtitles, without scripts.
+- **Owncast** as a *Web page* playlist: the channel when it is live; says so when it is not.
+- A film with several picture sizes starts with a smaller one when that server was just too slow for the bigger one.
+- **New LiveArea picture**: the logo and the name are under the Start button now, not behind the icons.
+
 ## 1.2.12 (test)
 - **PeerTube's search over all its sites** (Sepia Search) works as a *Web page* playlist: *Search the site* searches them
   all, and a result plays from its own site.
