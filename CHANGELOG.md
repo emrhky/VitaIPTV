@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.15 (test)
+- **16 MB more memory** for the app: tables in FFmpeg that no sound here uses are gone (the sound is the same). Heavy web
+  pages have more room.
+- **Web pages, JavaScript:** the scripts' files are fetched while earlier ones run and kept for the site's next page: less
+  waiting. Players of TV sites that wait for an advert library go on with their video. A playlist a page makes itself, an
+  address passed in a message and a player written inside the page are found.
+- **Web pages, without JavaScript:** more ways of writing a player's address are understood (players loaded on scrolling,
+  AMP pages, `embedUrl`, addresses in quoted or encoded data).
+- A page whose player is YouTube's says so without running it.
+
+## 1.2.14 (test)
+- **Open an address**, a new row of the playlists screen: any page, video, channel or playlist by its address, without
+  making a playlist of it. The app finds out what it is.
+- **The last opened addresses and bookmarks**, also *Select > Bookmark* in a web page's list.
+- **Home network (DLNA)**: the videos a modem with a USB disk, a NAS or a TV box shares, folder by folder.
+- **NASA's video library and media.ccc.de** are listed and searched through their open interfaces.
+- **A site that wants a robot test**: another address and the bookmarks are offered at once.
+- **Address boxes start with `https://`**; a server without https is noticed when a playlist is saved and `http://` is used.
+
 ## 1.2.13 (test)
 - **DASH (.mpd)** plays, as a link, in an M3U list and in a web page: films with jumps, and live. H.264 video, AAC sound,
   without DRM; it cannot be downloaded.

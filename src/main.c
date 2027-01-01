@@ -50,6 +50,8 @@
 #include "avpref.h"
 #include "dl.h"
 #include "websrc.h"
+#include "addr.h"                       /* 1.2.14 */
+#include "dlna.h"
 #include "hlsaes.h"                     /* 1.2.2 */
 #include "jsweb.h"                      /* 1.2.7 */
 #include "syscookie.h"                  /* 1.2.6 */
@@ -59,7 +61,10 @@
 #include <psp2/rtc.h>
 
 #define NET_POOL_SIZE (4 * 1024 * 1024)
-int _newlib_heap_size_user = 96 * 1024 * 1024;
+#ifndef APP_HEAP_MB
+#define APP_HEAP_MB 112
+#endif
+int _newlib_heap_size_user = APP_HEAP_MB * 1024 * 1024;   /* 1.2.15: 96 -> 112: what FFmpeg's unused sound tables took (tools/ffmpeg-7.1-vita-tx.patch) */
 
 /* Build fix: vita-elf-create puts about 4 KB of import tables right after the code. When the code happens to
  * end just before the next 64 KB boundary, where the data segment starts, there is no room and the build
@@ -212,6 +217,13 @@ static int dl_open;
 static int dln;                             /* (1.3.1: the Downloads row is there while this is > 0) */
 static int dev_open;                        /* 1.3.1: "Videos on the Vita" open (over the playlists) */
 static void draw_device(void);
+static int adr_open, adr_film;              /* 1.2.14: "Open an address" is open; what it opened is a film (its first bytes) */
+static int rob_menu, rob_sel;               /* 1.2.14: a page wants a robot test: other ways offered */
+static void draw_address(void);
+static const char *adr_home_line(char *b, size_t cap);
+static void adr_go(const char *url, const char *name);
+static void adr_renamed(const char *b);
+static char src_check[IPTV_URL_MAX];        /* a playlist saved with https://: does its server have it? (address.c) */
 static void dev_input(unsigned p);
 static void dev_open_screen(void);
 static void storage_open(void);                     /* 1.2.3: Settings > Storage (app/storage.c) */
@@ -547,6 +559,8 @@ static int read_file(const char *path, Mem *m)
 #include "app/downloads.c"
 
 #include "app/device.c"
+
+#include "app/address.c"
 /* 1.2.3: Settings > Storage */
 #include "app/storage.c"
 
@@ -821,6 +835,12 @@ int main(void)
     plog("https: %s", cio_available() ? "built-in TLS (mbedTLS)" : "system only (built without TLS)");
 #ifdef FFMPEG_BUILD_FLAGS
     plog("ffmpeg: %s", FFMPEG_BUILD_FLAGS);                  /* 1.2.3: NEON code, threads (software video's speed) */
+    {                                                        /* 1.2.15: the memory at the start, before anything plays */
+        SceKernelFreeMemorySizeInfo fm;
+        memset(&fm, 0, sizeof fm);
+        fm.size = sizeof fm;
+        if (sceKernelGetFreeMemorySize(&fm) >= 0) plog("memory: heap %d MB; free outside it: %u MB, CDRAM %u MB, contiguous %u MB", APP_HEAP_MB, (unsigned)fm.size_user >> 20, (unsigned)fm.size_cdram >> 20, (unsigned)fm.size_phycont >> 20);
+    }
 #endif
     channel_list_init(&chans);
     load_favorites();                                        /* (before the playlists: they are sorted by it) */
@@ -846,7 +866,7 @@ int main(void)
         unsigned p = read_pressed();
         {   /* the left stick up / down moves like the d-pad everywhere but over the playing picture itself (1.2: the
              * channel screen too, the list that has the highlight; the right stick does nothing) */
-            int menus = form_kind != FORM_NONE || menu_open || quit_ask || src_ask || section_menu ||
+            int menus = form_kind != FORM_NONE || menu_open || quit_ask || src_ask || section_menu || rob_menu ||
                         (state == ST_CHANNELS && resume_ask) || (state == ST_PLAYING && res_menu);
             int over_picture = state == ST_PLAYING && !menus && !guide_open && !cg_open;
             if (lstick_ud && !over_picture) { p |= lstick_ud > 0 ? SCE_CTRL_DOWN : SCE_CTRL_UP; lstick_ud = 0; }
@@ -875,6 +895,8 @@ int main(void)
             }
             p = 0;
         }
+        if (adr_url[0] && !job_active && !ime_active) { section_menu = adr_open_now(); section_sel = 0; p = 0; }   /* 1.2.14 */
+        if (src_check[0] && form_kind == FORM_NONE && !job_active) { src_check_now(); p = 0; }
         if (server_test_pending) {                           /* 0.5.0: "Test server" too (it draws its own "busy" frame) */
             server_test_pending = 0;
             test_server();
@@ -943,7 +965,12 @@ int main(void)
             vita2d_swap_buffers();
             continue;
         }
-        if (form_kind != FORM_NONE && confirm_clear_recent) {   /* 0.5.0: "Clear recently watched?" over the settings */
+        if (rob_menu) {                                      /* 1.2.14 */
+            rob_input(p);
+            draw_current();
+            if (rob_menu) rob_draw();
+        }
+        else if (form_kind != FORM_NONE && confirm_clear_recent) {   /* 0.5.0: "Clear recently watched?" over the settings */
             if (p & SCE_CTRL_CROSS) {
                 confirm_clear_recent = 0;
                 int n = clear_recent();
@@ -1013,19 +1040,19 @@ int main(void)
             /* 1.1: by the screen: the playlists: add, reorder, reload, settings, quit; the channels: reorder (favourites,
              * My List), Add to / Remove from My List, settings, quit (About is in the settings) */
             enum { MI_EDIT, MI_MY, MI_ADD, MI_SORT, MI_RELOAD, MI_SETTINGS, MI_QUIT, MI_DL, MI_DL_SEASON, MI_DL_STOPALL, MI_DL_GOALL, MI_DL_BLACK,
-                   MI_IA_ORDER, MI_IA_ALL, MI_IA_CLEAR, MI_DL_FIRST, MI_DL_UP, MI_DL_LAST, MI_DL_DELW_SERIES, MI_DL_DELW_ALL };
-            int acts[12], mn = 0;
-            const char *labels[12];
+                   MI_IA_ORDER, MI_IA_ALL, MI_IA_CLEAR, MI_DL_FIRST, MI_DL_UP, MI_DL_LAST, MI_DL_DELW_SERIES, MI_DL_DELW_ALL, MI_MARK, MI_ADR_CLEAR };
+            int acts[16], mn = 0;
+            const char *labels[16];
             /* 1.3: a film or an episode chosen (not a file here): Download (an episode: also its season) */
             int dl_ci = state == ST_CHANNELS && (focus == 1 || in_episodes || search_fold[0]) && nvis > 0 && sel < nvis &&
                         chans.items[vis[sel]].kind == CH_FILM && !iptv_is_local_path(chans.items[vis[sel]].url) &&
                         strncmp(chans.items[vis[sel]].url, "ia-more:", 8) ? vis[sel] : -1;
             int ek = state == ST_CHANNELS ? edit_possible() : 0;
             int my_ci = state == ST_CHANNELS && section == SEC_LIVE && !in_episodes && focus == 1 && nvis > 0 && sel < nvis &&
-                        chans.items[vis[sel]].kind == CH_LIVE && cur_src >= 0 && cur_src < nsources && sources[cur_src].type != SRC_STREAM &&
+                        chans.items[vis[sel]].kind == CH_LIVE && cur_src >= 0 && cur_src < nsources && sources[cur_src].type != SRC_STREAM && !sources[cur_src].addr &&
                         !web_row(&chans.items[vis[sel]]) ? vis[sel] : -1;
             /* 1.3.1: a single film link on the home screen: Download */
-            int dl_si = state == ST_SOURCES && !dl_open && !dev_open && nsources && sources[src_at(sel)].type == SRC_STREAM && !sources[src_at(sel)].auto_added &&
+            int dl_si = state == ST_SOURCES && !dl_open && !dev_open && !adr_open && nsources && sources[src_at(sel)].type == SRC_STREAM && !sources[src_at(sel)].auto_added &&
                         iptv_is_film_url(sources[src_at(sel)].url) && !iptv_is_local_path(sources[src_at(sel)].url) ? src_at(sel) : -1;
             if (state == ST_SOURCES && dl_open) {             /* 1.3.2: the Downloads screen's menu */
                 if (dl_active()) { acts[mn] = MI_DL_STOPALL; labels[mn++] = T("Stop all downloads"); }
@@ -1041,6 +1068,8 @@ int main(void)
                 if (dl_watched_count(-1) > 0) { acts[mn] = MI_DL_DELW_ALL; labels[mn++] = T("Delete all watched downloads"); }
             } else if (state == ST_SOURCES && dev_open) {
                 /* (1.3.2: Videos on the Vita: settings, quit) */
+            } else if (state == ST_SOURCES && adr_open) {    /* 1.2.14 */
+                if (adr_book && adr_book->nrecent) { acts[mn] = MI_ADR_CLEAR; labels[mn++] = T("Clear the last opened addresses"); }
             } else if (state == ST_SOURCES) {
                 if (dl_si >= 0) { acts[mn] = MI_DL; labels[mn++] = T("Download"); }
                 acts[mn] = MI_ADD; labels[mn++] = T("Add playlist");
@@ -1061,6 +1090,7 @@ int main(void)
                     acts[mn] = MI_IA_ALL; labels[mn++] = T("Search the whole archive");
                     if (ia_words[0]) { acts[mn] = MI_IA_CLEAR; labels[mn++] = T("Show the whole list"); }
                 }
+                if (adr_can_mark()) { acts[mn] = MI_MARK; labels[mn++] = T("Bookmark"); }   /* 1.2.14 */
                 if (dl_ci >= 0) {
                     acts[mn] = MI_DL; labels[mn++] = T("Download");
                     if (in_episodes && nvis > 1) { acts[mn] = MI_DL_SEASON; labels[mn++] = T(nseasons > 1 ? "Download this season" : "Download every episode"); }
@@ -1149,6 +1179,8 @@ int main(void)
                     break;
                 }
                 case MI_ADD: open_source_form(-1); break;
+                case MI_MARK: adr_mark_row(); break;         /* 1.2.14 */
+                case MI_ADR_CLEAR: adr_book->nrecent = 0; if (adr_tab == ADR_RECENT) adr_focus = 0; if (adr_save()) set_status(0, "Cleared", NULL); break;
                 case MI_SORT: src_sort_begin(); break;
                 case MI_RELOAD: load_favorites(); load_mylist(); load_sources(); load_settings(); touch_apply(); search_copy_clear(); api_copies_clear(); break;
                 case MI_SETTINGS: open_settings_form(); break;
@@ -1180,9 +1212,10 @@ int main(void)
             else draw_current();
         }
         else if (state == ST_SOURCES) {
-            if ((dl_open || dev_open) && (p & SCE_CTRL_SELECT) && !dl_ask && !dev_ask) { menu_open = 1; menu_sel = 0; }   /* 1.3.2 */
+            if ((dl_open || dev_open || adr_open) && (p & SCE_CTRL_SELECT) && !dl_ask && !dev_ask && !adr_ask && !section_menu) { menu_open = 1; menu_sel = 0; }   /* 1.3.2 */
             else if (dl_open) dl_input(p);                   /* 1.3: the downloads */
             else if (dev_open) dev_input(p);                 /* 1.3.1: Videos on the Vita */
+            else if (adr_open && !section_menu) adr_input(p);   /* 1.2.14 */
             else if (src_sorting) src_sort_input(p);         /* 1.1: Select > Reorder playlists */
             else if (quit_ask) {                             /* 1.1: "Quit Vita IPTV?" */
                 if (p & SCE_CTRL_CROSS) { quit_ask = 0; quit = 1; }
@@ -1204,46 +1237,15 @@ int main(void)
                     if (sources[src_at(sel)].type == SRC_MYLIST) set_status(0, "My List: Select > Add to My List on a channel; Select > Remove from My List in it", NULL);
                     else if (sources[src_at(sel)].type == SRC_DOWNLOADS) set_status(0, "Downloads: open it (X); Triangle in it deletes", NULL);   /* 1.3 */
                     else if (sources[src_at(sel)].type == SRC_DEVICE) set_status(0, "Videos on the Vita: open it (X) and choose a folder", NULL);   /* 1.3.1 */
+                    else if (sources[src_at(sel)].addr) set_status(0, "Open it (X) and type an address", NULL);   /* 1.2.14 */
                     else if (sources[src_at(sel)].auto_added) set_status(0, "This entry is a file in ux0:data/VitaIPTV (delete or rename it there)", NULL);
                     else open_source_form(src_at(sel));
                 }
-                if ((p & SCE_CTRL_CROSS) && nsources && sources[src_at(sel)].type == SRC_DOWNLOADS) dl_open_screen();   /* 1.3 */
+                if ((p & SCE_CTRL_CROSS) && nsources && sources[src_at(sel)].addr) adr_open_screen(-1);   /* 1.2.14 */
+                else if ((p & SCE_CTRL_CROSS) && nsources && sources[src_at(sel)].type == SRC_DOWNLOADS) dl_open_screen();   /* 1.3 */
                 else if ((p & SCE_CTRL_CROSS) && nsources && sources[src_at(sel)].type == SRC_DEVICE) dev_open_screen();   /* 1.3.1 */
                 else if ((p & SCE_CTRL_CROSS) && nsources) {
-                    const Source *s = &sources[src_at(sel)];
-                    cur_src = src_at(sel);
-                    search_q[0] = search_fold[0] = 0;
-                    if (s->type == SRC_STREAM) {
-                        section = SEC_LIVE;
-                        in_episodes = 0;
-                        channel_list_free(&chans);
-                        channel_list_init(&chans);
-                        chans.items = malloc(sizeof(Channel));
-                        if (chans.items) {
-                            memset(chans.items, 0, sizeof(Channel));
-                            snprintf(chans.items[0].name, IPTV_NAME_MAX, "%s", s->name);
-                            if (url_join_headers(s->url, s->user, s->pass, chans.items[0].url, IPTV_URL_MAX) < 0)   /* Referer / User-Agent */
-                                plog("list: the link is too long for its User-Agent/Referer (it plays without them)");
-                            if (iptv_is_film_url(s->url)) chans.items[0].kind = CH_FILM;
-                            chans.count = chans.cap = 1;
-                            fav_rank_n = nfav_ch = 0;
-                            free(vis);
-                            vis = malloc(sizeof(int));
-                            vis[0] = 0;
-                            nvis = 1;
-                            return_state = ST_SOURCES;
-                            state = ST_PLAYING;
-                            if (chans.items[0].kind == CH_FILM) {   /* a film link: go on where it was left */
-                                int k = resume_find(resume, nresume, s->url);
-                                film_start_ms = k >= 0 && resume_worth(resume[k].pos_ms, resume[k].dur_ms) ? resume_back(resume[k].pos_ms) : 0;
-                            }
-                            play_channel(0);
-                        }
-                    } else if (s->type == SRC_XTREAM) {
-                        section_menu = 1;                    /* live TV, films or series */
-                    } else {
-                        load_start(s);
-                    }
+                    if (src_open(src_at(sel))) section_menu = 1;   /* (1.2.14: in app/address.c) Xtream: live TV, films or series */
                 }
             }
             if (form_kind != FORM_NONE) draw_form();
@@ -1529,7 +1531,7 @@ int main(void)
                     }
                     if (return_state == ST_CHANNELS && section == SEC_LIVE && !in_episodes && play_vis >= 0 && play_vis < nvis &&
                         chans.items[vis[play_vis]].kind == CH_LIVE && cur_src >= 0 && cur_src < nsources &&
-                        sources[cur_src].type != SRC_STREAM && sources[cur_src].type != SRC_MYLIST) {   /* 1.1 */
+                        sources[cur_src].type != SRC_STREAM && !sources[cur_src].addr && sources[cur_src].type != SRC_MYLIST) {   /* 1.1 */
                         snprintf(names[n], sizeof names[n], "%s", T(in_mylist(vis[play_vis]) ? "Remove from My List" : "Add to My List"));
                         MENU_ADD(MA_MYLIST, 0, 0);
                     }

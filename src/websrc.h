@@ -129,6 +129,17 @@ typedef struct { char url[IPTV_URL_MAX], title[IPTV_NAME_MAX], img[IPTV_URL_MAX]
 int  web_is_feed(const char *b, size_t len);
 int  web_feed(const char *xml, size_t len, const char *base, WebFeedItem *out, int max, char *title, size_t tcap);   /* how many */
 int  web_feed_link(const char *html, size_t len, const char *base, char *out, size_t cap);   /* 1 = the page names one */
+/* 1.2.14: open archives with an interface of their own, when the user writes their address: the NASA library
+ * (images.nasa.gov) and media.ccc.de; as pt_* (oa_api: 1 a list, 2 a video, 0 neither) */
+enum { OA_NASA = 1, OA_CCC };
+int  oa_site(const char *url);
+int  oa_api(const char *url, char *out, size_t cap);
+int  oa_search(const char *url, char *out, size_t cap);
+int  oa_is_api(const char *url);
+int  oa_list(const char *json, size_t len, const char *url, WebCard *out, int max, char *next, size_t ncap);
+int  oa_video(const char *json, size_t len, const char *url, WebScan *s);
+/* 1.2.15: the scripts a page names (src), in its order, without advert / statistics / robot test ones: to fetch early */
+int  web_scripts(const char *html, size_t len, const char *base, char (*out)[IPTV_URL_MAX], int max);
 /* 1.2.13: MediaCMS (a program many video sites run), as pt_*; Owncast (one live channel) */
 int  mc_site(const char *html, size_t len);
 int  mc_api(const char *url, char *out, size_t cap);

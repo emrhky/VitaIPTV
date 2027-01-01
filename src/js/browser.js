@@ -477,12 +477,36 @@ tag('HTMLSelectElement', 'select', null, { get options() { return this.querySele
 tag('HTMLTemplateElement', 'template', null, { get content() { return this._c || (def(this, '_c', new DocumentFragment()), this._c); }, _cloned(o) { if (o._c) def(this, '_c', o._c.cloneNode(true)); } });
 const ctx2d = new Proxy(function () {}, { get: (t, k) => k === 'measureText' ? () => ({ width: 10 }) : k === 'getImageData' ? (x, y, w, h) => ({ data: new Uint8ClampedArray(4 * (w || 1) * (h || 1)), width: w, height: h }) : k === Symbol.toPrimitive ? () => '' : () => ctx2d, set: () => true });
 tag('HTMLCanvasElement', 'canvas', null, { getContext(t) { return t === '2d' ? ctx2d : null; }, toDataURL() { return 'data:,'; }, toBlob(f) { task(() => f(null)); }, captureStream() { return {}; } });
-const Frm = tag('HTMLIFrameElement', 'iframe frame', null, { _conn() { this._go(); }, _attr(k) { if (k === 'src' && this.isConnected) this._go(); }, _go() { const s = this._a.get('src'); if (s && s !== this._was) { def(this, '_was', s); if (/^(https?:)?\/\/|^[^:]*$/.test(s)) frame(abs(s)); } task(() => this.dispatchEvent(new Event('load'))); }, get contentWindow() { return this._w || (def(this, '_w', Object.assign(new EventTarget(), { postMessage() {}, location: { href: 'about:blank', replace() {} }, document: { open() {}, write() {}, close() {}, body: null, addEventListener() {} } })), this._w); }, get contentDocument() { return null; } }); reflectU(Frm, ['src']); reflect(Frm, ['name', 'allow', 'width', 'height', 'srcdoc', 'referrerPolicy', 'loading']); reflectB(Frm, ['allowFullscreen']);
+const Frm = tag('HTMLIFrameElement', 'iframe frame', null, { _conn() { this._go(); }, _attr(k) { if ((k === 'src' || k === 'srcdoc') && this.isConnected) this._go(); }, _go() { const s = this._a.get('src'); if (s && s !== this._was) { def(this, '_was', s); if (/^(https?:)?\/\/|^[^:]*$/.test(s)) frame(abs(s)); }
+    const d = this._a.get('srcdoc'); if (d && d !== this._wasd && this.parentNode) { def(this, '_wasd', d); const f = new DocumentFragment(); parse(d, f, false); task(() => { if (this.parentNode) this.parentNode.insertBefore(f, this.nextSibling); }); }   /* 1.2.15: a page written in the attribute: as a part of this one */
+    task(() => this.dispatchEvent(new Event('load'))); }, get contentWindow() { return this._w || (def(this, '_w', Object.assign(new EventTarget(), { postMessage(d) { told(d); }, location: { href: 'about:blank', replace() {} }, document: { open() {}, write() {}, close() {}, body: null, addEventListener() {} } })), this._w); }, get contentDocument() { return null; } }); reflectU(Frm, ['src']); reflect(Frm, ['name', 'allow', 'width', 'height', 'srcdoc', 'referrerPolicy', 'loading']); reflectB(Frm, ['allowFullscreen']);
 
 /* the player: what it is given is what we look for */
+/* 1.2.15: a page and its inner player tell each other the address in a message (each runs alone here): what is in it */
+let ntold = 0;
+function told(d) {
+    if (d == null || ntold > 200) return; ntold++;
+    let t; try { t = typeof d === 'string' ? d : JSON.stringify(d); } catch (e) { return; }
+    if (!t || t.length > 100000 || !/\.(m3u8|mpd|mp4)\b/i.test(t)) return;
+    for (const m of t.replace(/\\\//g, '/').replace(/\\u0026/gi, '&').match(/https?:\/\/[^\s"'<>\\]+/gi) || []) if (/\.(m3u8|mpd|mp4)(?=$|[?#;&])/i.test(m)) given(m, '', 'a message');
+}
 const isVid = (u, type) => /mpegurl|dash\+xml|^video\//i.test(type || '');
 function given(u, type, how) {
     if (!u) return;
+    if (/^(blob|data):/i.test(u)) {                         /* 1.2.15: a master playlist made inside the page: the quality of it that fits, by its own address */
+        const b = blobs.get(u), i = u.indexOf(','); let t = '';
+        try { if (b instanceof Blob) t = b.size < 200000 ? utf8(b._b) : ''; else if (/^data:/i.test(u)) t = /;base64/i.test(u.slice(0, i)) ? atob(u.slice(i + 1)) : decodeURIComponent(u.slice(i + 1)); } catch (e) {}
+        if (/^\s*#EXTM3U/.test(t) && t.includes('#EXT-X-STREAM-INF')) {
+            const l = t.split(/\r?\n/), v = [], group = l.filter(x => /^#EXT-X-MEDIA:.*TYPE=AUDIO/.test(x) && /URI=/.test(x)).map(x => (/GROUP-ID="([^"]*)"/.exec(x) || [])[1]);
+            for (let k = 0; k < l.length; k++) if (l[k].startsWith('#EXT-X-STREAM-INF')) {
+                let n = k + 1; while (n < l.length && (!l[n].trim() || l[n][0] === '#')) n++;
+                const h = +(/RESOLUTION=\d+x(\d+)/.exec(l[k]) || [])[1] || 0, a = (/AUDIO="([^"]*)"/.exec(l[k]) || [])[1];
+                if (/^https?:\/\//i.test(l[n] || '') && !/hvc1|hev1|av01|vp09/i.test(l[k]) && !group.includes(a)) v.push({ u: l[n].trim(), s: (h > 720 ? 720 - h : h || 1) * 1e8 + (+(/BANDWIDTH=(\d+)/.exec(l[k]) || [])[1] || 0) });
+            }
+            v.sort((x, y) => y.s - x.s);
+            if (v.length) { found(v[0].u, 'application/x-mpegurl', 'a playlist made in the page'); return; }
+        }
+    }
     if (/^(blob|data|mediasource):/i.test(u)) { if (/^data:[^,]*mpegurl/i.test(u) || (blobs.get(u) instanceof Blob)) log('a playlist or video made inside the page (blob): not playable here'); return; }
     found(abs(u), type || '', how);
 }
@@ -513,6 +537,33 @@ function ask(method, url, headers, body, kind) {
     if (ADS.test(url)) return { status: 0, url, buf: null };
     return net(method, url, headers || '', body == null ? null : body, kind);
 }
+/* 1.2.15: the advert libraries TV sites' players wait for: never loaded; in their place small ones that say "no advert", as
+ * the real ones do when there is none: the player goes on with its video (without them "google is not defined" ended it) */
+const any = new Proxy(function () {}, { get: (t, k) => k === Symbol.toPrimitive ? () => '' : k === Symbol.iterator ? () => [][Symbol.iterator]() : k === 'then' ? undefined : k === 'length' ? 0 : any, set: () => true, apply: () => any, construct: () => any });
+const names = new Proxy({}, { get: (t, k) => typeof k === 'string' ? k : undefined });      /* (an enum: each name its own value) */
+function fakeIma() {
+    const g = G.google || (G.google = {});
+    if (g.ima) return;
+    const rest = o => new Proxy(o, { get: (t, k) => k in t || typeof k !== 'string' ? t[k] : k === 'then' ? undefined : k === 'getSettings' ? () => new S() : /^(is|has|get)[A-Z]/.test(k) ? () => null : /^[a-z]/.test(k) ? () => {} : undefined });
+    const err = { getErrorCode: () => 1009, getVastErrorCode: () => 303, getMessage: () => 'No advert', getType: () => 'adLoadError', getInnerError: () => null, toString: () => 'AdError 1009: No advert' };
+    const talks = (why, on) => class {                       /* what is asked for answers with its error event */
+        constructor() { const m = []; return rest(Object.assign(this, { addEventListener(t, f, c, me) { for (const x of [].concat(t)) m.push([x, f, me]); }, removeEventListener(t, f) { for (let i = m.length; i--;) if (m[i][0] === t && m[i][1] === f) m.splice(i, 1); },
+            [on](q) { task(() => { for (const [t, f, me] of m.slice()) if (t === why) try { f.call(me || this, { type: why, getError: () => err, getUserRequestContext: () => null, getStreamData: () => ({ errorMessage: 'No stream' }), target: this }); } catch (e) { report(e, 'advert'); } }); } })); } };
+    const plain = () => class { constructor() { return rest(this); } };
+    const E = () => Object.assign(plain(), { Type: names }), S = Object.assign(plain(), { VpaidMode: names, CompanionBackfillMode: names, FeatureFlags: names });
+    g.ima = { VERSION: '3.600.0', AdDisplayContainer: plain(), AdsLoader: talks('AD_ERROR', 'requestAds'), AdsRequest: plain(), AdsRenderingSettings: plain(), AdPodInfo: plain(), CompanionAdSelectionSettings: Object.assign(plain(), { CreativeType: names, ResourceType: names, SizeCriteria: names }),
+        ImaSdkSettings: S, settings: new S(), AdError: Object.assign(plain(), { ErrorCode: names, Type: names }), AdErrorEvent: E(), AdEvent: E(), AdsManagerLoadedEvent: E(), ViewMode: names, UiElements: names, OmidAccessMode: names, OmidVerificationVendor: names, secureSignals: any,
+        dai: { api: { StreamManager: talks('error', 'requestStream'), StreamRequest: plain(), LiveStreamRequest: plain(), VODStreamRequest: plain(), PodStreamRequest: plain(), UiSettings: plain(), DaiSdkSettings: plain(), StreamEvent: Object.assign(plain(), { Type: new Proxy({}, { get: (t, k) => typeof k === 'string' ? k.toLowerCase() : undefined }) }) } } };
+}
+function fakeTags() {                                        /* googletag: its commands run, its adverts never come */
+    const t = G.googletag || (G.googletag = {}), was = t.cmd || [], go = f => { try { if (typeof f === 'function') f(); } catch (e) { report(e, 'googletag'); } return 1; };
+    if (t.apiReady) return;
+    for (const k of ['pubads', 'defineSlot', 'defineOutOfPageSlot', 'companionAds', 'content', 'sizeMapping', 'enableServices', 'display', 'destroySlots', 'setConfig', 'enums']) if (!(k in t)) t[k] = any;
+    t.apiReady = t.pubadsReady = true; t.cmd = { push: (...a) => { a.forEach(go); return 1; } };
+    for (const f of [].concat(was)) go(f);
+}
+const INSTEAD = [[/\/\/imasdk\.googleapis\.com\//i, fakeIma], [/\/tag\/js\/gpt\.js/i, fakeTags],
+    [/\/\/(www\.)?youtube(-nocookie)?\.com\/(iframe_api|player_api)/i, () => frame('https://www.youtube.com/embed/')]];   /* (its player: only said) */
 const isJs = t => !t || /^(text|application)\/(x-)?(java|ecma)script$/i.test(t.split(';')[0].trim());
 const Scr = tag('HTMLScriptElement', 'script', null, { _conn() { if (!this._done) startScript(this); }, _attr(k) { if (k === 'src' && !this._done && this.isConnected) startScript(this); }, _kids() { if (!this._done && this.isConnected) startScript(this); }, _cloned(o) { if (o._done) def(this, '_done', 0); }, get text() { return this.textContent; }, set text(v) { this.textContent = v; }, get async() { return this._as !== undefined ? this._as : this._a.has('async'); }, set async(v) { def(this, '_as', !!v); } });
 Scr.supports = t => t === 'classic' || t === 'module' || t === 'importmap';
@@ -544,7 +595,8 @@ function loadScript(e) {
     let u = abs(src), code = null;
     if (/^data:/i.test(u)) { const i = u.indexOf(','); code = /;base64/i.test(u.slice(0, i)) ? atob(u.slice(i + 1)) : decodeURIComponent(u.slice(i + 1)); }
     else if (/^blob:/i.test(u)) { const b = blobs.get(u); if (b instanceof Blob) code = utf8(b._b); }
-    else { const r = ask('GET', u, '', null, 'script'); if (r.status >= 200 && r.status < 300 && r.buf) code = utf8(r.buf); u = r.url || u; }
+    else if ((code = INSTEAD.find(x => x[0].test(u)))) { log('not loaded, stood in for: ' + u.slice(0, 100)); code[1](); e.dispatchEvent(new Event('load')); return; }   /* 1.2.15 */
+    else { code = null; const r = ask('GET', u, '', null, 'script'); if (r.status >= 200 && r.status < 300 && r.buf) code = utf8(r.buf); u = r.url || u; }
     if (code === null) { e.dispatchEvent(new Event('error')); return; }
     runScript(e, code, u);
     e.dispatchEvent(new Event('load'));
@@ -689,6 +741,7 @@ class MutationObserver {
 const seen = (name, entry) => def(G, name, class { constructor(f) { this._f = f; this.root = null; this.rootMargin = '0px'; this.thresholds = [0]; } observe(t) { task(() => { try { this._f([entry(t)], this); } catch (e) { report(e, name); } }); } unobserve() {} disconnect() {} takeRecords() { return []; } });
 seen('IntersectionObserver', t => ({ target: t, isIntersecting: true, intersectionRatio: 1, boundingClientRect: RECT, intersectionRect: RECT, rootBounds: RECT, time: vnow }));   /* (everything is "seen": players that wait to be scrolled to) */
 seen('ResizeObserver', t => ({ target: t, contentRect: RECT, borderBoxSize: [{ inlineSize: 960, blockSize: 540 }], contentBoxSize: [{ inlineSize: 960, blockSize: 540 }] }));
+for (const k of ['DocumentType', 'ProcessingInstruction', 'CDATASection', 'Range', 'Selection', 'TreeWalker', 'NodeIterator', 'XPathResult', 'SVGPathElement', 'MediaQueryList', 'PictureInPictureWindow', 'RemotePlayback', 'VideoPlaybackQuality', 'TextTrack', 'TextTrackList', 'TextTrackCueList', 'AudioTrackList', 'WakeLock', 'Notification', 'ReportingObserver']) if (!(k in G)) def(G, k, class {});   /* 1.2.15: asked for by name (instanceof) */
 def(G, 'MutationObserver', MutationObserver); def(G, 'WebKitMutationObserver', MutationObserver); def(G, 'PerformanceObserver', class { observe() {} disconnect() {} static get supportedEntryTypes() { return []; } });
 
 /* ---- data and the network ---- */
@@ -817,7 +870,7 @@ G.getComputedStyle = e => { const s = e && e.style || styleOf(); return new Prox
 G.getSelection = () => ({ removeAllRanges() {}, addRange() {}, getRangeAt: () => doc.createRange(), rangeCount: 0, toString: () => '', anchorNode: null, focusNode: null, isCollapsed: true });
 for (const k of ['alert', 'scroll', 'scrollTo', 'scrollBy', 'focus', 'blur', 'print', 'stop', 'close', 'moveTo', 'resizeTo', 'reportError']) G[k] = () => {};
 G.confirm = () => true; G.prompt = () => null; G.open = () => null;                 /* (no pop-ups) */
-G.postMessage = (d, o) => { task(() => G.dispatchEvent(new MessageEvent('message', { data: d, origin: loc.origin, source: G }))); };
+G.postMessage = (d, o) => { told(d); task(() => G.dispatchEvent(new MessageEvent('message', { data: d, origin: loc.origin, source: G }))); };
 G.structuredClone = G.structuredClone || (v => { const m = new Map(), c = x => { if (typeof x !== 'object' || x === null) return x; if (m.has(x)) return m.get(x); if (x instanceof Date) return new Date(+x); if (x instanceof Map) { const r = new Map(); m.set(x, r); x.forEach((v, k) => r.set(c(k), c(v))); return r; } if (x instanceof Set) { const r = new Set(); m.set(x, r); x.forEach(v => r.add(c(v))); return r; } if (x instanceof ArrayBuffer) return x.slice(0); if (ArrayBuffer.isView(x)) return x.slice ? x.slice() : x; const r = Array.isArray(x) ? [] : {}; m.set(x, r); for (const k of Object.keys(x)) r[k] = c(x[k]); return r; }; return c(v); });
 def(G, 'crypto', { getRandomValues(a) { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); for (let i = 0; i < u.length; i++) u[i] = Math.random() * 256; return a; }, randomUUID() { return 'xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx'.replace(/x/g, () => (Math.random() * 16 | 0).toString(16)); } });
 def(G, 'CSS', { supports: () => false, escape: s => String(s).replace(/[^\w-]/g, c => '\\' + c) });
@@ -849,7 +902,7 @@ const go = {
         for (const l of [now, later]) for (const e of l) if (e._a.has('src')) try { trusted.add(new URL(abs(e._a.get('src'))).hostname); } catch (x) {}
         const step1 = l => { for (const e of l) task(() => loadScript(e)); };
         step1(now);
-        task(() => { for (const e of walk(doc)) if (e.localName !== 'script' && e.localName !== 'iframe') { if (e._conn) e._conn(); if (e._attr && e._a.has('src')) e._attr('src', e._a.get('src')); if (e._src) for (const c of e.querySelectorAll('source')) e._src(c); } });
+        task(() => { for (const e of walk(doc)) if (e.localName !== 'script' && (e.localName !== 'iframe' || e._a.has('srcdoc'))) { if (e._conn) e._conn(); if (e._attr && e._a.has('src')) e._attr('src', e._a.get('src')); if (e._src) for (const c of e.querySelectorAll('source')) e._src(c); } });
         task(() => { doc.readyState = 'interactive'; doc.dispatchEvent(new Event('readystatechange')); step1(later); step1(async.filter(e => !foreign(e))); async.filter(foreign).forEach(addLazy);
             task(() => { doc.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
                 task(() => { doc.readyState = 'complete'; doc.dispatchEvent(new Event('readystatechange')); fire1(G, new Event('load'), 2); fire1(G, new Event('pageshow'), 2); }); }); });

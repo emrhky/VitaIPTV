@@ -447,14 +447,55 @@ static void apis(void)
     memset(&s, 0, sizeof s);
     assert(jf_item(JI, strlen(JI), "http://h", "K", &s, t, sizeof t) && strstr(s.v[0].url, "/Audio/a1/main.m3u8?") && !strcmp(t, "flac"));
     assert(mc_list(MI, strlen(MI), "https://v.org/api/v1/media", c, 4, o, sizeof o) == 1 && !strcmp(o, "https://v.org/api/v1/media?page=2") && !strcmp(c[0].url, "https://v.org/view?m=1"));
-    const char *ALL[] = { ATOM, MED, PL, JW, TAGS, JI, MI };
-    for (int i = 0; i < 7; i++) for (size_t k = 0; k <= strlen(ALL[i]); k++) {   /* cut anywhere */
+    /* 1.2.15: written in other ways */
+    s = *scan("<video-js data-setup='{&quot;sources&quot;:[{&quot;src&quot;:&quot;https://c.t/a/x.m3u8?t=1&amp;b=2&quot;,&quot;x&quot;:1}]}'>", "https://site.t/p/");
+    assert(s.n == 1 && !strcmp(s.v[0].url, "https://c.t/a/x.m3u8?t=1&b=2"));
+    s = *scan("<script>p('https%3A%2F%2Fc.t%2Fa%2Fx.m3u8%3Ft%3D1');share('https%3A%2F%2Fsite.t%2Fp%2F')</script>", "https://site.t/p/");
+    assert(s.n == 1 && !strcmp(s.v[0].url, "https://c.t/a/x.m3u8?t=1") && !s.nframes);
+    s = *scan("<script>j(\"{\\\"url\\\":\\\"https:\\\\/\\\\/c.t\\\\/x.m3u8\\\"}\")</script>", "https://site.t/p/");
+    assert(s.n == 1 && !strcmp(s.v[0].url, "https://c.t/x.m3u8"));
+    s = *scan("<iframe src='about:blank' data-src='https://p.t/e/1'></iframe><amp-video-iframe src='https://p.t/e/2'></amp-video-iframe>", "https://site.t/p/");
+    assert(s.nframes == 2 && !strcmp(s.frames[0], "https://p.t/e/1") && !strcmp(s.frames[1], "https://p.t/e/2"));
+    s = *scan("<script type='application/ld+json'>{\"embedUrl\" : \"https:\\/\\/p.t\\/e\\/1\"}</script>", "https://site.t/p/");
+    assert(s.nframes == 1 && !strcmp(s.frames[0], "https://p.t/e/1"));
+    s = *scan("<link itemprop=\"embedUrl\" href=\"https://site.t/p/\"><meta itemprop='embedURL' content='/e/3'>", "https://site.t/p/");
+    assert(s.nframes == 1 && !strcmp(s.frames[0], "https://site.t/e/3"));
+    s = *scan("<iframe src='https://p.t/e/1'></iframe><script>{\"embedUrl\":\"https://p.t/e/9\"}</script>", "https://site.t/p/");
+    assert(s.nframes == 1);
+    {
+        static const char SC[] = "<link rel=modulepreload href=/m.js><script src=/a.js></script><script src=/a.js></script><script async src='https://www.googletagmanager.com/gtag/js'></script><script nomodule src=/old.js></script>"
+            "<script type=module src='//www.site.t/b.mjs'></script><script async src='https://other.t/x.js'></script><script defer src='https://cdn.t/p.js?a=1&amp;b=2'></script><script type='text/template' src=/t.js></script><script src=";
+        static char sc[4][IPTV_URL_MAX];
+        assert(web_scripts(SC, strlen(SC), "https://site.t/p/", sc, 4) == 4 && !strcmp(sc[0], "https://site.t/m.js") && !strcmp(sc[1], "https://site.t/a.js") && !strcmp(sc[2], "https://www.site.t/b.mjs") && !strcmp(sc[3], "https://cdn.t/p.js?a=1&b=2"));
+        for (size_t k = 0; k < sizeof SC; k++) { char *z = malloc(k + 1); memcpy(z, SC, k); z[k] = 0; web_scripts(z, k, "https://site.t/p/", sc, 4); free(z); }
+        assert(web_scripts(SC, strlen(SC), "https://site.t/p/", sc, 1) == 1);
+    }
+    /* 1.2.14 */
+    static const char NA[] = "{\"collection\":{\"version\":\"1.1\",\"href\":\"http://images-api.nasa.gov/search?q=a\",\"items\":[{\"href\":\"https://images-assets.nasa.gov/video/A b/collection.json\",\"data\":[{\"center\":\"HQ\",\"date_created\":\"2022-07-25T00:00:00Z\",\"description\":\"D\",\"media_type\":\"video\",\"nasa_id\":\"A b\",\"title\":\"Space\"}],"
+        "\"links\":[{\"href\":\"https://images-assets.nasa.gov/video/A b/A b~large.jpg\",\"rel\":\"alternate\",\"render\":\"image\"},{\"href\":\"http://images-assets.nasa.gov/video/A b/A b~thumb.jpg\",\"rel\":\"preview\",\"render\":\"image\"},{\"href\":\"https://x/A b.srt\",\"rel\":\"captions\"}]},{\"data\":[{\"media_type\":\"image\",\"nasa_id\":\"q\",\"title\":\"I\"}]}],"
+        "\"links\":[{\"rel\":\"prev\",\"href\":\"http://images-api.nasa.gov/search?q=a&page=1\"},{\"rel\":\"next\",\"prompt\":\"Next\",\"href\":\"http://images-api.nasa.gov/search?q=a&media_type=video&page=3\"}],\"metadata\":{\"total_hits\":336}}}";
+    static const char NV[] = "{\"collection\":{\"items\":[{\"href\":\"http://images-assets.nasa.gov/video/A b/A b~orig.mp4\"},{\"href\":\"http://images-assets.nasa.gov/video/A b/A b~mobile.mp4\"},{\"href\":\"http://images-assets.nasa.gov/video/A b/A b~medium.mp4\"},{\"href\":\"http://images-assets.nasa.gov/video/A b/A b~thumb.jpg\"},{\"href\":\"http://images-assets.nasa.gov/video/A b/A b.srt\"}]}}";
+    assert(oa_api("https://images.nasa.gov/", o, sizeof o) == 1 && !strcmp(o, "https://images-api.nasa.gov/search?media_type=video") && oa_api("https://images.nasa.gov/search?q=moon%20walk&page=1", o, sizeof o) == 1 && strstr(o, "&q=moon%20walk"));
+    assert(oa_api("https://images.nasa.gov/details/A%20b", o, sizeof o) == 2 && !strcmp(o, "https://images-api.nasa.gov/asset/A%20b") && !oa_api("https://www.nasa.gov/", o, sizeof o) && !oa_api("https://images.nasa.gov/album/x", o, sizeof o));
+    assert(oa_api("https://media.ccc.de/v/38c3-a-b", o, sizeof o) == 2 && !strcmp(o, "https://api.media.ccc.de/public/events/38c3-a-b") && oa_api("https://media.ccc.de", o, sizeof o) == 1 && !oa_api("https://media.ccc.de/v/a/related", o, sizeof o));
+    assert(oa_api("https://api.media.ccc.de/public/events/search?per_page=100&page=1&q=x", o, sizeof o) == 1 && oa_api("https://api.media.ccc.de/public/events/x", o, sizeof o) == 2 && oa_search("https://media.ccc.de/", o, sizeof o) && strstr(o, "&q=%s"));
+    assert(oa_list(NA, strlen(NA), "x", c, 4, o, sizeof o) == 1 && !strcmp(o, "https://images-api.nasa.gov/search?q=a&media_type=video&page=3") && !strcmp(c[0].url, "https://images.nasa.gov/details/A%20b"));
+    assert(!strcmp(c[0].title, "Space \xC2\xB7 2022") && !strcmp(c[0].img, "https://images-assets.nasa.gov/video/A%20b/A%20b~thumb.jpg"));
+    memset(&s, 0, sizeof s);
+    assert(oa_video(NV, strlen(NV), "https://images-api.nasa.gov/asset/A%20b", &s) && s.n == 1 && !strcmp(s.v[0].url, "https://images-assets.nasa.gov/video/A%20b/A%20b~medium.mp4") && s.nsubs == 1 && strstr(s.poster, "~thumb.jpg"));
+    static const char CV[] = "{\"slug\":\"a\",\"title\":\"T\",\"recordings\":[{\"mime_type\":\"video/mp4\",\"height\":1080,\"recording_url\":\"https://c/hd.mp4\"},{\"mime_type\":\"text/vtt\",\"language\":\"eng\",\"recording_url\":\"https://c/a.vtt\"}],\"events\":[{\"slug\":\"b\",\"title\":\"B\"}]}";
+    memset(&s, 0, sizeof s);
+    assert(oa_video(CV, strlen(CV), "https://api.media.ccc.de/public/events/a", &s) && !strcmp(s.v[0].url, "https://c/hd.mp4") && !strcmp(s.subs[0], "https://c/a.vtt#lang=eng"));
+    const char *ALL[] = { ATOM, MED, PL, JW, TAGS, JI, MI, NA, NV, CV };
+    for (int i = 0; i < 10; i++) for (size_t k = 0; k <= strlen(ALL[i]); k++) {   /* cut anywhere */
         char *z = malloc(k + 1);
         memcpy(z, ALL[i], k); z[k] = 0;
         web_is_feed(z, k); web_feed(z, k, "https://b.test/", f, 8, t, sizeof t); web_feed_link(z, k, "https://b.test/", o, sizeof o);
         pt_is_list(z, k); pt_list(z, k, "https://t.org/x?start=0", c, 4, o, sizeof o); pt_site(z, k);
         memset(&s, 0, sizeof s); pt_video(z, k, "https://t.org/", &s); pt_captions(z, k, "https://t.org/", &s);
         memset(&s, 0, sizeof s); web_scan(z, k, "https://b.test/", &s);
+        memset(&s, 0, sizeof s); web_scan(z, k, "https://b.test/", &s);
+        oa_list(z, k, "https://api.media.ccc.de/public/events/recent?per_page=1&page=1", c, 4, o, sizeof o); memset(&s, 0, sizeof s); oa_video(z, k, i % 2 ? "https://images-api.nasa.gov/asset/x" : "https://media.ccc.de/v/x", &s);
         mc_is_list(z, k); mc_list(z, k, "https://v.org/", c, 4, o, sizeof o); jf_items(z, k, "http://h", "u", "x", c, 4, o, sizeof o); jf_login(z, k, o, 64, t, 64); oc_status(z, k);
         memset(&s, 0, sizeof s); jf_item(z, k, "http://h", "K", &s, t, sizeof t); mc_video(z, k, "https://v.org/", &s);
         free(z);

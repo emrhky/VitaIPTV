@@ -25,6 +25,13 @@ if [ ! -d "ffmpeg-$VER" ]; then
     tar xf "ffmpeg-$VER.tar.xz"
 fi
 cd "ffmpeg-$VER"
+# 1.2.15: without the tables for sound transforms of sizes no decoder here uses: they took 16 MB of the app's memory (the
+# sound is the same). main.c's heap counts on it (CMake looks and gives it less when they are there)
+if [ ! -f .vita-tx ]; then
+    command -v patch >/dev/null || { echo "\"patch\" is needed (apt install patch)"; exit 1; }
+    patch -p1 < "$ROOT/tools/ffmpeg-$VER-vita-tx.patch"
+    touch .vita-tx
+fi
 
 # GCC 14 and later (VitaSDK since 2025) turn some old warnings into errors; FFmpeg 7.1 has a few of them
 # (libavutil/opt.c: enum pointers passed as int pointers, in functions this app does not call)

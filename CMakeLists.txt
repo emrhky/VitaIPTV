@@ -16,7 +16,7 @@ set(VITA_TITLEID  "VIPTV0001")
 # the version, in one place: the VPK's "00.70" and the app's "v0.7.0" (shown in About and in the log) both come from here
 set(APP_VER_MAJOR 1)
 set(APP_VER_MINOR 2)
-set(APP_VER_PATCH 13)
+set(APP_VER_PATCH 15)
 # The VPK takes "XX.YY" (two digits each side): minor and patch share the two digits, so a patch above 9
 # is written as 9 (0.2.10 -> "00.29"; 0.3.0 -> "00.30" is still higher).
 if(APP_VER_PATCH GREATER 9)
@@ -49,6 +49,8 @@ add_executable(${PROJECT_NAME}.elf
   src/mpadec.c
   src/hls.c
   src/dash.c
+  src/addr.c
+  src/dlna.c
   src/hlsaes.c
   src/swvdec.c
   src/avidemux.c
@@ -173,6 +175,15 @@ if(EXISTS ${FFMPEG_VITA}/lib/libavcodec.a AND EXISTS ${FFMPEG_VITA}/lib/libavuti
     message(STATUS "MPEG-2 / MPEG-4 video: FFmpeg's decoders are built in")
   else()
     message(WARNING "MPEG-2 / MPEG-4 video: this FFmpeg has none (built before 1.2.2b): such videos do not play")
+  endif()
+  # 1.2.15: the sound transforms' unused tables (16 MB) are patched away; an FFmpeg with them: the app's heap stays at 96 MB
+  file(STRINGS ${FFMPEG_VITA}/lib/libavutil.a FF_BIGTX LIMIT_COUNT 1 REGEX "ff_tx_tab_2097152")
+  if(FF_BIGTX)
+    target_compile_definitions(${PROJECT_NAME}.elf PRIVATE APP_HEAP_MB=96)
+    message(WARNING "FFmpeg's sound tables: 16 MB of them are never used (built before 1.2.15): run tools/build_ffmpeg_vita.sh again "
+                    "(rm -rf third_party/ffmpeg-vita build-ffmpeg first)")
+  else()
+    message(STATUS "FFmpeg's sound tables: small")
   endif()
 else()
   message(STATUS "AC-3 / E-AC-3: not built in (run tools/build_ffmpeg_vita.sh)")

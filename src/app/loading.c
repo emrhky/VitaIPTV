@@ -53,7 +53,7 @@ static void set_stage(const char *stage)
 
 static void log_heap(const char *what, size_t bytes)
 {
-    MemStat m = mem_stat();                                  /* 0.7.0: of the app's 96 MB, and the most so far */
+    MemStat m = mem_stat();                                  /* 0.7.0: of the app's 96 MB (112), and the most so far */
     plog("list: %s %u KB (app memory %u KB of %u MB, peak %u KB)", what, (unsigned)(bytes / 1024), m.used_kb, m.total_kb >> 10, m.peak_kb);
 }
 
@@ -454,7 +454,7 @@ static WebBack web_backs[WEB_BACKS];
 static int web_nback, web_sel;
 static int web_row(const Channel *c) { return !strncmp(c->url, "web:", 4) || !strncmp(c->url, "web-", 4); }
 static int web_is_card(const Channel *c) { return !strncmp(c->url, "web:", 4); }
-static int web_on(void) { return section == SEC_LIVE && cur_src >= 0 && cur_src < nsources && (sources[cur_src].type == SRC_WEB || sources[cur_src].type == SRC_JELLYFIN); }
+static int web_on(void) { return section == SEC_LIVE && cur_src >= 0 && cur_src < nsources && (sources[cur_src].type == SRC_WEB || sources[cur_src].type == SRC_JELLYFIN || sources[cur_src].type == SRC_DLNA); }
 static int web_can_search(void) { return web_on() && chans.count > 0 && !strncmp(chans.items[0].url, "web-search:", 11); }
 static void web_clear(void)                 /* (the playlists again, or another list) */
 {
@@ -599,8 +599,84 @@ static int js_thread(SceSize n, void *p)
     j->done = 1;
     return sceKernelExitThread(0);
 }
+/* 1.2.15: the scripts' files: kept for the site's next page (they are the same ones there), and the ones named in the page
+ * fetched while an earlier one runs (this thread only waited then: on the device half of a page's time was the network's) */
+#define WEB_SC_MAX 48
+#define WEB_SC_BYTES (3u << 20)
+#define WEB_SC_MS (15 * 60 * 1000)
+static struct { char *url, *at, *buf; size_t len; unsigned when; } web_sc[WEB_SC_MAX];
+static size_t web_sc_bytes;
+static char *js_pre[24];                    /* to fetch, in the page's order */
+static int js_npre, js_ipre;
+static void web_sc_drop(int i)
+{
+    web_sc_bytes -= web_sc[i].buf ? web_sc[i].len : 0;
+    free(web_sc[i].url); free(web_sc[i].at); free(web_sc[i].buf);
+    memset(&web_sc[i], 0, sizeof web_sc[i]);
+}
+static int web_sc_find(const char *u)
+{
+    for (int i = 0; i < WEB_SC_MAX; i++) {
+        if (!web_sc[i].url || strcmp(web_sc[i].url, u)) continue;
+        if (now_ms() - web_sc[i].when < WEB_SC_MS) return i;
+        web_sc_drop(i);
+    }
+    return -1;
+}
+static void web_sc_put(const char *u, const char *at, const char *b, size_t n)
+{
+    if (!b || !n || n > WEB_SC_BYTES / 2 || web_sc_find(u) >= 0) return;
+    for (;;) {                                               /* (the oldest go) */
+        int slot = -1, old = -1;
+        for (int i = 0; i < WEB_SC_MAX; i++) {
+            if (!web_sc[i].url) { slot = i; continue; }
+            if (old < 0 || (int)(web_sc[i].when - web_sc[old].when) < 0) old = i;
+        }
+        if (slot >= 0 && web_sc_bytes + n <= WEB_SC_BYTES) {
+            web_sc[slot].url = strdup(u); web_sc[slot].at = strdup(at); web_sc[slot].buf = malloc(n + 1);
+            web_sc[slot].when = now_ms();
+            if (!web_sc[slot].url || !web_sc[slot].at || !web_sc[slot].buf) { free(web_sc[slot].buf); web_sc[slot].buf = NULL; web_sc_drop(slot); return; }
+            memcpy(web_sc[slot].buf, b, n);
+            web_sc[slot].buf[n] = 0;
+            web_sc[slot].len = n;
+            web_sc_bytes += n;
+            return;
+        }
+        if (old < 0) return;
+        web_sc_drop(old);
+    }
+}
+static int is_script_url(const char *u) { size_t n = strcspn(u, "?#"); return (n > 3 && !strncasecmp(u + n - 3, ".js", 3)) || (n > 4 && !strncasecmp(u + n - 4, ".mjs", 4)); }
+static void js_pre_list(const char *html, size_t len, const char *url)
+{
+    char *v = malloc(IPTV_URL_MAX * 24);
+    for (int i = 0; i < js_npre; i++) free(js_pre[i]);
+    js_npre = js_ipre = 0;
+    int n = v ? web_scripts(html, len, url, (char (*)[IPTV_URL_MAX])v, 24) : 0;
+    for (int i = 0; i < n; i++) if ((js_pre[js_npre] = strdup(v + (size_t)i * IPTV_URL_MAX))) js_npre++;
+    free(v);
+}
+static int js_request(JsRun *j);
+static void js_pre_one(JsRun *j)
+{
+    const char *u = js_pre[js_ipre++];
+    if (web_sc_find(u) >= 0) return;
+    JsAnswer a;
+    memset(&a, 0, sizeof a);
+    JsRun k = { .url = j->url, .m = "GET", .u = u, .h = "", .a = &a };
+    js_request(&k);                                          /* (it keeps the answer) */
+    free(a.buf);
+}
 static int js_request(JsRun *j)                              /* one request of the page's, on this thread */
 {
+    int sf = !strcmp(j->m, "GET") && !j->h[0] && is_script_url(j->u), si = sf ? web_sc_find(j->u) : -1;   /* 1.2.15 */
+    if (si >= 0 && (j->a->buf = malloc(web_sc[si].len + 1))) {
+        memcpy(j->a->buf, web_sc[si].buf, web_sc[si].len + 1);
+        j->a->len = web_sc[si].len;
+        j->a->status = 200;
+        snprintf(j->a->url, sizeof j->a->url, "%s", web_sc[si].at);
+        return 0;
+    }
     Mem m = {0};
     JsAnswer *a = j->a;
     CioRequest rq = { j->u, NULL, NULL, 8, 8, mem_data, net_stop_cb, &m };
@@ -625,6 +701,7 @@ static int js_request(JsRun *j)                              /* one request of t
     a->buf = m.buf;
     a->len = m.len;
     a->status = st;
+    if (sf && st == 200) web_sc_put(j->u, a->url, m.buf, m.len);
     return 0;
 }
 #ifndef WEB_JS_MS
@@ -690,7 +767,8 @@ static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url
     if (!j) return -1;
     j->html = html; j->len = len; j->url = url; j->referer = referer; j->res = res; j->rf = rf;
     j->cfg = (JsWebCfg){ .ua = WEB_UA, .referer = referer, .fetch = js_fetch, .stop = js_stop, .log = js_line, .cookie = js_cookie, .ctx = j,
-                         .max_ms = left, .list = web_js_list, .home = web_js_home, .max_task = inner ? WEB_JS_MS / 4 : 0, .mem = (size_t)(room - 24 > 48 ? 48 : room - 24) << 20, .stack = JS_STACK - 300 * 1024, .look = !sc, .search = search };
+                         .max_ms = left, .list = web_js_list, .home = web_js_home, .max_task = inner ? WEB_JS_MS / 4 : 0, .mem = (size_t)(room - 24 > 64 ? 64 : room - 24) << 20, .stack = JS_STACK - 300 * 1024, .look = !sc, .search = search };
+    js_pre_list(html, len, url);
     set_stage("Running the page's scripts...");
     SceUID th = sceKernelCreateThread("pagejs", js_thread, 0x10000118, JS_STACK, 0, 0, NULL);
     if (th < 0) { plog("web: scripts: no thread (0x%08X)", (unsigned)th); free(j); res->ended = "memory"; return -1; }
@@ -701,7 +779,8 @@ static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url
             j->fret = net_cancel ? -1 : js_request(j);
             __sync_synchronize();
             j->want = 2;
-        } else sceKernelDelayThread(3000);
+        } else if (js_ipre < js_npre && !net_cancel) js_pre_one(j);   /* 1.2.15 */
+        else sceKernelDelayThread(3000);
         if (now_ms() - drawn > 300) { set_stage("Running the page's scripts..."); drawn = now_ms(); }
     }
     sceKernelWaitThreadEnd(th, NULL, NULL);
@@ -732,6 +811,7 @@ static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url
 static int web_has_video(const WebScan *sc) { return sc->n > 0; }   /* (1.2.13: DASH plays too) */
 
 /* ---- 1.2.8: the page's links and the site's search ---- */
+static char web_title[IPTV_NAME_MAX];       /* 1.2.14: the title of the page the address led to (its name among the last ones) */
 static int web_found_one;                   /* the page of the chosen row gave one video: it plays at once */
 static int web_add_row(ChannelList *out, const char *group, const char *name, const char *kind, const char *url, const char *img)
 {
@@ -988,6 +1068,12 @@ static int web_links_of(const char *url, const char *referer, const char *words,
     int n = 0;
     next[0] = 0;
     if (web_fetch(url, referer, &m, at, cap, rf, err, errsz) != 0) { *robot |= !strcmp(err, CIO_CHECK_MSG); free(m.buf); return 0; }
+    if (oa_is_api(url)) {                                    /* 1.2.14: an open archive's answer */
+        n = m.buf ? oa_list(m.buf, m.len, url, cd, WEB_MAX_CARDS, next, IPTV_URL_MAX) : 0;
+        if (rf) fprintf(rf, "the archive's list: %d%s\n", n, next[0] ? ", more after them" : "");
+        free(m.buf);
+        return n;
+    }
     if (strstr(url, "/api/v1/") && m.buf && mc_is_list(m.buf, m.len)) {   /* 1.2.13: MediaCMS's */
         n = mc_list(m.buf, m.len, url, cd, WEB_MAX_CARDS, next, IPTV_URL_MAX);
         if (rf) fprintf(rf, "MediaCMS's list: %d videos%s\n", n, next[0] ? ", more after them" : "");
@@ -1071,7 +1157,7 @@ static int web_search_site(const Source *s, const char *words, FILE *rf, WebCard
         if (rf) fprintf(rf, "search address: %s\n", url);
         n = web_links_of(url, web_at, words, rf, cd, at, cap, next, robot, err, errsz);
         if (n && web_hits(cd, n, words)) return n;
-        if ((strstr(url, "/api/v1/search/") || strstr(url, "/api/v1/search?q=")) && !err[0]) return n;   /* 1.2.11: (its answer is the site's own) */
+        if ((strstr(url, "/api/v1/search/") || strstr(url, "/api/v1/search?q=") || oa_is_api(url)) && !err[0]) return n;   /* 1.2.11: (its answer is the site's own) */
     }
     if (own || *robot || net_cancel || !settings.web_js || !js_web_available()) return n;
     /* 1.2.12: the site's search answered, without the words: its search box gets 15 s; without any answer 30 s (it was 60) */
@@ -1188,6 +1274,22 @@ static int web_mc_video(WebScan *sc, const char *page, const char *referer, FILE
     if (rf) fprintf(rf, "MediaCMS's video data: %s\n", ok ? "found" : "nothing to play in it");
     return ok;
 }
+static int web_oa_video(WebScan *sc, const char *api, const char *page, FILE *rf)   /* 1.2.14: an open archive's video */
+{
+    char base[IPTV_URL_MAX], e[160] = "";
+    Mem m;
+    int ok = web_fetch(api, NULL, &m, base, sizeof base, rf, e, sizeof e) == 0 && m.buf && oa_video(m.buf, m.len, api, sc);
+    free(m.buf);
+    if (ok && !sc->title[0]) {                               /* (the NASA library's has none in it: the row's) */
+        for (int i = 0; i < ia_keep.count && ia_keep_on; i++)
+            if (web_is_card(&ia_keep.items[i]) && !strcmp(ia_keep.items[i].url + 4, page)) snprintf(sc->title, sizeof sc->title, "%s", ia_keep.items[i].name);
+        char *d = strstr(sc->title, " \xC2\xB7 ");
+        if (d) *d = 0;
+        if (!sc->title[0]) snprintf(sc->title, sizeof sc->title, "%s", strrchr(api, '/') + 1);
+    }
+    if (rf) fprintf(rf, "the archive's video data: %s\n", ok ? "found" : "nothing to play in it");
+    return ok;
+}
 /* 1.2.11: a feed's items: the ones with a file play at once, the others lead to their pages. How many */
 static int web_feed_rows(const Source *s, const char *b, size_t len, const char *base, FILE *rf, ChannelList *out)
 {
@@ -1240,7 +1342,25 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         free(sc);
         return 0;
     }
-    if (from_page && !force && web_tmpl[0] && pt_index(web_tmpl)) direct = web_pt_video(sc, pu, from_page, rf);
+    if (!force && oa_site(pu)) {                             /* 1.2.14: the NASA library, media.ccc.de */
+        char api[IPTV_URL_MAX], next[IPTV_URL_MAX] = "", at[IPTV_URL_MAX];
+        int k = oa_api(pu, api, sizeof api), rob = 0;
+        if (!web_tmpl[0]) oa_search(pu, web_tmpl, sizeof web_tmpl);
+        if (rf) fprintf(rf, "an open archive: %s\n", k ? api : "another page of it");
+        if (k == 2) direct = web_oa_video(sc, api, pu, rf);
+        WebCard *cd = k == 1 ? malloc(sizeof *cd * WEB_MAX_CARDS) : NULL;
+        int n = cd ? web_links_of(api, pu, NULL, rf, cd, at, sizeof at, next, &rob, err, errsz) : 0;
+        err[0] = 0;
+        if (n) {
+            web_put(out, s->name, cd, n, NULL, next[0] ? next : NULL, NULL);
+            snprintf(web_at, sizeof web_at, "%s", pu);
+            plog("web: an open archive, %d videos", n);
+        }
+        free(cd);
+        if (n) { free(sc); return 0; }
+    }
+    if (direct) ;
+    else if (from_page && !force && web_tmpl[0] && pt_index(web_tmpl)) direct = web_pt_video(sc, pu, from_page, rf);
     else if (from_page && !force && web_tmpl[0] && strstr(web_tmpl, "/api/v1/search/")) {
         char h[IPTV_URL_MAX];
         web_home(pu, h, sizeof h);
@@ -1330,6 +1450,7 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
     if (rc == 0 && !direct) web_scan(m.buf, m.len, base, sc);
     else if (direct && m.buf) { free(m.buf); memset(&m, 0, sizeof m); }   /* (its video is known) */
     if (direct && !m.buf && !(m.buf = calloc(1, 1))) rc = -1;
+    if (!from_page) snprintf(web_title, sizeof web_title, "%s", sc->title);   /* 1.2.14 */
     int robot = rc == 0 ? cio_check_page(m.buf, m.len) : !strcmp(herr, CIO_CHECK_MSG);   /* 1.2.4z */
     if (robot && !from_page && !sc->n && !net_cancel) {      /* 1.2.12: the page is for browsers only: does the site give a feed for programs? (one that wants the test too is left) */
         static const char *const FEEDS[] = { "feed/", "rss.xml" };
@@ -1590,6 +1711,104 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
     free(sc);
     return ret;
 }
+/* ---- 1.2.14: the home network's media servers (dlna.h). Rows: "web:dlna:..." a folder, the files play as films ---- */
+#ifndef DLNA_MS
+#define DLNA_MS 3000
+#endif
+static int dlna_folder(const char *at, FILE *rf, const char *group, ChannelList *out, char *err, size_t errsz)   /* how many rows; -1 = failed */
+{
+    int start, ver, ret = 0, total = 0, n = -1;
+    char *id = malloc(1024), *ctl = id ? id + 400 : NULL, *body = malloc(4096), hd[160];
+    DlnaItem *it = malloc(sizeof *it * DLNA_PAGE);
+    Mem m = {0};
+    if (!id || !body || !it) snprintf(err, errsz, "No memory");
+    else if (!dlna_unpack(at, &start, &ver, id, 400, ctl, 600) || !dlna_browse(id, start, ver, body, 4096)) snprintf(err, errsz, "Bad address");
+    else {
+        snprintf(hd, sizeof hd, "Content-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"urn:schemas-upnp-org:service:ContentDirectory:%d#Browse\"\r\n", ver);
+        http_body = body;
+        http_hdrs = hd;
+        int r = http_get(ctl, NULL, NULL, &m, err, errsz);
+        http_body = http_hdrs = NULL;
+        if (rf) fprintf(rf, "folder %s from %d: %s, %u KB\n", id, start, r == 0 ? "ok" : err, (unsigned)(m.len >> 10));
+        if (r == 0 && (n = dlna_items(m.buf, m.len, ctl, it, DLNA_PAGE, &ret, &total)) < 0) snprintf(err, errsz, "The media server's answer was not understood");
+    }
+    for (int i = 0; i < n; i++) {
+        const DlnaItem *x = &it[i];
+        char u[IPTV_URL_MAX];
+        if (x->dir) { if (dlna_pack(u, sizeof u - 4, 0, ver, x->id, ctl)) web_add_row(out, group, x->title, "web:", u, x->img); continue; }
+        Channel c;
+        char d[24] = "";
+        memset(&c, 0, sizeof c);
+        snprintf(c.name, sizeof c.name, "%s", x->title);
+        snprintf(c.group, sizeof c.group, "%s", group);
+        snprintf(c.url, sizeof c.url, "%s", x->url);
+        c.kind = x->live ? CH_LIVE : CH_FILM;
+        if (x->dur_s >= 60) snprintf(d, sizeof d, "%d min", x->dur_s / 60);
+        const char *vals[2] = { x->img, d };
+        channel_list_add(out, &c, "pd", vals, 420);
+    }
+    if (n >= 0 && ret > 0 && start + ret < total) {
+        char u[IPTV_URL_MAX];
+        if (dlna_pack(u, sizeof u - 9, start + ret, ver, id, ctl)) web_add_row(out, group, "Next page", "web-more:", u, NULL);
+    }
+    if (rf) fprintf(rf, "result: %d rows (%d of %d)\n", n, ret, total);
+    free(m.buf);
+    free(it);
+    free(body);
+    free(id);
+    return n;
+}
+static int dlna_page(const Source *s, const char *url, int more, FILE *rf, ChannelList *out, char *err, size_t errsz, char *note, size_t notesz)
+{
+    const char *group = s->name;
+    snprintf(web_at, sizeof web_at, "%s", url ? url : "dlna");
+    if (url) {
+        if (more && ia_keep_on) {                            /* the rows so far, then the new ones */
+            if (ia_keep.count) group = ia_keep.items[0].group;
+            for (int i = 0; i < ia_keep.count; i++) {
+                const Channel *c = &ia_keep.items[i];
+                if (!strncmp(c->url, "web-more:", 9)) continue;
+                const char *vals[2] = { channel_extra(&ia_keep, c, CX_POSTER), channel_extra(&ia_keep, c, CX_PLOT) };
+                channel_list_add(out, c, "pd", vals, 420);
+            }
+        }
+        int first = out->count, n = dlna_folder(url, rf, group, out, err, errsz);
+        if (n < 0) return -1;
+        if (more) { ia_sel_after = first; if (out->count == first) snprintf(note, notesz, "No more pages"); return 0; }
+        if (!out->count) { snprintf(err, errsz, "No folders or video files here"); return -1; }
+        return 0;
+    }
+    char (*loc)[256] = malloc(sizeof *loc * DLNA_SERVERS);
+    DlnaServer *sv = malloc(sizeof *sv);
+    int found = loc && sv ? (set_stage("Looking for media servers on the home network..."), dlna_find(loc, DLNA_SERVERS, DLNA_MS, net_stop_cb, NULL)) : -1, n = 0;
+    char u[IPTV_URL_MAX] = "";
+    if (rf) fprintf(rf, "media servers' answers: %d\n", found);
+    for (int i = 0; i < found && !net_cancel; i++) {
+        Mem m = {0};
+        char e[160] = "";
+        int ok = http_get(loc[i], NULL, NULL, &m, e, sizeof e) == 0 && dlna_server(m.buf, m.len, loc[i], sv);
+        if (rf) fprintf(rf, "%s: %s\n", loc[i], ok ? sv->name : e[0] ? e : "no folders to read");
+        free(m.buf);
+        if (!ok || !dlna_pack(u, sizeof u - 4, 0, sv->ver, "0", sv->ctl) || web_known(out, u)) continue;
+        web_add_row(out, group, sv->name, "web:", u, sv->icon);
+        n++;
+    }
+    free(loc);
+    free(sv);
+    plog("dlna: %d answers, %d media servers", found, n);
+    if (!n) { snprintf(err, errsz, found < 0 ? "The home network could not be asked" : "No media server (DLNA) answered on the home network"); return -1; }
+    if (n == 1) {                                            /* the only one: its folders at once */
+        ChannelList l;
+        channel_list_init(&l);
+        char g[IPTV_NAME_MAX];
+        snprintf(g, sizeof g, "%s", out->items[0].name);
+        snprintf(u, sizeof u, "%s", out->items[0].url + 4);
+        if (dlna_folder(u, rf, g, &l, err, errsz) > 0 && l.count) { channel_list_free(out); *out = l; } else channel_list_free(&l);
+        err[0] = 0;
+    }
+    return 0;
+}
+
 /* 1.2.9: webcheck.txt keeps the last pages (five with the new one, 160 KB at most), the newest at the end */
 #define WEB_REPORT_HEAD "Vita IPTV "
 static FILE *web_report_open(void)
@@ -1623,6 +1842,7 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
     web_found_one = 0;
     web_t0 = now_ms();                                       /* 1.2.10 */
     web_js_list = web_js_home = 0;
+    web_title[0] = 0;
     web_subs_clear();
     snprintf(before, sizeof before, "%s", web_at);
     snprintf(web_from, sizeof web_from, "%s", web_at);
@@ -1632,7 +1852,8 @@ static int load_web(const Source *s, ChannelList *out, char *err, size_t errsz, 
     http_jar = cio_web_jar();                                /* 1.2.4z: the site's cookies, as a browser */
     web_jf = NULL;
     if (s->type == SRC_JELLYFIN) jf_begin(s);                /* 1.2.13 */
-    if (web_jf && (!row || w == WEB_OPEN || w == WEB_FIND)) { snprintf(web_at, sizeof web_at, "%s", jf_at); r = jf_page(s, row ? web_req.url : NULL, rf, out, err, errsz, note, notesz); }
+    if (s->type == SRC_DLNA) r = dlna_page(s, row ? web_req.url : NULL, row && w == WEB_MORE, rf, out, err, errsz, note, notesz);   /* 1.2.14 */
+    else if (web_jf && (!row || w == WEB_OPEN || w == WEB_FIND)) { snprintf(web_at, sizeof web_at, "%s", jf_at); r = jf_page(s, row ? web_req.url : NULL, rf, out, err, errsz, note, notesz); }
     else if (!row || w == WEB_OPEN || w == WEB_FIND) r = web_page_videos(s, row ? web_req.url : s->url, row ? before : NULL, row && w == WEB_FIND, rf, out, err, errsz, note, notesz);
     else r = web_page_links(s, w, before, rf, out, err, errsz, note, notesz);
     if (rf) fclose(rf);
@@ -1682,6 +1903,7 @@ static int load_list(const Source *s, ChannelList *out, char *err, size_t errsz,
     case SRC_ARCHIVE:                                        /* 1.5 */
         return load_archive(s, out, err, errsz, note, notesz);
     case SRC_JELLYFIN:                                       /* 1.2.13: its rows work as a web page's */
+    case SRC_DLNA:                                           /* 1.2.14: the same */
     case SRC_WEB:
         return load_web(s, out, err, errsz, note, notesz);
     case SRC_M3U_URL:
@@ -1707,7 +1929,7 @@ static int load_list(const Source *s, ChannelList *out, char *err, size_t errsz,
     } else {
         iptv_headers_dropped = 0;
         m3u_parse(m.buf, m.len, out);
-        if (out->count > 0 && s->type == SRC_M3U_URL) {      /* 1.1: the saved copy for the next time */
+        if (out->count > 0 && s->type == SRC_M3U_URL && !s->addr) {   /* (1.2.14: not of an address opened once) */      /* 1.1: the saved copy for the next time */
             CachePart part = { "m3u", m.buf, m.len };
             cache_save(s, &part, 1);
         }
@@ -1854,6 +2076,7 @@ static void load_run(void)
 }
 
 static void leave_episodes(void);
+static void adr_loaded(int rc, const char *e);
 
 /* Starts loading (the channels of s, or films / series of it); the main loop shows the progress (load_poll). */
 /* 0.4.0: no Wi-Fi connection: say so at once (it used to wait for a time-out and give a vague error).
@@ -1921,6 +2144,7 @@ static int load_poll(unsigned p)
     ui_footer(H, 1, NULL, 0);
     if (!job_done) return 0;
     job_active = 0;
+    adr_loaded(job.rc, job.err);                             /* 1.2.14 */
     dl_hold_end(DL_HOLD_LIST);                               /* 1.3.2: the downloads it stopped go on */
     if (job.rc != 0) {
         channel_list_free(&job.list);

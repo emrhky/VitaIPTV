@@ -1,0 +1,56 @@
+FFmpeg 7.1: the transform tables up to 16384 points only (static memory 17.9 -> 1.2 MB). Apply with: patch -p1
+License: LGPL 2.1 or later, like FFmpeg.
+
+--- a/libavutil/tx_template.c	2024-09-29 19:47:04.000000000 +0300
++++ b/libavutil/tx_template.c	2026-12-31 22:48:36.169360941 +0300
+@@ -29,6 +29,8 @@
+ #define TABLE_DEF(name, size) \
+     DECLARE_ALIGNED(32, TXSample, TX_TAB(ff_tx_tab_ ##name))[size]
+ 
++/* Vita: up to 16384 points. The tables for more (to 2097152 points, three sample types) are 18 MB of static memory; the
++ * audio decoders use 2048 at most (Vorbis with its longest blocks). */
+ #define SR_POW2_TABLES \
+     SR_TABLE(8)        \
+     SR_TABLE(16)       \
+@@ -42,13 +44,6 @@
+     SR_TABLE(4096)     \
+     SR_TABLE(8192)     \
+     SR_TABLE(16384)    \
+-    SR_TABLE(32768)    \
+-    SR_TABLE(65536)    \
+-    SR_TABLE(131072)   \
+-    SR_TABLE(262144)   \
+-    SR_TABLE(524288)   \
+-    SR_TABLE(1048576)   \
+-    SR_TABLE(2097152)   \
+ 
+ #define SR_TABLE(len) \
+     TABLE_DEF(len, len/4 + 1);
+@@ -721,13 +716,6 @@
+ DECL_SR_CODELET(4096,2048,1024)
+ DECL_SR_CODELET(8192,4096,2048)
+ DECL_SR_CODELET(16384,8192,4096)
+-DECL_SR_CODELET(32768,16384,8192)
+-DECL_SR_CODELET(65536,32768,16384)
+-DECL_SR_CODELET(131072,65536,32768)
+-DECL_SR_CODELET(262144,131072,65536)
+-DECL_SR_CODELET(524288,262144,131072)
+-DECL_SR_CODELET(1048576,524288,262144)
+-DECL_SR_CODELET(2097152,1048576,524288)
+ 
+ static av_cold int TX_NAME(ff_tx_fft_init)(AVTXContext *s,
+                                            const FFTXCodelet *cd,
+@@ -2157,13 +2145,6 @@
+     &TX_NAME(ff_tx_fft4096_ns_def),
+     &TX_NAME(ff_tx_fft8192_ns_def),
+     &TX_NAME(ff_tx_fft16384_ns_def),
+-    &TX_NAME(ff_tx_fft32768_ns_def),
+-    &TX_NAME(ff_tx_fft65536_ns_def),
+-    &TX_NAME(ff_tx_fft131072_ns_def),
+-    &TX_NAME(ff_tx_fft262144_ns_def),
+-    &TX_NAME(ff_tx_fft524288_ns_def),
+-    &TX_NAME(ff_tx_fft1048576_ns_def),
+-    &TX_NAME(ff_tx_fft2097152_ns_def),
+ 
+     /* Prime factor codelets */
+     &TX_NAME(ff_tx_fft3_ns_def),

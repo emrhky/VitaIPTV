@@ -1,6 +1,6 @@
 #ifndef MEMSTAT_H
 #define MEMSTAT_H
-/* 0.7.0: how much of the app's own memory (the newlib heap, _newlib_heap_size_user in main.c: 96 MB, taken at
+/* 0.7.0: how much of the app's own memory (the newlib heap, _newlib_heap_size_user in main.c: 96 MB, 112 since 1.2.15, taken at
  * start) is in use. sceKernelGetFreeMemorySize tells the system's memory outside it, which is not where the
  * channel lists, the queues and the film index cache live. */
 #include <malloc.h>

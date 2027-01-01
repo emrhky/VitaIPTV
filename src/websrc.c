@@ -742,7 +742,9 @@ static void unescape_url(const char *s, size_t n, char *out, size_t cap)
 {
     size_t o = 0;
     for (size_t i = 0; i < n && o + 1 < cap; ) {
-        if (s[i] == '\\' && i + 1 < n && s[i + 1] == '/') { out[o++] = '/'; i += 2; }
+        size_t bs = i;
+        while (bs < n && s[bs] == '\\') bs++;                /* (1.2.15: "\\\\/": JSON inside JSON) */
+        if (bs > i && bs < n && s[bs] == '/') { out[o++] = '/'; i = bs + 1; }
         else if (s[i] == '\\' && i + 5 < n && s[i + 1] == 'u') {
             unsigned v = 0;
             if (hex4(s + i + 2, s + n, &v) && v < 0x80) { out[o++] = (char)v; i += 6; }
@@ -968,8 +970,12 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
                 if (nl > 3 && !strcasecmp(nm + nl - 3, ".ia")) nm[nl - 3] = 0;
                 add_video(s, base, a, strlen(a), 0, nm);
             }
-        } else if ((tl == 6 && !strncasecmp(t, "iframe", 6)) || (tl == 5 && !strncasecmp(t, "embed", 5))) {
-            if (tag_attr(t, te, "src", a, sizeof a) && a[0] && s->nframes < WEB_MAX_FRAMES && strncasecmp(a, "about:", 6)) {
+        } else if ((tl == 6 && !strncasecmp(t, "iframe", 6)) || (tl == 5 && !strncasecmp(t, "embed", 5)) ||
+                   ((tl == 3 || tl == 9) && !strncasecmp(t, "amp", 3) && t[3] == '-' && (!strncasecmp(t + 3, "-iframe", 7) || !strncasecmp(t + 3, "-video-iframe", 13)))) {
+            /* 1.2.15: the ones loaded when they are scrolled to: their address waits in another attribute */
+            if ((!tag_attr(t, te, "src", a, sizeof a) || !a[0] || !strncasecmp(a, "about:", 6) || !strncasecmp(a, "data:", 5) || !strncasecmp(a, "javascript:", 11)) &&
+                !tag_attr(t, te, "data-src", a, sizeof a) && !tag_attr(t, te, "data-lazy-src", a, sizeof a) && !tag_attr(t, te, "data-litespeed-src", a, sizeof a)) a[0] = 0;
+            if (a[0] && s->nframes < WEB_MAX_FRAMES && strncasecmp(a, "about:", 6)) {
                 char full[IPTV_URL_MAX * 2];
                 web_resolve(base, a, full, sizeof full);
                 if (video_kind(full)) add_video(s, base, full, strlen(full), 0, NULL);
@@ -1031,6 +1037,17 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
         }
         p += 12;
     }
+    /* 1.2.15: a whole address written for a query: "https%3A%2F%2Fhost%2Fa.m3u8%3Ft%3D1" */
+    for (const char *p = html; (p = ci_find(p, end, "%3A%2F%2F")); p += 9) {
+        const char *st = p, *en = p;
+        while (st > html && isalpha((unsigned char)st[-1]) && p - st < 6) st--;
+        while (en < end && (isalnum((unsigned char)*en) || strchr("%-_.~+", *en)) && *en) en++;
+        size_t n = (size_t)(en - st);
+        char u[IPTV_URL_MAX * 2];
+        if (strncasecmp(st, "http", 4) || n < 16 || n >= IPTV_URL_MAX * 2) continue;
+        url_decode(st, n, u, sizeof u);
+        if (video_kind(u) > 0) add_video(s, base, u, strlen(u), 0, NULL);
+    }
     /* any address of a video file / playlist written anywhere (scripts, data: __NEXT_DATA__ ...) */
     static const char *const EXTS[] = { ".m3u8", ".mpd", ".mp4", ".m4v", ".webm", ".mkv" };
     for (size_t e = 0; e < sizeof EXTS / sizeof EXTS[0]; e++) {
@@ -1043,6 +1060,7 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
             const char *en = after;
             for (;;) {
                 if (en + 5 <= end && !strncmp(en, "&amp;", 5)) { en += 5; continue; }   /* (an & written for HTML) */
+                if (en + 5 <= end && (!strncmp(en, "&quot", 5) || !strncmp(en, "&#34;", 5) || !strncmp(en, "&#39;", 5) || !strncmp(en, "&apos", 5))) break;   /* 1.2.15: a quote (data-setup="{&quot;...") */
                 if (en < end && url_char(*en) && !(*en == '\\' && en + 1 < end && en[1] != '/' && en[1] != 'u')) { en++; continue; }
                 break;
             }
@@ -1073,10 +1091,59 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
         if (al < 5 || (strncasecmp(audio + al - 4, ".ogg", 4) && strncasecmp(audio + al - 4, ".wav", 4) && strncasecmp(audio + al - 5, ".opus", 5) && strncasecmp(audio + al - 5, ".flac", 5)))
             add_video(s, base, audio, strlen(audio), WV_FILE, NULL);
     }
+    if (!s->n && !s->nframes) {                              /* 1.2.15: the player's page as said to search engines: embedUrl */
+        for (const char *p = html; (p = ci_find(p, end, "embedurl")) && !s->nframes; p += 8) {
+            const char *v = p + 8, *te;
+            if (v < end && (*v == '"' || *v == '\'')) v++;
+            v = js_ws(v, end);
+            char e[IPTV_URL_MAX * 2] = "", full[IPTV_URL_MAX * 2];
+            if (v < end && *v == ':') { v = js_ws(v + 1, end); if (v < end && *v == '"') js_str(v, end, e, sizeof e); }
+            else {                                           /* <meta itemprop=embedURL content=...>, <link ... href=...> */
+                const char *t = p;
+                while (t > html && *t != '<' && *t != '>') t--;
+                if (*t == '<' && (te = memchr(p, '>', (size_t)(end - p))) && !tag_attr(t + 1, te, "content", e, sizeof e)) tag_attr(t + 1, te, "href", e, sizeof e);
+            }
+            if (!e[0]) continue;
+            web_resolve(base, e, full, sizeof full);
+            if (strncasecmp(full, "http", 4) || !strcmp(full, base)) continue;
+            if (video_kind(full) > 0) add_video(s, base, full, strlen(full), 0, NULL); else web_add_frame(s, full);
+        }
+    }
     static const char *const DRM[] = { "widevine", "playready", "fairplay", "licenseurl", "license_url", "drmconfig", "\"drm\"" };
     for (size_t i = 0; i < sizeof DRM / sizeof DRM[0]; i++) if (ci_find(html, end, DRM[i])) s->drm = 1;
     if (ci_find(html, end, "jwplayer(") || ci_find(html, end, "videojs(") || ci_find(html, end, "new Hls(") ||
         ci_find(html, end, "new Plyr") || ci_find(html, end, "shaka.Player") || ci_find(html, end, "new Clappr")) s->js_player = 1;
+}
+
+static size_t host_part(const char *url, const char **h);
+int web_scripts(const char *html, size_t len, const char *base, char (*out)[IPTV_URL_MAX], int max)
+{
+    static const char *const NO[] = { "google", "gtag", "gtm.", "analytics", "doubleclick", "facebook", "imasdk", "youtube", "hotjar", "yandex", "captcha", "challenge",
+                                      "turnstile", "criteo", "taboola", "onesignal", "sentry", "adservice", "amazon-adsystem", "cookie", "gemius", "scorecard" };
+    const char *end = html + len, *bh, *h;
+    char a[IPTV_URL_MAX * 2], u[IPTV_URL_MAX * 2], ty[48];
+    int n = 0;
+    size_t bl = host_part(base, &bh);
+    for (const char *p = html; n < max && (p = memchr(p, '<', (size_t)(end - p))); p++) {
+        const char *te = memchr(p, '>', (size_t)(end - p)), *t = p + 1;
+        if (!te) break;
+        int sc = te - t > 7 && !strncasecmp(t, "script", 6) && isspace((unsigned char)t[6]), ln = te - t > 5 && !strncasecmp(t, "link", 4) && isspace((unsigned char)t[4]);
+        if (!sc && !ln) continue;
+        if (!tag_attr(t, te, sc ? "type" : "rel", ty, sizeof ty)) ty[0] = 0;
+        if (sc ? (ty[0] && !ci_str(ty, "javascript") && !ci_str(ty, "module")) : strcasecmp(ty, "modulepreload") != 0) continue;
+        if (!tag_attr(t, te, sc ? "src" : "href", a, sizeof a) || !a[0]) continue;
+        unescape_url(a, strlen(a), u, sizeof u);
+        web_resolve(base, u, a, sizeof a);
+        if (strncasecmp(a, "http", 4) || strlen(a) >= IPTV_URL_MAX) continue;
+        int no = ci_find(t, te, "nomodule") != NULL;
+        for (size_t i = 0; i < sizeof NO / sizeof NO[0] && !no; i++) no = ci_str(a, NO[i]) != 0;
+        size_t hl = host_part(a, &h);
+        int same = hl == bl && !strncasecmp(h, bh, bl);
+        if (!same && sc && ci_find(t, te, " async")) no = 1;   /* (another site's, of no fixed time) */
+        for (int i = 0; i < n && !no; i++) no = !strcmp(out[i], a);
+        if (!no) memcpy(out[n++], a, strlen(a) + 1);
+    }
+    return n;
 }
 
 /* ---- 1.2.8: the pages a page leads to, and its search ---- */
@@ -2470,6 +2537,253 @@ int jf_item(const char *json, size_t len, const char *base, const char *key, Web
             snprintf(s->subs[s->nsubs++], IPTV_URL_MAX, "%s/Videos/%s/%s/Subtitles/%d/0/Stream.srt?ApiKey=%s#lang=%s", base, x->id, src.id, sub[k].idx, key, sub[k].lang);
     free(x);
     return 1;
+}
+
+/* ================================================================ 1.2.14 ================ */
+
+/* ---- open archives with an interface of their own: the NASA library (images-api.nasa.gov, no key; its documents), and
+ * media.ccc.de (voctoweb's /public interface). Only when the user writes their address, as archive.org's ---- */
+#define NASA_API "https://images-api.nasa.gov/"
+#ifndef CCC_API
+#define CCC_HOST "media.ccc.de"
+#define CCC_WEB "https://media.ccc.de/"
+#define CCC_API "https://api.media.ccc.de/public/"
+#endif
+#define CCC_PAGE 100
+static int url_path(const char *url, const char **p, size_t *n, const char **q)   /* the path without its slashes, the query */
+{
+    const char *s = strstr(url, "://");
+    if (!s) return 0;
+    s += 3;
+    s += strcspn(s, "/?#");
+    while (*s == '/') s++;
+    *n = strcspn(s, "?#");
+    *q = s + *n;
+    *p = s;
+    while (*n && s[*n - 1] == '/') --*n;
+    return 1;
+}
+int oa_site(const char *url)
+{
+    if (host_in(url, "images.nasa.gov") || host_in(url, "images-api.nasa.gov")) return OA_NASA;
+    if (host_in(url, CCC_HOST)) return OA_CCC;
+    return 0;
+}
+int oa_api(const char *url, char *out, size_t cap)           /* as pt_api */
+{
+    const char *p, *q;
+    size_t n;
+    char v[300];
+    int site = oa_site(url);
+    if (!site || !url_path(url, &p, &n, &q)) return 0;
+    if (site == OA_CCC && oa_is_api(url)) {                  /* (a bookmark of such a list) */
+        const char *e = url + sizeof CCC_API - 1;
+        snprintf(out, cap, "%s", url);
+        return strncmp(e, "events/", 7) || !strncmp(e + 7, "search?", 7) || !strncmp(e + 7, "recent?", 7) || !strncmp(e + 7, "popular?", 8) ? 1 : 2;
+    }
+#define OA_IS(x) (n == sizeof(x) - 1 && !strncmp(p, x, sizeof(x) - 1))
+#define OA_IN(x) (n > sizeof(x) - 1 && !strncmp(p, x, sizeof(x) - 1) && !memchr(p + sizeof(x) - 1, '/', n - (sizeof(x) - 1)))
+    if (site == OA_NASA) {
+        if (host_in(url, "images-api.nasa.gov")) {
+            snprintf(out, cap, "%s", url);
+            return OA_IS("search") ? 1 : OA_IN("asset/") ? 2 : 0;
+        }
+        const char *id = OA_IN("details/") ? p + 8 : OA_IN("details-") ? p + 8 : OA_IN("video/") ? p + 6 : NULL;
+        if (id) { snprintf(out, cap, NASA_API "asset/%.*s", (int)(p + n - id), id); return 2; }
+        q_value(q, "q", v, sizeof v);
+        if (!v[0]) q_value(q, "search", v, sizeof v);
+        if (n && !v[0] && !OA_IS("search-results") && !OA_IS("search")) return 0;
+        snprintf(out, cap, NASA_API "search?media_type=video%s%s", v[0] ? "&q=" : "", v);
+        return 1;
+    }
+    if (OA_IN("v/")) { snprintf(out, cap, CCC_API "events/%.*s", (int)n - 2, p + 2); return 2; }
+    if (OA_IN("c/")) { snprintf(out, cap, CCC_API "conferences/%.*s", (int)n - 2, p + 2); return 1; }
+    q_value(q, "q", v, sizeof v);
+    if (OA_IS("search") && v[0]) { snprintf(out, cap, CCC_API "events/search?per_page=%d&page=1&q=%s", CCC_PAGE, v); return 1; }
+    if (!n || OA_IS("recent")) { snprintf(out, cap, CCC_API "events/recent?per_page=%d&page=1", CCC_PAGE); return 1; }
+    if (OA_IS("popular")) { snprintf(out, cap, CCC_API "events/popular?per_page=%d&page=1", CCC_PAGE); return 1; }
+    if (OA_IS("a") || OA_IS("b")) { snprintf(out, cap, CCC_API "conferences"); return 1; }
+    return 0;
+}
+int oa_search(const char *url, char *out, size_t cap)
+{
+    int site = oa_site(url);
+    if (!site) return 0;
+    if (site == OA_NASA) snprintf(out, cap, "%s", NASA_API "search?media_type=video&q=%s");
+    else snprintf(out, cap, CCC_API "events/search?per_page=%d&page=1&q=%%s", CCC_PAGE);
+    return 1;
+}
+int oa_is_api(const char *url) { return !strncmp(url, NASA_API "search?", sizeof(NASA_API "search?") - 1) || !strncmp(url, CCC_API, sizeof CCC_API - 1); }
+static void to_https(char *u, size_t cap)                    /* (the NASA library writes http:// and blanks in its addresses) */
+{
+    size_t n = strlen(u);
+    if (!strncasecmp(u, "http://", 7) && n + 2 < cap) { memmove(u + 5, u + 4, n - 3); u[4] = 's'; n++; }
+    for (char *p = u; *p; p++) if (*p == ' ' && n + 3 < cap) { memmove(p + 3, p + 1, strlen(p)); memcpy(p, "%20", 3); n += 2; }
+}
+typedef struct {
+    char id[300], title[IPTV_NAME_MAX * 2], desc[480], date[16], img[IPTV_URL_MAX], url[IPTV_URL_MAX], type[16], conf[120], acr[80];
+    int dur;
+    const char *data, *links, *recs;
+} OaItem;
+static void oa_member(void *ctx, const char *key, const char *v, const char *end)
+{
+    OaItem *x = ctx;
+    char b[32];
+    if (!strcmp(key, "nasa_id") || !strcmp(key, "slug")) js_text(v, end, x->id, sizeof x->id);
+    else if (!strcmp(key, "title")) js_text(v, end, x->title, sizeof x->title);
+    else if (!strcmp(key, "description")) js_text(v, end, x->desc, sizeof x->desc);
+    else if (!strcmp(key, "media_type")) js_text(v, end, x->type, sizeof x->type);
+    else if (!strcmp(key, "date_created") || !strcmp(key, "release_date")) js_text(v, end, x->date, 11);
+    else if ((!strcmp(key, "thumb_url") || !strcmp(key, "logo_url")) && *v == '"') js_text(v, end, x->img, sizeof x->img);
+    else if (!strcmp(key, "poster_url") && *v == '"' && !x->img[0]) js_text(v, end, x->img, sizeof x->img);
+    else if (!strcmp(key, "conference_title")) js_text(v, end, x->conf, sizeof x->conf);
+    else if (!strcmp(key, "acronym")) js_text(v, end, x->acr, sizeof x->acr);
+    else if (!strcmp(key, "duration")) { js_text(v, end, b, sizeof b); x->dur = atoi(b); }
+    else if (!strcmp(key, "data") && *v == '[') x->data = v;
+    else if (!strcmp(key, "links") && *v == '[') x->links = v;
+    else if (!strcmp(key, "recordings") && *v == '[') x->recs = v;
+}
+typedef struct { char href[IPTV_URL_MAX], rel[24], render[16]; } OaLink;
+static void oa_link(void *ctx, const char *key, const char *v, const char *end)
+{
+    OaLink *l = ctx;
+    if (!strcmp(key, "href") && *v == '"') js_text(v, end, l->href, sizeof l->href);
+    else if (!strcmp(key, "rel")) js_text(v, end, l->rel, sizeof l->rel);
+    else if (!strcmp(key, "render")) js_text(v, end, l->render, sizeof l->render);
+}
+/* the objects of an array one by one: *p (after its '[') moves on; NULL = the end */
+static const char *js_each(const char **p, const char *end)
+{
+    while (*p) {
+        *p = js_ws(*p, end);
+        if (*p >= end || **p == ']') return *p = NULL;
+        if (**p == ',') { ++*p; continue; }
+        const char *o = *p;
+        *p = js_skip(o, end);
+        if (*o == '{') return o;
+    }
+    return NULL;
+}
+typedef struct { const char *items, *links, *events, *confs, *col; } OaTop;
+static void oa_top(void *ctx, const char *key, const char *v, const char *end)
+{
+    OaTop *t = ctx;
+    (void)end;
+    if (!strcmp(key, "collection") && *v == '{') t->col = v;
+    else if (!strcmp(key, "items") && *v == '[') t->items = v;
+    else if (!strcmp(key, "links") && *v == '[') t->links = v;
+    else if (!strcmp(key, "events") && *v == '[') t->events = v;
+    else if (!strcmp(key, "conferences") && *v == '[') t->confs = v;
+}
+int oa_list(const char *json, size_t len, const char *url, WebCard *out, int max, char *next, size_t ncap)
+{
+    const char *end = json + len, *o;
+    OaTop t = { 0 };
+    OaItem *x = malloc(sizeof *x);
+    int n = 0, seen = 0;
+    if (ncap) next[0] = 0;
+    if (!x || !len || !js_object(json, end, oa_top, &t)) { free(x); return 0; }
+    if (t.col) { t.items = t.links = NULL; js_object(t.col, end, oa_top, &t); }
+    const char *arr = t.items ? t.items : t.events ? t.events : t.confs, *p = arr ? arr + 1 : NULL;
+    while (n < max && p && (o = js_each(&p, end))) {
+        char d[24], nm[IPTV_NAME_MAX * 2 + 24];
+        memset(x, 0, sizeof *x);
+        js_object(o, end, oa_member, x);
+        seen++;
+        if (x->data) {                                       /* the NASA library's: its words are one step deeper */
+            const char *k = x->data + 1, *links = x->links, *q = js_each(&k, end);
+            if (q) js_object(q, end, oa_member, x);
+            if (x->type[0] && strcmp(x->type, "video") && strcmp(x->type, "audio")) continue;
+            for (k = links ? links + 1 : NULL; k && (q = js_each(&k, end)); ) {
+                OaLink l = { "", "", "" };
+                js_object(q, end, oa_link, &l);
+                if (l.href[0] && !strcmp(l.render, "image") && (!x->img[0] || strstr(l.href, "~thumb") || strstr(l.href, "~small"))) snprintf(x->img, sizeof x->img, "%s", l.href);
+            }
+            to_https(x->img, sizeof x->img);
+        }
+        const char *id = t.confs && arr == t.confs ? x->acr : x->id;
+        if (!id[0] || !x->title[0]) continue;
+        WebCard *c = &out[n];
+        memset(c, 0, sizeof *c);
+        char e[IPTV_URL_MAX];
+        url_encode_q(id, e, sizeof e, 0);
+        if ((size_t)snprintf(c->url, sizeof c->url, t.items ? "https://images.nasa.gov/details/%s" : arr == t.confs ? CCC_WEB "c/%s" : CCC_WEB "v/%s", e) >= sizeof c->url) continue;
+        dur_text(x->dur, d, sizeof d);
+        if (!d[0] && x->date[0] && arr != t.confs) snprintf(d, sizeof d, " \xC2\xB7 %.4s", x->date);
+        snprintf(nm, sizeof nm, "%s", x->title);
+        title_dur(c->title, sizeof c->title, nm, d);
+        snprintf(c->img, sizeof c->img, "%s", x->img);
+        c->q = 3;
+        n++;
+    }
+    if (t.items) {
+        for (p = t.links ? t.links + 1 : NULL; p && (o = js_each(&p, end)); ) {
+            OaLink l = { "", "", "" };
+            js_object(o, end, oa_link, &l);
+            if (!strcmp(l.rel, "next") && strlen(l.href) + 1 < sizeof l.href) { to_https(l.href, sizeof l.href); if (oa_is_api(l.href)) snprintf(next, ncap, "%s", l.href); }
+        }
+    } else if (strstr(url, "per_page=") && seen >= CCC_PAGE) {   /* (the page's number goes on; a page that is not full is the last) */
+        const char *g = strstr(url, "&page=");
+        if (g && snprintf(next, ncap, "%.*s&page=%d%s", (int)(g - url), url, atoi(g + 6) + 1, g + 6 + strspn(g + 6, "0123456789")) >= (int)ncap) next[0] = 0;
+    }
+    free(x);
+    return n;
+}
+typedef struct { char mime[40], url[IPTV_URL_MAX], lang[24]; int h, w; } OaRec;
+static void oa_rec(void *ctx, const char *key, const char *v, const char *end)
+{
+    OaRec *r = ctx;
+    char b[24];
+    if (!strcmp(key, "mime_type")) js_text(v, end, r->mime, sizeof r->mime);
+    else if (!strcmp(key, "recording_url") && *v == '"') js_text(v, end, r->url, sizeof r->url);
+    else if (!strcmp(key, "language")) js_text(v, end, r->lang, sizeof r->lang);
+    else if (!strcmp(key, "height")) { js_text(v, end, b, sizeof b); r->h = atoi(b); }
+    else if (!strcmp(key, "width")) { js_text(v, end, b, sizeof b); r->w = atoi(b); }
+}
+static int size_score(int h) { return h > 1080 ? 1 : h > 720 ? 1500 - h : h ? 1000 + h : 900; }   /* up to 720p the bigger one first */
+int oa_video(const char *json, size_t len, const char *url, WebScan *s)
+{
+    const char *end = json + len, *o, *p;
+    int before = s->n, best = 0;
+    char u[IPTV_URL_MAX] = "";
+    if (oa_site(url) == OA_NASA) {                           /* the files of one: "ID~orig.mp4", "ID~medium.mp4", "ID.srt"... */
+        static const struct { const char *t; int sc; } Z[] = { { "~medium.mp4", 9 }, { "~large.mp4", 8 }, { "~orig.mp4", 7 }, { "~mobile.mp4", 6 }, { "~small.mp4", 5 },
+                                                               { "~preview.mp4", 1 }, { ".mp4", 4 }, { "~128k.mp3", 3 }, { ".mp3", 2 } };
+        OaTop t = { 0 };
+        if (!len || !js_object(json, end, oa_top, &t)) return 0;
+        if (t.col) js_object(t.col, end, oa_top, &t);
+        for (p = t.items ? t.items + 1 : NULL; p && (o = js_each(&p, end)); ) {
+            OaLink l = { "", "", "" };
+            js_object(o, end, oa_link, &l);
+            to_https(l.href, sizeof l.href);
+            size_t n = strlen(l.href);
+            if (strncmp(l.href, "https://", 8)) continue;
+            if (n > 4 && (!strcasecmp(l.href + n - 4, ".srt") || !strcasecmp(l.href + n - 4, ".vtt"))) add_video(s, url, l.href, n, 0, NULL);
+            if (!s->poster[0] && n > 10 && !strcasecmp(l.href + n - 10, "~thumb.jpg")) snprintf(s->poster, sizeof s->poster, "%s", l.href);
+            for (size_t k = 0; k < sizeof Z / sizeof Z[0]; k++)
+                if (Z[k].sc > best && n > strlen(Z[k].t) && !strcasecmp(l.href + n - strlen(Z[k].t), Z[k].t)) { best = Z[k].sc; snprintf(u, sizeof u, "%s", l.href); break; }
+        }
+    } else {
+        OaItem *x = calloc(1, sizeof *x);
+        if (!x || !len || !js_object(json, end, oa_member, x)) { free(x); return 0; }
+        if (!s->title[0]) snprintf(s->title, sizeof s->title, "%.*s", (int)sizeof s->title - 1, x->title);
+        if (!s->plot[0]) { html_text(x->desc); snprintf(s->plot, sizeof s->plot, "%s", x->desc); }
+        if (!s->poster[0]) snprintf(s->poster, sizeof s->poster, "%s", x->img);
+        for (p = x->recs ? x->recs + 1 : NULL; p && (o = js_each(&p, end)); ) {
+            OaRec r = { "", "", "", 0, 0 };
+            js_object(o, end, oa_rec, &r);
+            int sc = !strcmp(r.mime, "video/mp4") ? size_score(r.h) : !strcmp(r.mime, "audio/mpeg") ? 1 : 0;
+            if (r.url[0] && sc > best) { best = sc; snprintf(u, sizeof u, "%s", r.url); }
+            if (r.url[0] && (!strcmp(r.mime, "text/vtt") || !strcmp(r.mime, "application/x-subrip")) && strlen(r.url) + 12 < sizeof r.url && !strchr(r.url, '#')) {
+                strcat(r.url, "#lang=");
+                strncat(r.url, r.lang, 3);
+                add_video(s, url, r.url, strlen(r.url), 0, NULL);
+            }
+        }
+        free(x);
+    }
+    if (u[0]) add_video(s, url, u, strlen(u), WV_FILE, NULL);
+    return s->n > before;
 }
 
 int web_hls_check(const char *m3u8, size_t len)

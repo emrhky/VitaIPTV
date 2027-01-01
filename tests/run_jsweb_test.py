@@ -65,6 +65,14 @@ P = {
  "drm": ("<script>navigator.requestMediaKeySystemAccess('com.widevine.alpha',[{}]).catch(()=>{})</script>", ["drm"], ["video"]),
  "robot": ("<script src='https://challenges.cloudflare.com/turnstile/v0/api.js'></script><script>fetch('/cdn-cgi/challenge-platform/scripts/jsd/main.js').catch(()=>{})</script>", ["robot", "requests 0"], ["video"]),
  "lan": ("<script>for(const h of ['192.168.1.1','127.0.0.1:8090','10.0.0.2','localhost','[::1]','0x7f.1','2130706433','router','u@172.16.0.1'])fetch('http://'+h+'/a.json').catch(()=>{});const v=document.createElement('video');v.src='http://192.168.1.9/x.m3u8'</script>", ["requests 0"], ["video"]),
+ # 1.2.15: the advert library is never loaded, the player goes on; a master playlist made in the page; an address in a message; srcdoc
+ "ima": ("<div id=ad></div><video id=v></video><script src='//imasdk.googleapis.com/js/sdkloader/ima3.js'></script><script>const I=google.ima,go=()=>{v.src='https://cdn.test/v/master.m3u8'};I.settings.setLocale('tr');const c=new I.AdDisplayContainer(ad,v);c.initialize();const l=new I.AdsLoader(c);l.getSettings().setVpaidMode(I.ImaSdkSettings.VpaidMode.ENABLED);l.addEventListener(I.AdsManagerLoadedEvent.Type.ADS_MANAGER_LOADED,()=>{throw 1});l.addEventListener(I.AdErrorEvent.Type.AD_ERROR,e=>{if(e.getError().getErrorCode()===1009)go()},false);const r=new I.AdsRequest();r.adTagUrl='https://ads.test/x';l.requestAds(r)</script>", [HLS, "requests 0", "errors 0"], []),
+ "gpt": ("<video id=v></video><script>window.googletag=window.googletag||{cmd:[]};googletag.cmd.push(()=>{googletag.pubads().enableSingleRequest();googletag.enableServices();v.src='https://cdn.test/v/master.m3u8'})</script><script async src='https://securepubads.g.doubleclick.net/tag/js/gpt.js'></script>", [HLS, "requests 0"], []),
+ "blobmaster": ("<video id=v></video><script>v.src=URL.createObjectURL(new Blob(['#EXTM3U\\n#EXT-X-STREAM-INF:BANDWIDTH=9,RESOLUTION=1920x1080\\nhttps://cdn.test/v/1080.m3u8\\n#EXT-X-STREAM-INF:BANDWIDTH=5,RESOLUTION=1280x720\\nhttps://cdn.test/v/master.m3u8\\n#EXT-X-STREAM-INF:BANDWIDTH=2,RESOLUTION=640x360\\nhttps://cdn.test/v/360.m3u8\\n'],{type:'application/x-mpegURL'}))</script>", [HLS], ["blob", "video hls https://cdn.test/v/1080.m3u8", "video hls https://cdn.test/v/360.m3u8"]),
+ "blobsound": ("<video id=v></video><script>v.src='data:application/x-mpegurl,'+encodeURIComponent('#EXTM3U\\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",URI=\"https://cdn.test/a.m3u8\"\\n#EXT-X-STREAM-INF:BANDWIDTH=9,AUDIO=\"a\"\\nhttps://cdn.test/v/1080.m3u8\\n')</script>", ["blob"], ["video"]),
+ "message": ("<iframe id=f src='//p.test/e'></iframe><script>f.contentWindow.postMessage(JSON.stringify({o:{src:'https://cdn.test/v/master.m3u8'}}),'*');f.contentWindow.postMessage({a:1},'*')</script>", [HLS], []),
+ "srcdoc": ("<iframe srcdoc=\"<video src='https://cdn.test/v/master.m3u8'></video>\"></iframe>", [HLS], []),
+ "youtube": ("<div id=p></div><script>const t=document.createElement('script');t.src='https://www.youtube.com/iframe_api';document.head.append(t);function onYouTubeIframeAPIReady(){new YT.Player('p',{videoId:'x'})}</script>", ["frame https://www.youtube.com/embed/", "requests 0"], ["video"]),
  "blob": ("<video id=v></video><script>v.src=URL.createObjectURL(new Blob(['#EXTM3U'],{type:'application/vnd.apple.mpegurl'}))</script>", ["blob"], ["video"]),
  "none": ("<script>setInterval(()=>{},10)</script>", ["ended finished"], ["video"]),
  "loop": ("<script>while(1){}</script>", ["ended time"], []),
@@ -97,7 +105,68 @@ MCF, MLIB = mbedtls_pc.build()
 src = open(f"{ROOT}/src/app/loading.c", encoding="utf-8").read()
 a, b = src.index("/* ---- 1.2.8: a web page's links as a list"), src.index("/* 1.5: an archive film opened")
 open(f"{T}/loadweb_part.h", "w").write(src[a:b])
-cc(f"gcc {SAN} {MCF} -DHAVE_TLS -DWEB_JS_MS=15000 -DJF_FILE='\"{T}/jf.txt\"' -DPT_INDEX='\"localhost\"' -I{T} -I{Q} -I{ROOT}/src {ROOT}/tests/test_loadweb.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/dash.c {ROOT}/src/jsweb.c {ROOT}/src/websrc.c {ROOT}/src/iptv.c {ROOT}/src/srt.c {QO} {MLIB} -lm -lpthread -o {T}/lw")
+ad = open(f"{ROOT}/src/app/address.c").read()                # 1.2.14
+open(f"{T}/address_part.h", "w").write(ad[ad.index("/* the first bytes the server sends"):ad.index("/* a playlist just saved with")])
+UP = []
+class A14(BaseHTTPRequestHandler):                           # 1.2.14: media.ccc.de's interface, a DLNA server, addresses of all kinds
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def out(self, b, code=200, ct="application/json"):
+        b = b.encode() if isinstance(b, str) else b
+        self.send_response(code); self.send_header("Content-Type", ct); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        p = self.path; UP.append(p)
+        ev = lambda i: {"guid": f"g{i}", "title": f"Talk {i}", "slug": f"38c3-{i}-talk", "description": "Konu", "duration": 3661, "length": 1, "thumb_url": f"http://t.test/{i}.jpg", "poster_url": f"http://t.test/{i}p.jpg", "release_date": "2026-01-02T00:00:00Z", "conference_title": "38C3", "persons": ["a", "b"], "url": "x"}
+        if p == "/public/events/recent?per_page=100&page=1": self.out(json.dumps({"events": [ev(i) for i in range(100)]}))
+        elif p == "/public/events/recent?per_page=100&page=2": self.out(json.dumps({"events": [ev(i) for i in range(100, 103)]}))
+        elif p == "/public/events/search?per_page=100&page=1&q=linux%20kernel": self.out(json.dumps({"events": [dict(ev(7), recordings=[{"mime_type": "video/mp4", "recording_url": "x"}])]}))
+        elif p.startswith("/public/events/search"): self.out(json.dumps({"events": []}))
+        elif p == "/public/conferences": self.out(json.dumps({"conferences": [{"acronym": "38c3", "title": "38C3", "logo_url": "http://t.test/l.png"}]}))
+        elif p == "/public/conferences/38c3": self.out(json.dumps({"acronym": "38c3", "title": "38C3", "events": [ev(1), ev(2)]}))
+        elif p == "/public/events/38c3-1-talk":
+            b = f"http://{self.headers['Host']}"
+            R = lambda m, h, f, l="eng": {"mime_type": m, "height": h, "width": h * 2, "recording_url": f"{b}/f/{f}", "language": l}
+            self.out(json.dumps(dict(ev(1), recordings=[R("video/webm", 720, "a.webm"), R("video/mp4", 1080, "hd.mp4"), R("audio/mpeg", 0, "a.mp3"), R("video/mp4", 576, "sd.mp4"), R("application/x-subrip", 0, "s.srt", "deu")])))
+        elif p == "/f/s.srt": self.out("1\n00:00:01,000 --> 00:00:02,000\nHallo\n")
+        elif p == "/desc.xml": self.out(DESC, ct="text/xml")
+        elif p == "/a/list": self.out("\xef\xbb\xbf#EXTM3U\n#EXTINF:-1,A\nhttp://x/1.ts\n".encode("latin1"))
+        elif p == "/a/hls": self.out("#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:6,\na.ts\n")
+        elif p == "/a/mpd": self.out("<?xml version='1.0'?>\n<MPD type='static'></MPD>")
+        elif p == "/a/film": self.out(b"\0\0\0\x18ftypisom" + b"\0" * 9000)
+        elif p == "/a/page": self.out("<!doctype html><title>x</title>")
+        elif p == "/a/live":                                  # a stream without an end
+            self.send_response(200); self.send_header("Connection", "close"); self.end_headers()
+            try:
+                while True: self.wfile.write((b"\x47" + b"\0" * 187) * 20)
+            except OSError: pass
+        else: self.out("no", 404)
+    def do_POST(self):
+        b = self.rfile.read(int(self.headers["Content-Length"])).decode(); UP.append(("POST", self.path, b, self.headers.get("SOAPAction")))
+        oid = re.search("<ObjectID>(.*?)</ObjectID>", b).group(1); st = int(re.search("<StartingIndex>(.*?)<", b).group(1))
+        if self.path != "/ctl/cd": return self.out("no", 404)
+        import html
+        if oid == "0": d, n, t = '<container id="64" parentID="0" childCount="2"><dc:title>Videolar</dc:title><upnp:class>object.container.storageFolder</upnp:class></container><container id="a&amp;b:1"><dc:title>M\u00fczik &amp; ses</dc:title></container>', 2, 2
+        elif oid == "64": d, n, t = "".join(DITEM.format(i=i, h=self.headers["Host"]) for i in range(st, min(st + 100, 130))), min(100, 130 - st), 130
+        elif oid == "a&amp;b:1": d, n, t = "", 0, 0
+        else: return self.out("no", 500)
+        d = '<DIDL-Lite xmlns:dc="x" xmlns:upnp="y">' + d + "</DIDL-Lite>"
+        self.out(f'<?xml version="1.0"?><s:Envelope xmlns:s="e"><s:Body><u:BrowseResponse xmlns:u="z"><Result>{html.escape(d)}</Result><NumberReturned>{n}</NumberReturned><TotalMatches>{t}</TotalMatches><UpdateID>1</UpdateID></u:BrowseResponse></s:Body></s:Envelope>', ct="text/xml")
+DESC = """<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device><friendlyName>Modem &amp; USB</friendlyName><iconList><icon><mimetype>image/png</mimetype><url>/i.png</url></icon></iconList>
+<serviceList><service><serviceType>urn:schemas-upnp-org:service:ConnectionManager:1</serviceType><controlURL>/ctl/cm</controlURL></service><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>/ctl/cd</controlURL></service></serviceList></device></root>"""
+DITEM = '<item id="64$0${i}" parentID="64"><dc:title>Film {i}</dc:title><upnp:class>object.item.videoItem</upnp:class><res protocolInfo="http-get:*:video/mpeg:DLNA.ORG_CI=1" duration="1:00:00.000">http://{h}/t/{i}.mpg</res><res size="5" duration="1:02:03.000" protocolInfo="http-get:*:video/x-matroska:*">http://{h}/m/{i}.mkv?a=1&amp;b=2</res></item>'
+import socket
+asrv = ThreadingHTTPServer(("0.0.0.0", 0), A14)
+threading.Thread(target=asrv.serve_forever, daemon=True).start()
+AB = f"http://127.0.0.2:{asrv.server_port}"
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); udp.bind(("127.0.0.1", 0))
+UDP_ON = [1]
+def ssdp():
+    while True:
+        b, frm = udp.recvfrom(2000)
+        if UDP_ON[0] and b.startswith(b"M-SEARCH * HTTP/1.1\r\n") and b"MAN: \"ssdp:discover\"" in b: udp.sendto(f"HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nLocation: http://127.0.0.1:{asrv.server_port}/desc.xml\r\nST: x\r\n\r\n".encode(), frm)
+threading.Thread(target=ssdp, daemon=True).start()
+A14D = f"""-DCCC_HOST='"127.0.0.2"' -DCCC_WEB='"{AB}/"' -DCCC_API='"{AB}/public/"' -DSSDP_IP='"127.0.0.1"' -DSSDP_PORT={udp.getsockname()[1]} -DDLNA_MS=1200"""
+cc(f"gcc {SAN} {MCF} -DHAVE_TLS {A14D} -DWEB_JS_MS=15000 -DJF_FILE='\"{T}/jf.txt\"' -DPT_INDEX='\"localhost\"' -I{T} -I{Q} -I{ROOT}/src {ROOT}/tests/test_loadweb.c {ROOT}/src/curlio.c {ROOT}/src/hls.c {ROOT}/src/dash.c {ROOT}/src/jsweb.c {ROOT}/src/websrc.c {ROOT}/src/addr.c {ROOT}/src/dlna.c {ROOT}/src/iptv.c {ROOT}/src/srt.c {QO} {MLIB} -lm -lpthread -o {T}/lw")
 LOG = []
 import time
 ROBFEED = [1]
@@ -238,6 +307,9 @@ class H(BaseHTTPRequestHandler):
         elif p == "/feed/page": self.out("<title>Yazi</title><video src=/v/f.mp4></video>")
         elif p == "/feed/empty": self.out("<rss><channel><title>x</title></channel></rss>")
         elif p == "/prov/": self.out("<title>Pr</title><iframe src='https://player.mux.com/abcdefghijklmnopqrstuvwxyz0123'></iframe>")
+        elif p == "/pre/": self.out(head + "".join(card(f"/pre/{i}", f"Bölüm {i}", i) for i in range(1, 7)))   # 1.2.15: scripts fetched while others run, kept for the next page
+        elif re.fullmatch("/pre/[1-6]", p): self.out(f"<title>B{p[-1]}</title><video id=v></video>" + "".join(f"<script src=/pre/s{i}.js></script>" for i in range(5)) + "<script src=/pre/gtag/js.js></script>")
+        elif re.fullmatch("/pre/s[0-4].js", p): time.sleep(.3); self.out("{const t=Date.now()+500;while(Date.now()<t);}window.n=(window.n||0)+1;" + ("if(n===5)v.src='/v/pre'+location.pathname.slice(-1)+'.m3u8'" if p[-4] == "4" else ""))
         elif p == "/yt/": self.out("<title>Y</title><iframe src=https://www.youtube.com/embed/x></iframe>")
         elif p == "/head/": self.out("<title>H</title><video id=v></video><script>(async()=>{for(const u of ['/a','/b','/chunk']){const r=await fetch(u,{method:'HEAD'});if(r.status!==200||(await r.text())!=='')return}v.src='/v/h.m'+'p4'})()</script>")
         elif p == "/slow/": self.out("<div id=a></div><script>a.innerHTML='<input class=search-in>';const burn=()=>{for(let i=0;i<3e5;i++);setTimeout(burn,0)};burn();document.addEventListener('keydown',e=>{if(e.key==='Enter')fetch('/spa/q.json?q='+encodeURIComponent(e.target.value)).then(r=>r.json()).then(x=>a.innerHTML=x.map(i=>`<a href=/watch/${i[0]}>${i[1]}</a>`).join(''))})</script>")
@@ -264,7 +336,7 @@ class H(BaseHTTPRequestHandler):
         elif p == "/player": self.out("<video id=v></video><script>fetch('/api',{method:'POST',headers:{'X-Key':'k','Content-Type':'application/json'},body:JSON.stringify({id:7})}).then(r=>r.json()).then(j=>{v.src=j.hls})</script>")
         elif p == "/live/x.m3u8": self.out("#EXTM3U\n#EXTINF:6,\ns.ts\n#EXT-X-ENDLIST\n")
         elif p == "/plain": self.out("<title>P</title><video src=/a.mp4></video><script src=/app.js></script>")
-        elif p == "/" or p.startswith(("/s/", "/none", "/hls10", "/gen", "/sp/", "/sj/", "/yt/", "/busy", "/rob", "/endless", "/feed", "/prov", "/head", "/slow", "/lists", "/os", "/spa", "/big", "/both", "/watch/")): self.site(p)
+        elif p == "/" or p.startswith(("/s/", "/none", "/hls10", "/gen", "/sp/", "/sj/", "/yt/", "/pre/", "/busy", "/rob", "/endless", "/feed", "/prov", "/head", "/slow", "/lists", "/os", "/spa", "/big", "/both", "/watch/")): self.site(p)
         elif p == "/empty": self.out("<title>E</title>" + "<script>1</script>" * 5)
         else: self.out("no", 404)
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -335,6 +407,10 @@ c, it, a, lg = site("s=kara deniz", js="0", path="/sp/")
 check("search: through the page its search link opens (a form there)", c == 0 and "/sp/search" in lg and it[1][1].startswith("Kara Deniz |"), a)
 c, it, a, lg = site("s=kara deniz", js="1", path="/sj/")
 check("search: the search page's box, the heavy page not run again", c == 0 and it[1][1].startswith("Kara Deniz |") and lg.count("/sj/ara") >= 1 and lg.count("/sj/") == 1, a)
+# ---- 1.2.15 ----
+c, it, a, lg = site(1, "o", 2, js="1", path="/pre/")
+ms = [int(x) for x in re.findall(r"requests, (\d+) ms", a)]
+check("scripts: fetched while the ones before them run, not again for the next page", c == 0 and "/v/pre1.m3u8|" in it[1][0] and "/v/pre2.m3u8|" in it[3][0] and all(lg.count(f"/pre/s{i}.js") == 1 for i in range(5)) and not any("gtag" in x for x in lg[:lg.index("/pre/s4.js")]) and ms[0] < 3700 and ms[1] < 3000, f"{ms} {lg}\n" + a)
 c, it, a, lg = site(js="1", path="/yt/")
 check("a YouTube player: said, not run", c == 0 and "is on YouTube" in a and not any("youtube" in x for x in lg), a)
 # ---- 1.2.11 ----
@@ -370,6 +446,41 @@ check("the search over all PeerTube sites: the newest; a row plays from its own 
 INDEX[0] = 0
 c, it, a, lg = site("s=deniz", js="1", path="/")
 check("... without a list: its search row alone, the search works", c == 0 and len(it[0]) == 1 and it[0][0].endswith("web-search:") and len(it[1]) == 3, a)
+# ---- 1.2.14 ----
+B0_, B = B, AB
+c, it, a, lg = site(2, "o", 101, "s=linux kernel", "s=yok", path="/")
+check("media.ccc.de: the newest, a talk (the bigger one up to 720p, subtitles), the next page, the search", c == 0 and it[0][1] == f"Talk 0 \u00b7 1:01:01 | web:{AB}/v/38c3-0-talk | poster http://t.test/0.jpg" and len(it[0]) == 102
+      and it[1][0].startswith(f"Talk 1 | {AB}/f/sd.mp4|") and len(it[3]) == 104 and it[4][1].startswith("Talk 7") and "Nothing found" in a, a)
+c, it, a, lg = site(path="/v/38c3-1-talk")
+check("media.ccc.de: a talk's address", c == 0 and it[0][0].startswith(f"Talk 1 | {AB}/f/sd.mp4|") and "SUBS ger 1 for it" in a and "FILM 0" in a, a)
+c, it, a, lg = site(1, path="/c/38c3")
+check("media.ccc.de: a conference", c == 0 and len(it[0]) == 3 and "/f/sd.mp4" in a, a)
+c, it, a, lg = site(1, path="/b")
+check("media.ccc.de: the conferences", c == 0 and it[0][1].startswith("38C3 | web:") and len(it[1]) == 3, a)
+os.environ["DLNA"] = "1"
+c, it, a, lg = site(0, 100, "o", 1, path="/")
+D = f"http://127.0.0.1:{asrv.server_port}"
+check("DLNA: the only server's folders, a folder's films (the file itself, not the converted one), the next part", c == 0 and [x.split(" | ")[0] for x in it[0]] == ["Videolar", "M\u00fczik & ses"] and it[0][0].split(" | ")[1] == f"web:dlna:0:1:64:{D}/ctl/cd"
+      and len(it[1]) == 101 and it[1][3] == f"Film 3 | {D}/m/3.mkv?a=1&b=2" and it[1][100].startswith("Next page | web-more:dlna:100:1:64:") and len(it[2]) == 130 and it[2][129].startswith("Film 129") and len(it[3]) == 2 and "No folders or video files here" in a, a)
+check("DLNA: asked as the service wants", any(isinstance(x, tuple) and x[3] == '"urn:schemas-upnp-org:service:ContentDirectory:1#Browse"' for x in UP), str(UP[-3:]))
+UDP_ON[0] = 0
+c, it, a, lg = site(path="/")
+check("DLNA: nobody answers: said", c == 0 and "No media server (DLNA) answered" in a, a)
+del os.environ["DLNA"]
+os.environ["ADR"] = "1"
+def adr(u):
+    r = subprocess.run([f"{T}/lw", u, "0"], capture_output=True, text=True, cwd=T, timeout=60)
+    return r.stdout.split("ADR ")[-1].strip() + r.stderr[-1500:]
+for p, w in (("list", "n 1 st 200 http 0 kind 2 film 0"), ("hls", "n 1 st 200 http 0 kind 1 film 0"), ("mpd", "n 1 st 200 http 0 kind 1 film 0"), ("film", "n 1 st 200 http 0 kind 1 film 1"),
+             ("page", "n 1 st 200 http 0 kind 3 film 0"), ("live", "n 1 st 200 http 0 kind 1 film 0"), ("none", "n 0 st 404 http 0 kind -1 film 0")):
+    x = adr(f"{D}/a/{p}")
+    check(f"an address: {p}", x == f"{w} {D}/a/{p}", x)
+x = adr(f"https://127.0.0.1:{asrv.server_port}/a/list")
+check("an address: https:// typed, the server has only http", x == f"n 1 st 200 http 1 kind 2 film 0 {D}/a/list", x)
+x = adr("https://127.0.0.1:9/a")
+check("an address: nobody there: stays https", x.startswith("n 0 st 0 http 0") and x.endswith("https://127.0.0.1:9/a"), x)
+del os.environ["ADR"]
+B = B0_
 # ---- 1.2.13 ----
 msrv = ThreadingHTTPServer(("127.0.0.1", 0), M13)
 threading.Thread(target=msrv.serve_forever, daemon=True).start()
