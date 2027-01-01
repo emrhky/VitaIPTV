@@ -165,9 +165,10 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   are (`https://example.com/search?q=%s`). In `sources.txt` it is the fourth field. A page to try it with:
   `https://www.w3schools.com/html/html5_video.asp`. `ux0:data/VitaIPTV/webcheck.txt` lists what the last page gave. **Only for pages whose videos
   you may watch this way.**
-- **H.265 (HEVC), experimental:** **Settings > *H.265 video*** (off unless you turn it on). Channels and films with 8 bits up
-  to 1080p are decoded by the processor; 1080p is built at the screen's size (960x540). Not with 10 bits. Real 50 pictures
-  a second in 1080p are too many. It uses more battery than H.264; where a stream has both, H.264 is taken.
+- **H.265 (HEVC), experimental:** **Settings > *H.265 video*** (off unless you turn it on). Channels and films with 8 or
+  10 bits up to 1080p are decoded by the processor; 1080p is built at the screen's size (960x540). HDR plays, its colours look
+  pale. Real 50 pictures a second in 1080p are too many; the screen says so. A plugin that opens the Vita's 4th core for games makes it
+  smoother and is not needed. It uses more battery than H.264; where a stream has both, H.264 is taken.
 - **PeerTube, feeds, podcasts:** also as a *Web page* playlist: a PeerTube site's address (its home page, a channel, an
   account, a playlist) lists its videos through the site's open interface, with its search; an RSS / Atom address lists
   the feed's videos and sound files. PeerTube's own search over all its sites (Sepia Search) works the same way.
@@ -227,6 +228,11 @@ With headers     | stream | https://cdn.example.com/live.flv | https://example.c
 - **Videos on the Vita:** a row of the playlists that opens the memory cards folder by folder (the VitaIPTV
   folder, the Video app's folder, `ux0:`, `uma0:`, `imc0:`...). MKV, MP4, TS, AVI, FLV, MPG / VOB and Video CD (`.dat`, the `MPEGAV` folder of a copied VCD) files play as films (pause,
   jumps, *Continue from*, audio tracks, subtitles inside MKV / MP4), also from M3U lists (`ux0:...` lines).
+  *All videos* looks for every video on the memory cards by itself; the camera's and the music's folders have rows of their own.
+  **Select** > *Show the system's folders too* lists the folders that are left out otherwise.
+- **All folders (Settings, off):** the Vita keeps some folders closed to apps. With *Enable Unsafe Homebrew* on in the HENkaku
+  settings, this opens them too; the app starts again when it is changed. If the Vita does not allow it, the app turns the
+  setting off again by itself. Nothing can be deleted in the system's folders.
 - **Subtitle files (.srt):** a file beside the film with the same name (`Film.srt`, `Film.tr.srt`,
   `Film.eng.srt`) is offered in **Select** > *Subtitles* as "SRT" (UTF-8 or Turkish Windows-1254; the language from
   the name or the text). A download takes the `.srt` the server has beside the film, if there is one.
@@ -241,7 +247,7 @@ Kodi style as `link|User-Agent=...&Referer=...`. The app sends them with every r
 |---|---|
 | H.264 up to 1920x1080 (see below), AAC, HE-AAC, MP2, MP3 | Above 1080p (4K) |
 | MPEG-2, MPEG-4 Part 2 (DivX / Xvid), DivX 3: in software (above the screen's size at half size when behind) | DivX 3 above SD may stutter |
-| MPEG-TS, HLS, FLV, MKV, MP4, AVI, MPEG-PS (.mpg, .vob), Video CD (.dat) | H.265 (HEVC) with 10 bits or above 1080p |
+| MPEG-TS, HLS, FLV, MKV, MP4, AVI, MPEG-PS (.mpg, .vob), Video CD (.dat) | H.265 (HEVC) above 1080p |
 | Films: MKV, MP4, TS, AVI, MPG / VOB, VCD .dat, FLV files (FLV: from the start, no jumping); MP3, M4A sound files | WMV, RealVideo |
 | AC-3 / E-AC-3, DTS, 5.1 / 7.1 AAC, Opus, Vorbis audio (as stereo) | Interlaced broadcasts (576i, 1080i may stutter) |
 | http and https | TrueHD audio (DTS-HD: its DTS core plays) |
@@ -275,7 +281,7 @@ R while watching shows three rows in fixed columns: picture size, shown / stream
 stream needs, data received, pictures not decoded.
 
 **About films:** most films are 1080p and play directly. Many film files use
-HEVC (x265) video or AC-3 / E-AC-3 sound: H.265 needs its setting (8 bit only; the server plays the rest), AC-3 and E-AC-3 play as
+HEVC (x265) video or AC-3 / E-AC-3 sound: H.265 needs its setting (up to 1080p; the server plays the rest), AC-3 and E-AC-3 play as
 stereo. Jumping needs a server that
 sends parts of files (HTTP ranges); Xtream servers do. The film's index is read once and kept while the film is
 open, so jumps start quickly. When the connection is slower than the film needs, the

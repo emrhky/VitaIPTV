@@ -1445,6 +1445,7 @@ void settings_parse(const char *text, Settings *st)
             else if (!strcmp(k, "auto_dl")) st->auto_dl = small_num(v, 2, 0);   /* 1.2.3 */
             else if (!strcmp(k, "touch")) st->touch = small_num(v, 1, 0);
             else if (!strcmp(k, "web_js")) st->web_js = small_num(v, 1, 0);   /* 1.2.7 */
+            else if (!strcmp(k, "all_folders")) st->all_folders = small_num(v, 1, 0);   /* 1.2.17 */
             else if (!strcmp(k, "hevc")) st->hevc = small_num(v, 1, 0);   /* 1.2.16 */
             else if (!strcmp(k, "log")) st->log_all = small_num(v, 1, 0);   /* 1.2.4n */
             else if (!strcmp(k, "adelay_sp") || !strcmp(k, "adelay_hp") || !strcmp(k, "adelay_bt")) {
@@ -1491,6 +1492,7 @@ int settings_format(const Settings *st, char *out, size_t outsz)
     if (st->snd_field != 3) e += snprintf(ex + e, sizeof ex - (size_t)e, "snd_field=%d\n", st->snd_field);
     if (st->auto_dl) e += snprintf(ex + e, sizeof ex - (size_t)e, "auto_dl=%d\n", st->auto_dl);   /* 1.2.3 */
     if (st->touch) e += snprintf(ex + e, sizeof ex - (size_t)e, "touch=1\n");
+    if (st->all_folders) e += snprintf(ex + e, sizeof ex - (size_t)e, "all_folders=1\n");   /* 1.2.17 */
     if (st->hevc) e += snprintf(ex + e, sizeof ex - (size_t)e, "hevc=1\n");   /* 1.2.16 */
     if (st->web_js) e += snprintf(ex + e, sizeof ex - (size_t)e, "web_js=1\n");   /* 1.2.7 */
     if (st->log_all) e += snprintf(ex + e, sizeof ex - (size_t)e, "log=1\n");   /* 1.2.4n */

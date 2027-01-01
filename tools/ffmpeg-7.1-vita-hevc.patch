@@ -12,6 +12,12 @@ Bit 64 (FF_HEVC_OPT_REPEATS) is off by default. With it a reference picture the 
 (up to 4 places) and not by a grey one. A program can then leave out every second picture of 25 pictures per second sent as 50: the one
 before is its twin. Only while atomic_int ff_hevc_tmvp is 0: else pictures take motion vectors from the missing one and cannot be parsed.
 
+Bit 128 (FF_HEVC_OPT_EIGHT) is off by default. With it a 4:2:0 stream with 10 bits a sample comes out with 8 (YUV420P), at the speed of an 8 bit
+stream: all the NEON code and half size work for it. Everything is read and transformed with 10 bits, and only the samples have 8. What that
+loses is kept small in three ways: key pictures and new scenes are made of 10 bit samples first (intra prediction would carry each
+block's rounding across the picture); the rounding of residuals, of weighted prediction and of those pictures varies with the place and the
+picture, so that means are exact. The parser (AVCodecParserContext.format) goes on telling what the stream has.
+
 void (*ff_hevc_rank)(int rank) (default NULL): called by each decoder thread when it begins with a picture, 0 key pictures, 1 pictures
 others refer to, 2 the rest. The program can set the thread's priority there.
 
@@ -34,7 +40,7 @@ License: LGPL 2.1 or later, like FFmpeg.
 
 diff -ruN a/libavcodec/arm/Makefile b/libavcodec/arm/Makefile
 --- a/libavcodec/arm/Makefile	2024-09-29 19:47:04.000000000 +0300
-+++ b/libavcodec/arm/Makefile	2027-01-01 14:44:33.354520486 +0300
++++ b/libavcodec/arm/Makefile	2027-01-01 21:02:25.679508766 +0300
 @@ -129,7 +129,7 @@
                                            arm/sbrdsp_neon.o
  NEON-OBJS-$(CONFIG_LLAUDDSP)           += arm/lossless_audiodsp_neon.o
@@ -46,7 +52,7 @@ diff -ruN a/libavcodec/arm/Makefile b/libavcodec/arm/Makefile
                                            arm/hevcdsp_qpel_neon.o       \
 diff -ruN a/libavcodec/arm/hevcdsp_init_neon.c b/libavcodec/arm/hevcdsp_init_neon.c
 --- a/libavcodec/arm/hevcdsp_init_neon.c	2024-09-29 19:47:04.000000000 +0300
-+++ b/libavcodec/arm/hevcdsp_init_neon.c	2027-01-01 14:44:33.406989713 +0300
++++ b/libavcodec/arm/hevcdsp_init_neon.c	2027-01-01 21:02:25.727483377 +0300
 @@ -209,6 +209,7 @@
      put_hevc_qpel_uw_neon[my][mx](dst, dststride, src, srcstride, width, height, src2, MAX_PB_SIZE);
  }
@@ -63,7 +69,7 @@ diff -ruN a/libavcodec/arm/hevcdsp_init_neon.c b/libavcodec/arm/hevcdsp_init_neo
  }
 diff -ruN a/libavcodec/arm/hevcdsp_mc_neon.c b/libavcodec/arm/hevcdsp_mc_neon.c
 --- a/libavcodec/arm/hevcdsp_mc_neon.c	1970-01-01 02:00:00.000000000 +0200
-+++ b/libavcodec/arm/hevcdsp_mc_neon.c	2027-01-01 14:44:33.374654270 +0300
++++ b/libavcodec/arm/hevcdsp_mc_neon.c	2027-01-01 21:02:25.699095018 +0300
 @@ -0,0 +1,173 @@
 +/*
 + * H.265 motion compensation functions that FFmpeg 7.1 lacks on 32 bit ARM, with NEON (8 bit video).
@@ -240,7 +246,7 @@ diff -ruN a/libavcodec/arm/hevcdsp_mc_neon.c b/libavcodec/arm/hevcdsp_mc_neon.c
 +}
 diff -ruN a/libavcodec/decode.c b/libavcodec/decode.c
 --- a/libavcodec/decode.c	2024-09-29 19:47:04.000000000 +0300
-+++ b/libavcodec/decode.c	2027-01-01 14:44:32.441360386 +0300
++++ b/libavcodec/decode.c	2027-01-01 21:02:26.272700988 +0300
 @@ -1895,6 +1895,11 @@
      ff_thread_progress_await(&f->progress->progress, n);
  }
@@ -255,7 +261,7 @@ diff -ruN a/libavcodec/decode.c b/libavcodec/decode.c
  {
 diff -ruN a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
 --- a/libavcodec/hevc/cabac.c	2024-09-29 19:47:04.000000000 +0300
-+++ b/libavcodec/hevc/cabac.c	2027-01-01 14:44:32.513758768 +0300
++++ b/libavcodec/hevc/cabac.c	2027-01-01 21:02:24.064527939 +0300
 @@ -23,6 +23,11 @@
  
  #include "libavutil/attributes.h"
@@ -630,8 +636,12 @@ diff -ruN a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
  
      // Derive QP for dequant
      if (!lc->cu.cu_transquant_bypass_flag) {
-@@ -1080,7 +1160,6 @@
-         shift    = sps->bit_depth + log2_trafo_size - 5;
+@@ -1077,10 +1157,9 @@
+             qp += sps->qp_bd_offset;
+         }
+ 
+-        shift    = sps->bit_depth + log2_trafo_size - 5;
++        shift    = sps->bit_depth + sps->deep + log2_trafo_size - 5;
          add      = 1 << (shift-1);
          scale    = level_scale[rem6[qp]] << (div6[qp]);
 -        scale_m  = 16; // default when no custom scaling lists.
@@ -671,7 +681,7 @@ diff -ruN a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
          last_significant_coeff_y = (1 << ((last_significant_coeff_y >> 1) - 1)) *
          (2 + (last_significant_coeff_y & 1)) +
          suffix;
-@@ -1176,265 +1265,153 @@
+@@ -1176,265 +1265,154 @@
      num_coeff++;
      num_last_subset = (num_coeff - 1) >> 4;
  
@@ -717,6 +727,7 @@ diff -ruN a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
 +                           (pred_mode_intra == 10 || pred_mode_intra == 26));
 +    const int listed = !bypass && sps->scaling_list_enabled && !(transform_skip_flag && log2_trafo_size > 2);
 +    const int mul = scale * 16;
++    const unsigned small = sps->qp_bd_offset ? sps->qp_bd_offset > 12 ? 0 : 110 : 440;
 +    const int one[2] = { bypass ? 1 : av_clip_int16((mul + add) >> shift), bypass ? -1 : av_clip_int16((-mul + add) >> shift) };
 +    const int chroma = c_idx != 0;
 +    const int sb_type = 2 * !chroma + (transform_skip_flag || bypass);
@@ -1053,8 +1064,8 @@ diff -ruN a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
 +                    f = scale * (x || y || log2_trafo_size < 4 ? scale_matrix[((y >> sh) << w) + (x >> sh)] : dc_scale);
                  }
 -                coeffs[y_c * trafo_size + x_c] = trans_coeff_level;
-+                /* 72 << 8 times 255 times this is less than 31 bits */
-+                if ((unsigned)(v + 440) <= 880)
++                /* 72 << 8 (10 bits: << 10) times 255 times this is less than 31 bits */
++                if ((unsigned)(v + small) <= 2 * small)
 +                    c[place[idx[m]]] = av_clip_int16((v * f + add) >> shift);
 +                else
 +                    c[place[idx[m]]] = av_clip64((v * (int64_t)f + add) >> shift, -32768, 32767);
@@ -1066,7 +1077,7 @@ diff -ruN a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
  
      if (lc->cu.cu_transquant_bypass_flag) {
          if (explicit_rdpcm_flag || (sps->implicit_rdpcm_enabled &&
-@@ -1467,7 +1444,7 @@
+@@ -1467,7 +1445,7 @@
          } else {
              int max_xy = FFMAX(last_significant_coeff_x, last_significant_coeff_y);
              if (max_xy == 0)
@@ -1075,7 +1086,7 @@ diff -ruN a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
              else {
                  int col_limit = last_significant_coeff_x + last_significant_coeff_y + 4;
                  if (max_xy < 4)
-@@ -1476,7 +1453,7 @@
+@@ -1476,7 +1454,7 @@
                      col_limit = FFMIN(8, col_limit);
                  else if (max_xy < 12)
                      col_limit = FFMIN(24, col_limit);
@@ -1084,7 +1095,7 @@ diff -ruN a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
              }
          }
      }
-@@ -1487,6 +1464,11 @@
+@@ -1487,6 +1465,14 @@
              coeffs[i] = coeffs[i] + ((lc->tu.res_scale_val * coeffs_y[i]) >> 3);
          }
      }
@@ -1093,12 +1104,28 @@ diff -ruN a/libavcodec/hevc/cabac.c b/libavcodec/hevc/cabac.c
 +        lc->defer->coef_used += coef_size * coef_size;
 +        return;
 +    }
++    if (sps->deep)                       /* (streams that go without the lists) */
++        for (i = 0; i < trafo_size * trafo_size; i++)
++            coeffs[i] = (coeffs[i] + 2) >> 2;
      s->hevcdsp.add_residual[log2_trafo_size-2](dst, coeffs, stride);
  }
  
+diff -ruN a/libavcodec/hevc/dsp_template.c b/libavcodec/hevc/dsp_template.c
+--- a/libavcodec/hevc/dsp_template.c	2024-09-29 19:47:04.000000000 +0300
++++ b/libavcodec/hevc/dsp_template.c	2027-01-01 21:02:24.068652803 +0300
+@@ -38,7 +38,8 @@
+ 
+     for (y = 0; y < height; y++) {
+         for (x = 0; x < width; x++)
+-            dst[x] = get_bits(gb, pcm_bit_depth) << (BIT_DEPTH - pcm_bit_depth);
++            dst[x] = pcm_bit_depth > BIT_DEPTH ? get_bits(gb, pcm_bit_depth) >> (pcm_bit_depth - BIT_DEPTH) :
++                                                 get_bits(gb, pcm_bit_depth) << (BIT_DEPTH - pcm_bit_depth);
+         dst += stride;
+     }
+ }
 diff -ruN a/libavcodec/hevc/filter.c b/libavcodec/hevc/filter.c
 --- a/libavcodec/hevc/filter.c	2024-09-29 19:47:04.000000000 +0300
-+++ b/libavcodec/hevc/filter.c	2027-01-01 14:44:32.505688268 +0300
++++ b/libavcodec/hevc/filter.c	2027-01-01 21:02:24.044949529 +0300
 @@ -23,6 +23,7 @@
   */
  
@@ -1119,7 +1146,113 @@ diff -ruN a/libavcodec/hevc/filter.c b/libavcodec/hevc/filter.c
      if (((intptr_t)dst | (intptr_t)src | stride_dst | stride_src) & 15) {
          for (i = 0; i < height; i++) {
              for (j = 0; j < width - 7; j+=8)
-@@ -498,6 +504,20 @@
+@@ -204,12 +210,11 @@
+     }
+ }
+ 
+-static void copy_CTB_to_hv(const HEVCLayerContext *l, const HEVCSPS *sps,
++static void copy_CTB_to_hv(const HEVCLayerContext *l, const HEVCSPS *sps, int sh,
+                            const uint8_t *src,
+                            ptrdiff_t stride_src, int x, int y, int width, int height,
+                            int c_idx, int x_ctb, int y_ctb)
+ {
+-    int sh = sps->pixel_shift;
+     int w = sps->width >> sps->hshift[c_idx];
+     int h = sps->height >> sps->vshift[c_idx];
+ 
+@@ -226,7 +231,7 @@
+ }
+ 
+ static void restore_tqb_pixels(const HEVCLayerContext *l,
+-                               const HEVCPPS *pps, const HEVCSPS *sps,
++                               const HEVCPPS *pps, const HEVCSPS *sps, int sh,
+                                uint8_t *src1, const uint8_t *dst1,
+                                ptrdiff_t stride_src, ptrdiff_t stride_dst,
+                                int x0, int y0, int width, int height, int c_idx)
+@@ -241,17 +246,17 @@
+         int y_min        = ((y0         ) >> sps->log2_min_pu_size);
+         int x_max        = ((x0 + width ) >> sps->log2_min_pu_size);
+         int y_max        = ((y0 + height) >> sps->log2_min_pu_size);
+-        int len          = (min_pu_size >> hshift) << sps->pixel_shift;
++        int len          = (min_pu_size >> hshift) << sh;
+         for (y = y_min; y < y_max; y++) {
+             for (x = x_min; x < x_max; x++) {
+                 if (l->is_pcm[y * sps->min_pu_width + x]) {
+                     int n;
+                     uint8_t *src = src1 +
+                          (((y << sps->log2_min_pu_size) - y0) >> vshift) * stride_src +
+-                        ((((x << sps->log2_min_pu_size) - x0) >> hshift) << sps->pixel_shift);
++                        ((((x << sps->log2_min_pu_size) - x0) >> hshift) << sh);
+                     const uint8_t *dst = dst1 +
+                          (((y << sps->log2_min_pu_size) - y0) >> vshift) * stride_dst +
+-                        ((((x << sps->log2_min_pu_size) - x0) >> hshift) << sps->pixel_shift);
++                        ((((x << sps->log2_min_pu_size) - x0) >> hshift) << sh);
+ 
+                     for (n = 0; n < (min_pu_size >> vshift); n++) {
+                         memcpy(src, dst, len);
+@@ -331,29 +336,30 @@
+     for (c_idx = 0; c_idx < (sps->chroma_format_idc ? 3 : 1); c_idx++) {
+         int x0       = x >> sps->hshift[c_idx];
+         int y0       = y >> sps->vshift[c_idx];
+-        ptrdiff_t stride_src = s->cur_frame->f->linesize[c_idx];
++        const int sh = ff_hevc_pel_shift(s, sps);
++        ptrdiff_t stride_src = ff_hevc_plane_stride(s, c_idx);
+         int ctb_size_h = (1 << (sps->log2_ctb_size)) >> sps->hshift[c_idx];
+         int ctb_size_v = (1 << (sps->log2_ctb_size)) >> sps->vshift[c_idx];
+         int width    = FFMIN(ctb_size_h, (sps->width  >> sps->hshift[c_idx]) - x0);
+         int height   = FFMIN(ctb_size_v, (sps->height >> sps->vshift[c_idx]) - y0);
+         int tab      = sao_tab[(FFALIGN(width, 8) >> 3) - 1];
+-        uint8_t *src = &s->cur_frame->f->data[c_idx][y0 * stride_src + (x0 << sps->pixel_shift)];
++        uint8_t *src = ff_hevc_plane(s, c_idx) + y0 * stride_src + (x0 << sh);
+         ptrdiff_t stride_dst;
+         uint8_t *dst;
+ 
+         switch (sao->type_idx[c_idx]) {
+         case SAO_BAND:
+-            copy_CTB_to_hv(l, sps, src, stride_src, x0, y0, width, height, c_idx,
++            copy_CTB_to_hv(l, sps, sh, src, stride_src, x0, y0, width, height, c_idx,
+                            x_ctb, y_ctb);
+             if (pps->transquant_bypass_enable_flag ||
+                 (sps->pcm_loop_filter_disabled && sps->pcm_enabled)) {
+                 dst = lc->edge_emu_buffer;
+                 stride_dst = 2*MAX_PB_SIZE;
+-                copy_CTB(dst, src, width << sps->pixel_shift, height, stride_dst, stride_src);
++                copy_CTB(dst, src, width << sh, height, stride_dst, stride_src);
+                 s->hevcdsp.sao_band_filter[tab](src, dst, stride_src, stride_dst,
+                                                 sao->offset_val[c_idx], sao->band_position[c_idx],
+                                                 width, height);
+-                restore_tqb_pixels(l, pps, sps, src, dst, stride_src, stride_dst,
++                restore_tqb_pixels(l, pps, sps, sh, src, dst, stride_src, stride_dst,
+                                    x, y, width, height, c_idx);
+             } else {
+                 s->hevcdsp.sao_band_filter[tab](src, src, stride_src, stride_src,
+@@ -370,7 +376,6 @@
+             int top_edge = edges[1];
+             int right_edge = edges[2];
+             int bottom_edge = edges[3];
+-            int sh = sps->pixel_shift;
+             int left_pixels, right_pixels;
+ 
+             stride_dst = 2*MAX_PB_SIZE + AV_INPUT_BUFFER_PADDING_SIZE;
+@@ -456,7 +461,7 @@
+                      (width + left_pixels + right_pixels) << sh,
+                      height, stride_dst, stride_src);
+ 
+-            copy_CTB_to_hv(l, sps, src, stride_src, x0, y0, width, height, c_idx,
++            copy_CTB_to_hv(l, sps, sh, src, stride_src, x0, y0, width, height, c_idx,
+                            x_ctb, y_ctb);
+             s->hevcdsp.sao_edge_filter[tab](src, dst, stride_src, sao->offset_val[c_idx],
+                                             sao->eo_class[c_idx], width, height);
+@@ -468,7 +473,7 @@
+                                                 vert_edge,
+                                                 horiz_edge,
+                                                 diag_edge);
+-            restore_tqb_pixels(l, pps, sps, src, dst, stride_src, stride_dst,
++            restore_tqb_pixels(l, pps, sps, sh, src, dst, stride_src, stride_dst,
+                                x, y, width, height, c_idx);
+             sao->type_idx[c_idx] = SAO_APPLIED;
+             break;
+@@ -498,12 +503,27 @@
                      (tc_offset & -2),                                   \
                      0, MAX_QP + DEFAULT_INTRA_TC_OFFSET)]
  
@@ -1140,6 +1273,15 @@ diff -ruN a/libavcodec/hevc/filter.c b/libavcodec/hevc/filter.c
  static void deblocking_filter_CTB(const HEVCContext *s, const HEVCLayerContext *l,
                                    const HEVCPPS *pps, const HEVCSPS *sps,
                                    int x0, int y0)
+ {
+-    uint8_t **data     = s->cur_frame->f->data;
+-    int      *linesize = s->cur_frame->f->linesize;
++    uint8_t *const data[3]      = { ff_hevc_plane(s, 0), ff_hevc_plane(s, 1), ff_hevc_plane(s, 2) };
++    const ptrdiff_t linesize[3] = { ff_hevc_plane_stride(s, 0), ff_hevc_plane_stride(s, 1), ff_hevc_plane_stride(s, 2) };
++    const int sh = ff_hevc_pel_shift(s, sps);
+ 
+     uint8_t *src;
+     int x, y;
 @@ -547,8 +567,14 @@
      if (x_end2 != sps->width)
          x_end2 -= 8;
@@ -1156,6 +1298,15 @@ diff -ruN a/libavcodec/hevc/filter.c b/libavcodec/hevc/filter.c
              const int bs0 = l->vertical_bs[(x +  y      * l->bs_width) >> 2];
              const int bs1 = l->vertical_bs[(x + (y + 4) * l->bs_width) >> 2];
              if (bs0 || bs1) {
+@@ -559,7 +585,7 @@
+ 
+                 tc[0]   = bs0 ? TC_CALC(qp, bs0) : 0;
+                 tc[1]   = bs1 ? TC_CALC(qp, bs1) : 0;
+-                src     = &data[LUMA][y * linesize[LUMA] + (x << sps->pixel_shift)];
++                src     = &data[LUMA][y * linesize[LUMA] + (x << sh)];
+                 if (pcmf) {
+                     no_p[0] = get_pcm(sps, l->is_pcm, x - 1, y);
+                     no_p[1] = get_pcm(sps, l->is_pcm, x - 1, y + 4);
 @@ -577,7 +603,11 @@
               continue;
  
@@ -1169,6 +1320,15 @@ diff -ruN a/libavcodec/hevc/filter.c b/libavcodec/hevc/filter.c
              const int bs0 = l->horizontal_bs[( x      + y * l->bs_width) >> 2];
              const int bs1 = l->horizontal_bs[((x + 4) + y * l->bs_width) >> 2];
              if (bs0 || bs1) {
+@@ -590,7 +620,7 @@
+                 beta = betatable[av_clip(qp + beta_offset, 0, MAX_QP)];
+                 tc[0]   = bs0 ? TC_CALC(qp, bs0) : 0;
+                 tc[1]   = bs1 ? TC_CALC(qp, bs1) : 0;
+-                src     = &data[LUMA][y * linesize[LUMA] + (x << sps->pixel_shift)];
++                src     = &data[LUMA][y * linesize[LUMA] + (x << sh)];
+                 if (pcmf) {
+                     no_p[0] = get_pcm(sps, l->is_pcm, x, y - 1);
+                     no_p[1] = get_pcm(sps, l->is_pcm, x + 4, y - 1);
 @@ -612,7 +642,13 @@
  
              // vertical filtering chroma
@@ -1184,6 +1344,15 @@ diff -ruN a/libavcodec/hevc/filter.c b/libavcodec/hevc/filter.c
                      const int bs0 = l->vertical_bs[(x +  y            * l->bs_width) >> 2];
                      const int bs1 = l->vertical_bs[(x + (y + (4 * v)) * l->bs_width) >> 2];
  
+@@ -624,7 +660,7 @@
+ 
+                         c_tc[0] = (bs0 == 2) ? chroma_tc(pps, sps, qp0, chroma, tc_offset) : 0;
+                         c_tc[1] = (bs1 == 2) ? chroma_tc(pps, sps, qp1, chroma, tc_offset) : 0;
+-                        src       = &data[chroma][(y >> sps->vshift[chroma]) * linesize[chroma] + ((x >> sps->hshift[chroma]) << sps->pixel_shift)];
++                        src       = &data[chroma][(y >> sps->vshift[chroma]) * linesize[chroma] + ((x >> sps->hshift[chroma]) << sh)];
+                         if (pcmf) {
+                             no_p[0] = get_pcm(sps, l->is_pcm, x - 1, y);
+                             no_p[1] = get_pcm(sps, l->is_pcm, x - 1, y + (4 * v));
 @@ -646,7 +682,11 @@
                  x_end2 = x_end;
                  if (x_end != sps->width)
@@ -1197,6 +1366,15 @@ diff -ruN a/libavcodec/hevc/filter.c b/libavcodec/hevc/filter.c
                      const int bs0 = l->horizontal_bs[( x          + y * l->bs_width) >> 2];
                      const int bs1 = l->horizontal_bs[((x + 4 * h) + y * l->bs_width) >> 2];
                      if ((bs0 == 2) || (bs1 == 2)) {
+@@ -657,7 +697,7 @@
+ 
+                         c_tc[0]   = bs0 == 2 ? chroma_tc(pps, sps, qp0, chroma, tc_offset)     : 0;
+                         c_tc[1]   = bs1 == 2 ? chroma_tc(pps, sps, qp1, chroma, cur_tc_offset) : 0;
+-                        src       = &data[chroma][(y >> sps->vshift[1]) * linesize[chroma] + ((x >> sps->hshift[1]) << sps->pixel_shift)];
++                        src       = &data[chroma][(y >> sps->vshift[1]) * linesize[chroma] + ((x >> sps->hshift[1]) << sh)];
+                         if (pcmf) {
+                             no_p[0] = get_pcm(sps, l->is_pcm, x,           y - 1);
+                             no_p[1] = get_pcm(sps, l->is_pcm, x + (4 * h), y - 1);
 @@ -678,6 +718,12 @@
  static int boundary_strength(const HEVCContext *s, const MvField *curr, const MvField *neigh,
                               const RefPicList *neigh_refPicList)
@@ -1263,8 +1441,8 @@ diff -ruN a/libavcodec/hevc/filter.c b/libavcodec/hevc/filter.c
  void ff_hevc_hls_filters(HEVCLocalContext *lc, const HEVCLayerContext *l,
 diff -ruN a/libavcodec/hevc/hevc_defer.c b/libavcodec/hevc/hevc_defer.c
 --- a/libavcodec/hevc/hevc_defer.c	1970-01-01 02:00:00.000000000 +0200
-+++ b/libavcodec/hevc/hevc_defer.c	2027-01-01 14:44:32.520658448 +0300
-@@ -0,0 +1,474 @@
++++ b/libavcodec/hevc/hevc_defer.c	2027-01-01 21:02:24.083059319 +0300
+@@ -0,0 +1,489 @@
 +/*
 + * Vita: parse first, build the picture afterwards. Included by hevcdec.c.
 + *
@@ -1336,7 +1514,11 @@ diff -ruN a/libavcodec/hevc/hevc_defer.c b/libavcodec/hevc/hevc_defer.c
 +
 +void ff_hevc_report_rows(const HEVCContext *s, HEVCFrame *f, int y)
 +{
-+    if (f->f->data[HALF_PLANE] && !HALF_ONLY(f->f)) {
++    if (s->fine && f == s->cur_frame) {
++        fine_rows(s, f, y);
++        if (y != INT_MAX)
++            y &= ~3;
++    } else if (f->f->data[HALF_PLANE] && !HALF_ONLY(f->f)) {
 +        half_rows(f, y);
 +        if (y != INT_MAX)
 +            y &= ~3;
@@ -1374,6 +1556,8 @@ diff -ruN a/libavcodec/hevc/hevc_defer.c b/libavcodec/hevc/hevc_defer.c
 +        pthread_mutex_destroy(&d->lock);
 +    }
 +#endif
++    if (d->rc)
++        av_freep(&d->rc->tmp2);
 +    av_freep(&d->rc); av_freep(&d->coef); av_freep(&d->cmd); av_freep(&d->pu); av_freep(&d->ctb);
 +    av_freep(pd);
 +}
@@ -1452,16 +1636,23 @@ diff -ruN a/libavcodec/hevc/hevc_defer.c b/libavcodec/hevc/hevc_defer.c
 +static void unit_build(HEVCDefer *d, HEVCContext *s, const HEVCLayerContext *l, const HEVCPPS *pps, const HEVCSPS *sps, DeferUnit *u)
 +{
 +    HEVCLocalContext *rc = d->rc;
-+    const AVFrame *f = s->cur_frame->f;
-+    const int ctb_size = 1 << sps->log2_ctb_size;
++    const int ctb_size = 1 << sps->log2_ctb_size, pel = ff_hevc_pel_shift(s, sps);
++
++    int16_t t2[4][12];
 +
 +    if (s->half) {
 +        half_unit_build(d, s, pps, sps, u);
 +        return;
 +    }
++    if (sps->deep)
++        deep_table(t2, s->poc, 2);
++    if (s->fine && (u->ctb0 == u->ctb1 || !fine_room(s, d->ctb[u->ctb0].y, d->ctb[u->ctb1 - 1].y + ctb_size, ctb_size)))
++        return;
 +    for (int i = u->pu0; i < u->pu1; i++) {
 +        DeferPU *p = &d->pu[i];
 +        mc_unit(rc, pps, sps, p->x, p->y, p->w, p->h, &p->mv);
++        if (s->fine)
++            fine_block(s, p->x, p->y, p->w, p->h);
 +    }
 +    for (int i = u->ctb0; i < u->ctb1; i++) {
 +        const DeferCtb *c = &d->ctb[i];
@@ -1477,12 +1668,14 @@ diff -ruN a/libavcodec/hevc/hevc_defer.c b/libavcodec/hevc/hevc_defer.c
 +                s->hpc.intra_pred[q->log2 - 2](rc, pps, q->x, q->y, q->c_idx);
 +            } else {
 +                const int sh = q->c_idx ? 1 : 0;
-+                const ptrdiff_t stride = f->linesize[q->c_idx];
-+                uint8_t *dst = f->data[q->c_idx] + (q->y >> sh) * stride + ((q->x >> sh) << sps->pixel_shift);
-+                if (q->type == DEFER_RES)
++                const ptrdiff_t stride = ff_hevc_plane_stride(s, q->c_idx);
++                uint8_t *dst = ff_hevc_plane(s, q->c_idx) + (q->y >> sh) * stride + ((q->x >> sh) << pel);
++                if (q->type == DEFER_RES && sps->deep && !s->fine)
++                    deep_residual(dst, stride, d->coef + q->off, 1 << q->log2, t2, q->x >> sh, q->y >> sh);
++                else if (q->type == DEFER_RES)
 +                    s->hevcdsp.add_residual[q->log2 - 2](dst, d->coef + q->off, stride);
 +                else {
-+                    const int n = 1 << q->log2, b = n << sps->pixel_shift;
++                    const int n = 1 << q->log2, b = n << pel;
 +                    for (int y = 0; y < n; y++)
 +                        memcpy(dst + y * stride, (const uint8_t *)(d->coef + q->off) + y * b, b);
 +                }
@@ -1741,8 +1934,8 @@ diff -ruN a/libavcodec/hevc/hevc_defer.c b/libavcodec/hevc/hevc_defer.c
 +}
 diff -ruN a/libavcodec/hevc/hevc_half.c b/libavcodec/hevc/hevc_half.c
 --- a/libavcodec/hevc/hevc_half.c	1970-01-01 02:00:00.000000000 +0200
-+++ b/libavcodec/hevc/hevc_half.c	2027-01-01 14:44:32.504543705 +0300
-@@ -0,0 +1,770 @@
++++ b/libavcodec/hevc/hevc_half.c	2027-01-01 21:02:24.040963798 +0300
+@@ -0,0 +1,1066 @@
 +/*
 + * Vita: pictures built in half size. Included by hevcdec.c.
 + *
@@ -1774,6 +1967,22 @@ diff -ruN a/libavcodec/hevc/hevc_half.c b/libavcodec/hevc/hevc_half.c
 +    return n;
 +}
 +
++/* A new scene without a key picture: mostly intra, which half size does badly, and every picture up to the next key picture
++ * would suffer. Where every picture follows the one before (IPPP), such a one stands out from the last few: seen with a real
++ * broadcast. In groups with pictures in between the first one of each group is large as well. */
++static int new_scene(const HEVCContext *s, const HEVCSPS *sps)
++{
++    const int bytes = ff_hevc_half_bytes(s), chain = !sps->temporal_layer[sps->max_sub_layers - 1].num_reorder_pics;
++    int most = 0;
++    if (!s->half_key)
++        return 0;
++    if (!chain || s->half_n < 3)
++        return bytes > s->half_key / 5 * 3;
++    for (int i = 0; i < FFMIN(s->half_n, HALF_LAST); i++)
++        most = FFMAX(most, s->half_last[i]);
++    return bytes > s->half_key / 5 && bytes > most * 17LL / 10;
++}
++
 +/* -1: not with this stream; 0: full size, with half size planes; 1: half size only */
 +int ff_hevc_half_wanted(const HEVCContext *s, const HEVCSPS *sps, const HEVCPPS *pps)
 +{
@@ -1785,22 +1994,8 @@ diff -ruN a/libavcodec/hevc/hevc_half.c b/libavcodec/hevc/hevc_half.c
 +        return 0;
 +    if (ff_hevc_nal_is_nonref(s->nal_unit_type))
 +        return 1;
-+    /* A new scene without a key picture: mostly intra, which half size does badly, and every picture up to the next key
-+     * picture would suffer. Where every picture follows the one before (IPPP), such a one stands out from the last few: seen
-+     * with a real broadcast. In groups with pictures in between the first one of each group is large as well. */
-+    if (s->half_key) {
-+        const int bytes = ff_hevc_half_bytes(s), chain = !sps->temporal_layer[sps->max_sub_layers - 1].num_reorder_pics;
-+        if (!chain || s->half_n < 3) {
-+            if (bytes > s->half_key / 5 * 3)
-+                return 0;
-+        } else {
-+            int most = 0;
-+            for (int i = 0; i < FFMIN(s->half_n, HALF_LAST); i++)
-+                most = FFMAX(most, s->half_last[i]);
-+            if (bytes > s->half_key / 5 && bytes > most * 17LL / 10)
-+                return 0;
-+        }
-+    }
++    if (new_scene(s, sps))
++        return 0;
 +    if (ff_hevc_half >= 3)
 +        return 1;
 +    if (ff_hevc_half >= 2 && rps)
@@ -1936,6 +2131,69 @@ diff -ruN a/libavcodec/hevc/hevc_half.c b/libavcodec/hevc/hevc_half.c
 +    }
 +}
 +
++/* A 10 bit residual added to 8 bit samples. Rounded to the nearest it would lose what an encoder says most often from
++ * picture to picture: a quarter or a half of a step. So what is added before the shift goes through all its values, over
++ * neighbouring samples and from one picture to the next: the mean is exact. */
++static void deep_table(int16_t t[4][12], int poc, int bits)
++{
++    static const uint8_t order[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
++    for (int y = 0; y < 4; y++)
++        for (int x = 0; x < 12; x++)
++            t[y][x] = ((order[y][x & 3] + poc * 5) & 15) >> (4 - bits);
++}
++static void deep_residual(uint8_t *dst, ptrdiff_t ds, const int16_t *r, int n, int16_t t[4][12], int x0, int y0)
++{
++    for (int y = 0; y < n; y++, dst += ds, r += n) {
++        const int16_t *a = t[(y0 + y) & 3] + (x0 & 3);
++        int x = 0;
++#if HALF_NEON
++        const int16x8_t add = vld1q_s16(a);
++        for (; x + 8 <= n; x += 8)
++            vst1_u8(dst + x, vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(vshrq_n_s16(vqaddq_s16(vld1q_s16(r + x), add), 2)),
++                                                                          vld1_u8(dst + x)))));
++        if (n == 4) {
++            const int16x4_t v = vshr_n_s16(vqadd_s16(vld1_s16(r), vget_low_s16(add)), 2);
++            uint8x8_t d = vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)dst, vdup_n_u32(0), 0));
++            d = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(vcombine_s16(v, v)), d)));
++            vst1_lane_u32((uint32_t *)dst, vreinterpret_u32_u8(d), 0);
++            continue;
++        }
++#endif
++        for (; x < n; x++)
++            dst[x] = av_clip_uint8(dst[x] + (av_clip_int16(r[x] + a[x & 7]) >> 2));
++    }
++}
++/* the same with the means of 2x2 of n x n */
++static void deep_half(uint8_t *dst, ptrdiff_t ds, const int16_t *r, int n, int16_t t[4][12], int x0, int y0)
++{
++    for (int y = 0; y < n / 2; y++, dst += ds, r += 2 * n) {
++        const int16_t *a = t[(y0 + y) & 3] + (x0 & 3);
++        int x = 0;
++#if HALF_NEON
++        const int16x8_t add = vld1q_s16(a);
++        for (; x + 8 <= n / 2; x += 8) {
++            int16x8_t p = vqaddq_s16(vld1q_s16(r + 2 * x), vld1q_s16(r + n + 2 * x));
++            int16x8_t q = vqaddq_s16(vld1q_s16(r + 2 * x + 8), vld1q_s16(r + n + 2 * x + 8));
++            int16x8_t m = vcombine_s16(vqmovn_s32(vpaddlq_s16(p)), vqmovn_s32(vpaddlq_s16(q)));
++            m = vshrq_n_s16(vqaddq_s16(m, add), 4);
++            vst1_u8(dst + x, vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(m), vld1_u8(dst + x)))));
++        }
++        if (n == 8) {
++            int16x4_t m = vqmovn_s32(vpaddlq_s16(vqaddq_s16(vld1q_s16(r), vld1q_s16(r + 8))));
++            uint8x8_t d = vreinterpret_u8_u32(vld1_lane_u32((const uint32_t *)dst, vdup_n_u32(0), 0));
++            m = vshr_n_s16(vqadd_s16(m, vget_low_s16(add)), 4);
++            d = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(vcombine_s16(m, m)), d)));
++            vst1_lane_u32((uint32_t *)dst, vreinterpret_u32_u8(d), 0);
++            continue;
++        }
++#endif
++        for (; x < n / 2; x++) {
++            const int s0 = av_clip_int16(r[2 * x] + r[n + 2 * x]), s1 = av_clip_int16(r[2 * x + 1] + r[n + 2 * x + 1]);
++            dst[x] = av_clip_uint8(dst[x] + (av_clip_int16(av_clip_int16(s0 + s1) + a[x & 7]) >> 4));
++        }
++    }
++}
++
 +/* rows above y of a full size picture are final: their half size */
 +static void half_rows(HEVCFrame *f, int y)
 +{
@@ -1953,9 +2211,225 @@ diff -ruN a/libavcodec/hevc/hevc_half.c b/libavcodec/hevc/hevc_half.c
 +    f->half_row = y;
 +}
 +
++/* ---- 10 bit streams built with 8 bits
++ *
++ * With 8 bits a picture loses what its residual says in steps of a quarter. Where one picture follows the other that hardly
++ * shows, but in a key picture every block is predicted from its neighbours: the loss runs across the whole picture (32 dB
++ * and 3 steps of brightness at the far end, measured), and then through all the pictures up to the next key picture. So key
++ * pictures, and the large ones that stand for a new scene, are made of 10 bit samples; finished rows become 8 bit ones. Only
++ * such pictures pay for the wider samples, and 320 rows of them are enough: a unit of 64, the row of CTBs above it that
++ * the loop filters have not finished, and room so that the rest need not move up each time (1.8 MB at 1080p, not 6.2). */
++#define FINE_ROWS 320
++int ff_hevc_fine_start(HEVCContext *s, const HEVCSPS *sps, const HEVCPPS *pps)
++{
++    const int w = FFALIGN(sps->width, 64) * 2, h = FFMIN(FFALIGN(sps->height, 64), FINE_ROWS);
++    const size_t size = w * h * 3 / 2 + 64;
++
++    ff_hevc_fine_end(s);
++    if (sps->deep && !s->half && s->defer && (ff_hevc_opt & FF_HEVC_OPT_DEFER) && sps->chroma_format_idc == 1 && !pps->tiles_enabled_flag &&
++        !pps->pps_curr_pic_ref_enabled_flag && s->avctx->active_thread_type != FF_THREAD_SLICE && !s->avctx->hwaccel &&
++        sps->ctb_width << (6 - sps->log2_ctb_size) < 1024 && (IS_IRAP(s) || ff_hevc_half >= 3 || new_scene(s, sps))) {
++        if (!s->fine_pool || s->fine_pool->size != size) {
++            HEVCHalfPool *pool = ff_refstruct_alloc_ext(sizeof(*pool), 0, NULL, half_pool_free);
++            if (!pool)
++                return AVERROR(ENOMEM);
++            pool->size = size;
++            pool->pool = av_buffer_pool_init(size, av_buffer_allocz);
++            ff_refstruct_unref(&s->fine_pool);
++            s->fine_pool = pool;
++            if (!pool->pool) {
++                ff_refstruct_unref(&s->fine_pool);
++                return AVERROR(ENOMEM);
++            }
++        }
++        s->fine_buf = av_buffer_pool_get(s->fine_pool->pool);
++        if (!s->fine_buf)
++            return AVERROR(ENOMEM);
++        s->fine_data[0]   = s->fine_buf->data;
++        s->fine_data[1]   = s->fine_data[0] + w * h;
++        s->fine_data[2]   = s->fine_data[1] + w * h / 4;
++        s->fine_stride[0] = w;
++        s->fine_stride[1] = s->fine_stride[2] = w / 2;
++        s->fine_y = s->fine_end = 0;
++        s->fine_rows = h;
++        s->fine = sps->deep;
++    }
++    if (sps->deep && s->fine_dsp != 8 + s->fine) {
++        /* residuals have 10 bits always, motion compensation 8, the rest what the samples have */
++        HEVCDSPContext t;
++        ff_hevc_pred_init(&s->hpc, 8 + s->fine);
++        ff_hevc_dsp_init(&s->hevcdsp, 8 + s->fine);
++        ff_hevc_dsp_init(&t, s->fine ? 8 : 8 + sps->deep);
++#define TAKE(x) memcpy(&s->hevcdsp.x, &t.x, sizeof(t.x))
++        if (s->fine) {
++            TAKE(put_hevc_qpel); TAKE(put_hevc_qpel_uni); TAKE(put_hevc_qpel_uni_w); TAKE(put_hevc_qpel_bi); TAKE(put_hevc_qpel_bi_w);
++            TAKE(put_hevc_epel); TAKE(put_hevc_epel_uni); TAKE(put_hevc_epel_uni_w); TAKE(put_hevc_epel_bi); TAKE(put_hevc_epel_bi_w);
++        } else {
++            TAKE(dequant); TAKE(transform_rdpcm); TAKE(transform_4x4_luma); TAKE(idct); TAKE(idct_dc);
++        }
++#undef TAKE
++        s->fine_dsp = 8 + s->fine;
++    }
++    return 0;
++}
++void ff_hevc_fine_end(HEVCContext *s)
++{
++    av_buffer_unref(&s->fine_buf);
++    s->fine = 0;
++}
++
++static void fine_rows(const HEVCContext *s, HEVCFrame *f, int y);
++/* before a unit of rows y0 to y1: makes room for them. Its loop filters reach into the row of CTBs above, and a little further.
++ * 0: that is not there any more (only in damaged streams) */
++static int fine_room(HEVCContext *s, int y0, int y1, int ctb_size)
++{
++    const int above = y0 - ctb_size - 16;
++    if (s->fine_y && above < s->fine_y)
++        return 0;
++    if (y1 > s->fine_y + s->fine_rows) {
++        HEVCFrame *f = s->cur_frame;
++        int from = FFMAX(s->fine_y, FFMIN((f->half_row & ~7) - 16, above)), end = FFMIN(s->fine_end, s->fine_y + s->fine_rows);
++        if (from < y1 - s->fine_rows) {      /* rows that were never finished: pieces of the picture are missing */
++            from = y1 - s->fine_rows;
++            fine_rows(s, f, from);
++            f->half_row = FFMAX(f->half_row, from);
++        }
++        for (int c = 0; c < 3; c++) {
++            const int sh = !!c;
++            const ptrdiff_t up = ((from - s->fine_y) >> sh) * s->fine_stride[c];
++            uint8_t *a = s->fine_data[c] + (from >> sh) * s->fine_stride[c];
++            if (end > from)
++                memmove(a - up, a, ((end - from) >> sh) * s->fine_stride[c]);
++            s->fine_data[c] -= up;
++        }
++        s->fine_y = from;
++    }
++    s->fine_end = FFMAX(s->fine_end, y1);
++    return 1;
++}
++
++/* a predicted block goes from the 8 bit planes to the 10 bit ones */
++static void fine_block(const HEVCContext *s, int x0, int y0, int bw, int bh)
++{
++    const AVFrame *f = s->cur_frame->f;
++    for (int c = 0; c < 3; c++) {
++        const int sh = !!c, w = bw >> sh, h = bh >> sh;
++        const uint8_t *a = f->data[c] + (y0 >> sh) * f->linesize[c] + (x0 >> sh);
++        uint8_t *b = s->fine_data[c] + (y0 >> sh) * s->fine_stride[c] + (x0 >> sh) * 2;
++        for (int y = 0; y < h; y++, a += f->linesize[c], b += s->fine_stride[c]) {
++            uint16_t *d = (uint16_t *)b;
++            int x = 0;
++#if HALF_NEON
++            for (; x + 8 <= w; x += 8)
++                vst1q_u16(d + x, vshll_n_u8(vld1_u8(a + x), 2));
++#endif
++            for (; x < w; x++)
++                d[x] = a[x] << 2;
++        }
++    }
++}
++
++/* 10 bits to 8. What is added before the shift goes through all its values, so that the mean of a dark area stays right:
++ * a fade from black multiplies what is missing. */
++static void fine_line(uint8_t *d, const uint16_t *s, int w, const int16_t *t)
++{
++    int x = 0;
++#if HALF_NEON
++    const uint16x8_t add = vreinterpretq_u16_s16(vld1q_s16(t));
++    for (; x + 16 <= w; x += 16) {
++        __builtin_prefetch(s + x + 96);
++        vst1q_u8(d + x, vcombine_u8(vqshrn_n_u16(vaddq_u16(vld1q_u16(s + x), add), 2), vqshrn_n_u16(vaddq_u16(vld1q_u16(s + x + 8), add), 2)));
++    }
++#endif
++    for (; x < w; x++)
++        d[x] = FFMIN((s[x] + t[x & 7]) >> 2, 255);
++}
++/* means of 2x2, 10 bits to 8 */
++static void fine_mean(uint8_t *d, const uint16_t *a, const uint16_t *b, int w, const int16_t *t)
++{
++    int x = 0;
++#if HALF_NEON
++    const uint16x8_t add = vreinterpretq_u16_s16(vld1q_s16(t));
++    for (; x + 8 <= w; x += 8) {
++        const uint16x8_t p = vaddq_u16(vld1q_u16(a + 2 * x), vld1q_u16(b + 2 * x)), q = vaddq_u16(vld1q_u16(a + 2 * x + 8), vld1q_u16(b + 2 * x + 8));
++        __builtin_prefetch(a + 2 * x + 96); __builtin_prefetch(b + 2 * x + 96);
++        vst1_u8(d + x, vqshrn_n_u16(vaddq_u16(vcombine_u16(vpadd_u16(vget_low_u16(p), vget_high_u16(p)),
++                                                           vpadd_u16(vget_low_u16(q), vget_high_u16(q))), add), 4));
++    }
++#endif
++    for (; x < w; x++)
++        d[x] = FFMIN((a[2 * x] + a[2 * x + 1] + b[2 * x] + b[2 * x + 1] + t[x & 7]) >> 4, 255);
++}
++/* rows above y are final: the 8 bit ones, in full and half size */
++static void fine_rows(const HEVCContext *s, HEVCFrame *f, int y)
++{
++    const HEVCSPS *sps = f->pps->sps;
++    const AVFrame *p = f->f;
++    const int y0 = f->half_row;
++    int16_t t2[4][12], t4[4][12];
++    if (y < sps->height)
++        y &= ~3;
++    y = FFMIN3(y, sps->height, s->fine_y + s->fine_rows);
++    if (y <= y0)
++        return;
++    deep_table(t2, 0, 2);
++    deep_table(t4, 0, 4);
++    for (int c = 0; c < 3; c++) {
++        const int sh = !!c, w = sps->width >> sh, y1 = y >> sh;
++        const ptrdiff_t fs = s->fine_stride[c], ds = p->linesize[c], hs = p->linesize[HALF_PLANE + c];
++        for (int j = y0 >> sh; j < y1; j++)
++            fine_line(p->data[c] + j * ds, (const uint16_t *)(s->fine_data[c] + j * fs), w, t2[j & 3]);
++        if (p->data[HALF_PLANE])
++            for (int j = y0 >> sh; j + 1 < y1; j += 2)
++                fine_mean(p->data[HALF_PLANE + c] + (j >> 1) * hs, (const uint16_t *)(s->fine_data[c] + j * fs),
++                          (const uint16_t *)(s->fine_data[c] + (j + 1) * fs), w >> 1, t4[j >> 1 & 3]);
++    }
++    f->half_row = y;
++}
++
++/* ---- weighted prediction: fades. A picture that becomes brighter step by step multiplies the error of the one before, and the
++ * same rounding in all of a dark area makes an error that all its samples share (4 steps of brightness after 40 pictures).
++ * So the rounding varies, as it does for residuals. */
++static int deep_ready(HEVCLocalContext *lc, const HEVCSPS *sps)
++{
++    if (!sps->deep)
++        return 0;
++    if (!lc->tmp2)
++        lc->tmp2 = av_malloc(MAX_PB_SIZE * MAX_PB_SIZE * sizeof(*lc->tmp2));
++    return !!lc->tmp2;
++}
++static void deep_weight(const HEVCContext *s, uint8_t *dst, ptrdiff_t ds, const int16_t *a, const int16_t *b, int w, int h, int x0, int y0,
++                        int denom, int wa, int wb, int offset)
++{
++    const int shift = denom + 14 - 8 + !!b;
++    int16_t t[4][12];
++    deep_table(t, s->poc + 1, 4);
++    for (int y = 0; y < h; y++, dst += ds, a += MAX_PB_SIZE) {
++        int add[4], x = 0;
++        for (int i = 0; i < 4; i++)
++            add[i] = (b ? offset * (1 << (shift - 1)) : offset * (1 << shift)) + ((2 * t[(y0 + y) & 3][(x0 + i) & 3] + 1) << shift >> 5);
++#if HALF_NEON
++        const int32x4_t r = vld1q_s32(add), sh = vdupq_n_s32(-shift);
++        for (; x + 8 <= w; x += 8) {
++            const int16x8_t p = vld1q_s16(a + x);
++            int32x4_t l = vmlal_n_s16(r, vget_low_s16(p), wa), m = vmlal_n_s16(r, vget_high_s16(p), wa);
++            if (b) {
++                const int16x8_t q = vld1q_s16(b + x);
++                l = vmlal_n_s16(l, vget_low_s16(q), wb); m = vmlal_n_s16(m, vget_high_s16(q), wb);
++            }
++            vst1_u8(dst + x, vqmovun_s16(vcombine_s16(vqmovn_s32(vshlq_s32(l, sh)), vqmovn_s32(vshlq_s32(m, sh)))));
++        }
++#endif
++        for (; x < w; x++)
++            dst[x] = av_clip_uint8((a[x] * wa + (b ? b[x] * wb : 0) + add[x & 3]) >> shift);
++        if (b)
++            b += MAX_PB_SIZE;
++    }
++}
++
 +/* ---- motion compensation */
-+/* a block of one or two references, all given; fractions in the unit of the filter */
-+static void pred_block(HEVCLocalContext *lc, const int qpel[2], uint8_t *dst, ptrdiff_t ds, const uint8_t *const src[2],
++/* a block of one or two references, all given; fractions in the unit of the filter; x0, y0: its place */
++static void pred_block(HEVCLocalContext *lc, const HEVCSPS *sps, int x0, int y0, const int qpel[2], uint8_t *dst, ptrdiff_t ds, const uint8_t *const src[2],
 +                       const ptrdiff_t ss[2], int w, int h, const int mx[2], const int my[2], int flags,
 +                       int weighted, int denom, const int wt[2], const int of[2])
 +{
@@ -1964,14 +2438,20 @@ diff -ruN a/libavcodec/hevc/hevc_half.c b/libavcodec/hevc/hevc_half.c
 +#define FN(l, name) (qpel[l] ? c->put_hevc_qpel##name : c->put_hevc_epel##name)
 +    if (flags == PF_BI) {
 +        FN(0, )[i][!!my[0]][!!mx[0]](lc->tmp, src[0], ss[0], h, mx[0], my[0], w);
-+        if (!weighted)
++        if (weighted && deep_ready(lc, sps)) {
++            FN(1, )[i][!!my[1]][!!mx[1]](lc->tmp2, src[1], ss[1], h, mx[1], my[1], w);
++            deep_weight(lc->parent, dst, ds, lc->tmp, lc->tmp2, w, h, x0, y0, denom, wt[0], wt[1], of[0] + of[1]);
++        } else if (!weighted)
 +            FN(1, _bi)[i][!!my[1]][!!mx[1]](dst, ds, src[1], ss[1], lc->tmp, h, mx[1], my[1], w);
 +        else
 +            FN(1, _bi_w)[i][!!my[1]][!!mx[1]](dst, ds, src[1], ss[1], lc->tmp, h, denom, wt[0], wt[1], of[0], of[1],
 +                                           mx[1], my[1], w);
 +    } else {
 +        const int l = flags == PF_L1;
-+        if (!weighted)
++        if (weighted && deep_ready(lc, sps)) {
++            FN(l, )[i][!!my[l]][!!mx[l]](lc->tmp, src[l], ss[l], h, mx[l], my[l], w);
++            deep_weight(lc->parent, dst, ds, lc->tmp, NULL, w, h, x0, y0, denom, wt[l], 0, of[l]);
++        } else if (!weighted)
 +            FN(l, _uni)[i][!!my[l]][!!mx[l]](dst, ds, src[l], ss[l], h, mx[l], my[l], w);
 +        else
 +            FN(l, _uni_w)[i][!!my[l]][!!mx[l]](dst, ds, src[l], ss[l], h, denom, wt[l], of[l], mx[l], my[l], w);
@@ -2092,9 +2572,9 @@ diff -ruN a/libavcodec/hevc/hevc_half.c b/libavcodec/hevc/hevc_half.c
 +            weighted = is_weighted(weights, denom, wt[l], of[l], wt[l], 0);
 +        }
 +        if (aw == w && ah == h) {
-+            pred_block(lc, qpel, dst, f->linesize[plane], src, ss, w, h, mx, my, mv->pred_flag, weighted, denom, wt, of);
++            pred_block(lc, sps, x, y, qpel, dst, f->linesize[plane], src, ss, w, h, mx, my, mv->pred_flag, weighted, denom, wt, of);
 +        } else {
-+            pred_block(lc, qpel, small, 4, src, ss, aw, ah, mx, my, mv->pred_flag, weighted, denom, wt, of);
++            pred_block(lc, sps, x, y, qpel, small, 4, src, ss, aw, ah, mx, my, mv->pred_flag, weighted, denom, wt, of);
 +            for (int j = 0; j < h; j++)
 +                for (int i = 0; i < w; i++)
 +                    dst[j * f->linesize[plane] + i] = small[j * 4 + i];
@@ -2476,7 +2956,12 @@ diff -ruN a/libavcodec/hevc/hevc_half.c b/libavcodec/hevc/hevc_half.c
 +    const int ctb_size = 1 << sps->log2_ctb_size;
 +    const DeferCtb *last;
 +    const int plain = plain_weights(s, pps);
++    int16_t t2[4][12], t4[4][12];
 +
++    if (sps->deep) {
++        deep_table(t2, s->poc, 2);
++        deep_table(t4, s->poc, 4);
++    }
 +    for (int i = u->pu0; i < u->pu1; i++) {
 +        const DeferPU *p = &d->pu[i];
 +        if (plain)
@@ -2502,7 +2987,11 @@ diff -ruN a/libavcodec/hevc/hevc_half.c b/libavcodec/hevc/hevc_half.c
 +                    half_intra(rc, pps, sps, q);
 +                else
 +                    half_intra_new(rc, pps, sps, q, dst, stride);
-+            } else if (q->type == DEFER_LOW)
++            } else if (sps->deep && q->type == DEFER_LOW)
++                deep_residual(dst, stride, d->coef + q->off, n, t2, q->x >> sh, q->y >> sh);
++            else if (sps->deep && q->type == DEFER_RES)
++                deep_half(dst, stride, d->coef + q->off, n, t4, q->x >> sh, q->y >> sh);
++            else if (q->type == DEFER_LOW)
 +                s->hevcdsp.add_residual[q->log2 - 2](dst, d->coef + q->off, stride);
 +            else if (q->type == DEFER_RES)
 +                half_residual(dst, stride, d->coef + q->off, n);
@@ -2515,7 +3004,7 @@ diff -ruN a/libavcodec/hevc/hevc_half.c b/libavcodec/hevc/hevc_half.c
 +}
 diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
 --- a/libavcodec/hevc/hevcdec.c	2024-09-29 19:47:04.000000000 +0300
-+++ b/libavcodec/hevc/hevcdec.c	2027-01-01 14:44:32.508064718 +0300
++++ b/libavcodec/hevc/hevcdec.c	2027-01-01 21:02:24.053119120 +0300
 @@ -30,6 +30,7 @@
  #include "libavutil/common.h"
  #include "libavutil/film_grain_params.h"
@@ -2602,7 +3091,28 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
      if (!l->tab_mvf_pool || !l->rpl_tab_pool)
          goto fail;
  
-@@ -845,6 +906,8 @@
+@@ -151,10 +212,10 @@
+             int h = sps->height >> sps->vshift[c_idx];
+             l->sao_pixel_buffer_h[c_idx] =
+                 av_malloc((w * 2 * sps->ctb_height) <<
+-                          sps->pixel_shift);
++                          (sps->pixel_shift || sps->deep));
+             l->sao_pixel_buffer_v[c_idx] =
+                 av_malloc((h * 2 * sps->ctb_width) <<
+-                          sps->pixel_shift);
++                          (sps->pixel_shift || sps->deep));
+             if (!l->sao_pixel_buffer_h[c_idx] ||
+                 !l->sao_pixel_buffer_v[c_idx])
+                 goto fail;
+@@ -689,6 +750,7 @@
+     ff_hevc_pred_init(&s->hpc,     sps->bit_depth);
+     ff_hevc_dsp_init (&s->hevcdsp, sps->bit_depth);
+     ff_videodsp_init (&s->vdsp,    sps->bit_depth);
++    s->fine = s->fine_dsp = 0;
+ 
+     l->sps    = ff_refstruct_ref_c(sps);
+     s->vps    = ff_refstruct_ref_c(sps->vps);
+@@ -845,6 +907,8 @@
                  sh->slice_temporal_mvp_enabled_flag = get_bits1(gb);
              else
                  sh->slice_temporal_mvp_enabled_flag = 0;
@@ -2611,7 +3121,25 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
          } else {
              sh->poc                             = 0;
              sh->pic_order_cnt_lsb               = 0;
-@@ -1232,6 +1295,20 @@
+@@ -1182,7 +1246,7 @@
+             continue;
+ 
+         for (i = 0; i < 4; i++)
+-            SET_SAO(offset_abs[c_idx][i], ff_hevc_sao_offset_abs_decode(lc, sps->bit_depth));
++            SET_SAO(offset_abs[c_idx][i], ff_hevc_sao_offset_abs_decode(lc, sps->bit_depth + sps->deep));
+ 
+         if (sao->type_idx[c_idx] == SAO_BAND) {
+             for (i = 0; i < 4; i++) {
+@@ -1201,7 +1265,7 @@
+         // Inferred parameters
+         sao->offset_val[c_idx][0] = 0;
+         for (i = 0; i < 4; i++) {
+-            sao->offset_val[c_idx][i + 1] = sao->offset_abs[c_idx][i];
++            sao->offset_val[c_idx][i + 1] = s->fine ? sao->offset_abs[c_idx][i] : (sao->offset_abs[c_idx][i] + (1 << sps->deep >> 1)) >> sps->deep;
+             if (sao->type_idx[c_idx] == SAO_EDGE) {
+                 if (i > 1)
+                     sao->offset_val[c_idx][i + 1] = -sao->offset_val[c_idx][i + 1];
+@@ -1232,6 +1296,20 @@
      return 0;
  }
  
@@ -2632,7 +3160,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
  static int hls_transform_unit(HEVCLocalContext *lc,
                                const HEVCLayerContext *l,
                                const HEVCPPS *pps, const HEVCSPS *sps,
-@@ -1246,9 +1323,9 @@
+@@ -1246,9 +1324,9 @@
  
      if (lc->cu.pred_mode == MODE_INTRA) {
          int trafo_size = 1 << log2_trafo_size;
@@ -2644,7 +3172,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
      }
  
      if (cbf_luma || cbf_cb[0] || cbf_cr[0] ||
-@@ -1333,9 +1410,9 @@
+@@ -1333,9 +1411,9 @@
              }
              for (i = 0; i < (sps->chroma_format_idc == 2 ? 2 : 1); i++) {
                  if (lc->cu.pred_mode == MODE_INTRA) {
@@ -2656,7 +3184,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
                  }
                  if (cbf_cb[i])
                      ff_hevc_hls_residual_coding(lc, pps, x0, y0 + (i << log2_trafo_size_c),
-@@ -1363,9 +1440,9 @@
+@@ -1363,9 +1441,9 @@
              }
              for (i = 0; i < (sps->chroma_format_idc == 2 ? 2 : 1); i++) {
                  if (lc->cu.pred_mode == MODE_INTRA) {
@@ -2668,7 +3196,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
                  }
                  if (cbf_cr[i])
                      ff_hevc_hls_residual_coding(lc, pps, x0, y0 + (i << log2_trafo_size_c),
-@@ -1392,9 +1469,9 @@
+@@ -1392,9 +1470,9 @@
              int trafo_size_v = 1 << (log2_trafo_size + sps->vshift[1]);
              for (i = 0; i < (sps->chroma_format_idc == 2 ? 2 : 1); i++) {
                  if (lc->cu.pred_mode == MODE_INTRA) {
@@ -2680,7 +3208,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
                  }
                  if (cbf_cb[i])
                      ff_hevc_hls_residual_coding(lc, pps, xBase, yBase + (i << log2_trafo_size),
-@@ -1402,9 +1479,9 @@
+@@ -1402,9 +1480,9 @@
              }
              for (i = 0; i < (sps->chroma_format_idc == 2 ? 2 : 1); i++) {
                  if (lc->cu.pred_mode == MODE_INTRA) {
@@ -2692,7 +3220,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
                  }
                  if (cbf_cr[i])
                      ff_hevc_hls_residual_coding(lc, pps, xBase, yBase + (i << log2_trafo_size),
-@@ -1415,28 +1492,28 @@
+@@ -1415,28 +1493,28 @@
          if (log2_trafo_size > 2 || sps->chroma_format_idc == 3) {
              int trafo_size_h = 1 << (log2_trafo_size_c + sps->hshift[1]);
              int trafo_size_v = 1 << (log2_trafo_size_c + sps->vshift[1]);
@@ -2733,7 +3261,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
              }
          }
      }
-@@ -1569,7 +1646,7 @@
+@@ -1569,7 +1647,7 @@
          if (ret < 0)
              return ret;
          // TODO: store cbf_luma somewhere else
@@ -2742,14 +3270,14 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
              int i, j;
              for (i = 0; i < (1 << log2_trafo_size); i += min_tu_size)
                  for (j = 0; j < (1 << log2_trafo_size); j += min_tu_size) {
-@@ -1616,6 +1693,17 @@
+@@ -1616,6 +1694,17 @@
      if (ret < 0)
          return ret;
  
 +    if (lc->defer) {                 /* 4:2:0; the samples wait in the store like a residual block */
 +        for (int c = 0; c < 3; c++) {
 +            const int n = cb_size >> (c ? 1 : 0);
-+            s->hevcdsp.put_pcm((uint8_t *)(lc->defer->coef + lc->defer->coef_used), n << sps->pixel_shift, n, n, &gb,
++            s->hevcdsp.put_pcm((uint8_t *)(lc->defer->coef + lc->defer->coef_used), n << ff_hevc_pel_shift(s, sps), n, n, &gb,
 +                               c ? sps->pcm.bit_depth_chroma : sps->pcm.bit_depth);
 +            ff_hevc_defer_push(lc->defer, DEFER_PCM, c, log2_cb_size - (c ? 1 : 0), 0, x0, y0);
 +            lc->defer->coef_used += n * n;
@@ -2760,7 +3288,27 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
      s->hevcdsp.put_pcm(dst0, stride0, cb_size, cb_size,     &gb, sps->pcm.bit_depth);
      if (sps->chroma_format_idc) {
          s->hevcdsp.put_pcm(dst1, stride1,
-@@ -1684,9 +1772,10 @@
+@@ -1631,6 +1720,11 @@
+     return 0;
+ }
+ 
++/* hevc_half.c: weighted prediction in a 10 bit stream that is built with 8 bits */
++static int  deep_ready(HEVCLocalContext *lc, const HEVCSPS *sps);
++static void deep_weight(const HEVCContext *s, uint8_t *dst, ptrdiff_t ds, const int16_t *a, const int16_t *b, int w, int h, int x0, int y0,
++                        int denom, int wa, int wb, int offset);
++
+ /**
+  * 8.5.3.2.2.1 Luma sample unidirectional interpolation process
+  *
+@@ -1663,6 +1757,7 @@
+     int weight_flag      = (s->sh.slice_type == HEVC_SLICE_P && pps->weighted_pred_flag) ||
+                            (s->sh.slice_type == HEVC_SLICE_B && pps->weighted_bipred_flag);
+     int idx              = hevc_pel_weight[block_w];
++    const int x0 = x_off, y0 = y_off;
+ 
+     x_off += mv->x >> 2;
+     y_off += mv->y >> 2;
+@@ -1684,12 +1779,16 @@
                                   pic_width, pic_height);
          src = lc->edge_emu_buffer + buf_offset;
          srcstride = edge_emu_stride;
@@ -2772,8 +3320,15 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
 +    if (!is_weighted(weight_flag, s->sh.luma_log2_weight_denom, luma_weight, luma_offset, luma_weight, 0))
          s->hevcdsp.put_hevc_qpel_uni[idx][!!my][!!mx](dst, dststride, src, srcstride,
                                                        block_h, mx, my, block_w);
-     else
-@@ -1753,7 +1842,8 @@
+-    else
++    else if (deep_ready(lc, sps)) {
++        s->hevcdsp.put_hevc_qpel[idx][!!my][!!mx](lc->tmp, src, srcstride, block_h, mx, my, block_w);
++        deep_weight(s, dst, dststride, lc->tmp, NULL, block_w, block_h, x0, y0, s->sh.luma_log2_weight_denom, luma_weight, 0, luma_offset);
++    } else
+         s->hevcdsp.put_hevc_qpel_uni_w[idx][!!my][!!mx](dst, dststride, src, srcstride,
+                                                         block_h, s->sh.luma_log2_weight_denom,
+                                                         luma_weight, luma_offset, mx, my, block_w);
+@@ -1753,7 +1852,8 @@
                                   pic_width, pic_height);
          src0 = lc->edge_emu_buffer + buf_offset;
          src0stride = edge_emu_stride;
@@ -2783,7 +3338,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
  
      if (x_off1 < QPEL_EXTRA_BEFORE || y_off1 < QPEL_EXTRA_AFTER ||
          x_off1 >= pic_width - block_w - QPEL_EXTRA_AFTER ||
-@@ -1770,8 +1860,16 @@
+@@ -1770,14 +1870,27 @@
                                   pic_width, pic_height);
          src1 = lc->edge_emu_buffer2 + buf_offset;
          src1stride = edge_emu_stride;
@@ -2801,7 +3356,27 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
      s->hevcdsp.put_hevc_qpel[idx][!!my0][!!mx0](lc->tmp, src0, src0stride,
                                                  block_h, mx0, my0, block_w);
      if (!weight_flag)
-@@ -1848,8 +1946,9 @@
+         s->hevcdsp.put_hevc_qpel_bi[idx][!!my1][!!mx1](dst, dststride, src1, src1stride, lc->tmp,
+                                                        block_h, mx1, my1, block_w);
+-    else
++    else if (deep_ready(lc, sps)) {
++        const int a = current_mv->ref_idx[0], b = current_mv->ref_idx[1];
++        s->hevcdsp.put_hevc_qpel[idx][!!my1][!!mx1](lc->tmp2, src1, src1stride, block_h, mx1, my1, block_w);
++        deep_weight(s, dst, dststride, lc->tmp, lc->tmp2, block_w, block_h, x_off, y_off, s->sh.luma_log2_weight_denom,
++                    s->sh.luma_weight_l0[a], s->sh.luma_weight_l1[b], s->sh.luma_offset_l0[a] + s->sh.luma_offset_l1[b]);
++    } else
+         s->hevcdsp.put_hevc_qpel_bi_w[idx][!!my1][!!mx1](dst, dststride, src1, src1stride, lc->tmp,
+                                                          block_h, s->sh.luma_log2_weight_denom,
+                                                          s->sh.luma_weight_l0[current_mv->ref_idx[0]],
+@@ -1826,6 +1939,7 @@
+     intptr_t _mx         = mx << (1 - hshift);
+     intptr_t _my         = my << (1 - vshift);
+     int emu              = src0 == s->cur_frame->f->data[1] || src0 == s->cur_frame->f->data[2];
++    const int xd = x_off, yd = y_off;
+ 
+     x_off += mv->x >> (2 + hshift);
+     y_off += mv->y >> (2 + vshift);
+@@ -1848,11 +1962,15 @@
  
          src0 = lc->edge_emu_buffer + buf_offset0;
          srcstride = edge_emu_stride;
@@ -2812,8 +3387,15 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
 +    if (!is_weighted(weight_flag, s->sh.chroma_log2_weight_denom, chroma_weight, chroma_offset, chroma_weight, 0))
          s->hevcdsp.put_hevc_epel_uni[idx][!!my][!!mx](dst0, dststride, src0, srcstride,
                                                    block_h, _mx, _my, block_w);
-     else
-@@ -1929,7 +2028,8 @@
+-    else
++    else if (deep_ready(lc, sps)) {
++        s->hevcdsp.put_hevc_epel[idx][!!my][!!mx](lc->tmp, src0, srcstride, block_h, _mx, _my, block_w);
++        deep_weight(s, dst0, dststride, lc->tmp, NULL, block_w, block_h, xd, yd, s->sh.chroma_log2_weight_denom, chroma_weight, 0, chroma_offset);
++    } else
+         s->hevcdsp.put_hevc_epel_uni_w[idx][!!my][!!mx](dst0, dststride, src0, srcstride,
+                                                         block_h, s->sh.chroma_log2_weight_denom,
+                                                         chroma_weight, chroma_offset, _mx, _my, block_w);
+@@ -1929,7 +2047,8 @@
  
          src1 = lc->edge_emu_buffer + buf_offset1;
          src1stride = edge_emu_stride;
@@ -2823,7 +3405,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
  
      if (x_off1 < EPEL_EXTRA_BEFORE || y_off1 < EPEL_EXTRA_AFTER ||
          x_off1 >= pic_width - block_w - EPEL_EXTRA_AFTER ||
-@@ -1948,8 +2048,16 @@
+@@ -1948,15 +2067,28 @@
  
          src2 = lc->edge_emu_buffer2 + buf_offset1;
          src2stride = edge_emu_stride;
@@ -2841,7 +3423,20 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
      s->hevcdsp.put_hevc_epel[idx][!!my0][!!mx0](lc->tmp, src1, src1stride,
                                                  block_h, _mx0, _my0, block_w);
      if (!weight_flag)
-@@ -2025,132 +2133,173 @@
+         s->hevcdsp.put_hevc_epel_bi[idx][!!my1][!!mx1](dst0, s->cur_frame->f->linesize[cidx+1],
+                                                        src2, src2stride, lc->tmp,
+                                                        block_h, _mx1, _my1, block_w);
+-    else
++    else if (deep_ready(lc, sps)) {
++        const int a = current_mv->ref_idx[0], b = current_mv->ref_idx[1];
++        s->hevcdsp.put_hevc_epel[idx][!!my1][!!mx1](lc->tmp2, src2, src2stride, block_h, _mx1, _my1, block_w);
++        deep_weight(s, dst0, dststride, lc->tmp, lc->tmp2, block_w, block_h, x_off, y_off, s->sh.chroma_log2_weight_denom,
++                    s->sh.chroma_weight_l0[a][cidx], s->sh.chroma_weight_l1[b][cidx], s->sh.chroma_offset_l0[a][cidx] + s->sh.chroma_offset_l1[b][cidx]);
++    } else
+         s->hevcdsp.put_hevc_epel_bi_w[idx][!!my1][!!mx1](dst0, s->cur_frame->f->linesize[cidx+1],
+                                                          src2, src2stride, lc->tmp,
+                                                          block_h,
+@@ -2025,132 +2157,173 @@
      }
  }
  
@@ -2880,7 +3475,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
 -    int i, j;
 -
 -    int skip_flag = SAMPLE_CTB(l->skip_flag, x_cb, y_cb);
--
+ 
 -    if (!skip_flag)
 -        lc->pu.merge_flag = ff_hevc_merge_flag_decode(lc);
 -
@@ -2899,7 +3494,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
 -
 -    x_pu = x0 >> sps->log2_min_pu_size;
 -    y_pu = y0 >> sps->log2_min_pu_size;
- 
+-
 -    for (j = 0; j < nPbH >> sps->log2_min_pu_size; j++)
 -        for (i = 0; i < nPbW >> sps->log2_min_pu_size; i++)
 -            tab_mvf[(y_pu + j) * min_pu_width + x_pu + i] = current_mv;
@@ -3084,7 +3679,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
  /**
   * 8.4.1
   */
-@@ -2174,7 +2323,7 @@
+@@ -2174,7 +2347,7 @@
  
      int y_ctb = (y0 >> (sps->log2_ctb_size)) << (sps->log2_ctb_size);
  
@@ -3093,7 +3688,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
      int intra_pred_mode;
      int candidate[3];
      int i, j;
-@@ -2225,7 +2374,7 @@
+@@ -2225,7 +2398,7 @@
      if (!size_in_pus)
          size_in_pus = 1;
      for (i = 0; i < size_in_pus; i++) {
@@ -3102,7 +3697,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
                 intra_pred_mode, size_in_pus);
  
          for (j = 0; j < size_in_pus; j++) {
-@@ -2246,7 +2395,7 @@
+@@ -2246,7 +2419,7 @@
      int y;
  
      for (y = 0; y < length; y++)
@@ -3111,7 +3706,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
                 ct_depth, length);
  }
  
-@@ -2334,7 +2483,7 @@
+@@ -2334,7 +2507,7 @@
      int pb_size          = 1 << log2_cb_size;
      int size_in_pus      = pb_size >> sps->log2_min_pu_size;
      int min_pu_width     = sps->min_pu_width;
@@ -3120,7 +3715,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
      int x_pu             = x0 >> sps->log2_min_pu_size;
      int y_pu             = y0 >> sps->log2_min_pu_size;
      int j, k;
-@@ -2342,7 +2491,7 @@
+@@ -2342,7 +2515,7 @@
      if (size_in_pus == 0)
          size_in_pus = 1;
      for (j = 0; j < size_in_pus; j++)
@@ -3129,7 +3724,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
      if (lc->cu.pred_mode == MODE_INTRA)
          for (j = 0; j < size_in_pus; j++)
              for (k = 0; k < size_in_pus; k++)
-@@ -2389,14 +2538,14 @@
+@@ -2389,14 +2562,14 @@
  
          x = y_cb * min_cb_width + x_cb;
          for (y = 0; y < length; y++) {
@@ -3146,7 +3741,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
              x += min_cb_width;
          }
      }
-@@ -2522,7 +2671,7 @@
+@@ -2522,7 +2695,7 @@
  
      x = y_cb * min_cb_width + x_cb;
      for (y = 0; y < length; y++) {
@@ -3155,7 +3750,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
          x += min_cb_width;
      }
  
-@@ -2680,6 +2829,81 @@
+@@ -2680,6 +2853,81 @@
      lc->ctb_up_left_flag = ((x_ctb > 0) && (y_ctb > 0)  && (ctb_addr_in_slice-1 >= sps->ctb_width) && (pps->tile_id[ctb_addr_ts] == pps->tile_id[pps->ctb_addr_rs_to_ts[ctb_addr_rs-1 - sps->ctb_width]]));
  }
  
@@ -3237,7 +3832,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
  static int hls_decode_entry(HEVCContext *s, GetBitContext *gb)
  {
      HEVCLocalContext *const lc = &s->local_ctx[0];
-@@ -2693,8 +2917,13 @@
+@@ -2693,8 +2941,13 @@
      int x_ctb       = 0;
      int y_ctb       = 0;
      int ctb_addr_ts = pps->ctb_addr_rs_to_ts[s->sh.slice_ctb_addr_rs];
@@ -3245,13 +3840,13 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
      int ret;
  
 +    lc->defer = d;
-+    if (s->half && !d)                   /* (no memory for the lists, and there is no other way for this picture) */
++    if ((s->half || s->fine) && !d)        /* (no memory for the lists, and there is no other way for this picture) */
 +        return AVERROR(ENOMEM);
 +
      while (more_data && ctb_addr_ts < sps->ctb_size) {
          int ctb_addr_rs = pps->ctb_addr_ts_to_rs[ctb_addr_ts];
  
-@@ -2705,6 +2934,7 @@
+@@ -2705,6 +2958,7 @@
          ret = ff_hevc_cabac_init(lc, pps, ctb_addr_ts, slice_data, slice_size, 0);
          if (ret < 0) {
              l->tab_slice_address[ctb_addr_rs] = -1;
@@ -3259,7 +3854,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
              return ret;
          }
  
-@@ -2715,16 +2945,32 @@
+@@ -2715,16 +2969,32 @@
          l->deblock[ctb_addr_rs].tc_offset   = s->sh.tc_offset;
          l->filter_slice_edges[ctb_addr_rs]  = s->sh.slice_loop_filter_across_slices_enabled_flag;
  
@@ -3294,7 +3889,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
      }
  
      if (x_ctb + ctb_size >= sps->width &&
-@@ -3179,10 +3425,6 @@
+@@ -3179,10 +3449,6 @@
          }
      }
  
@@ -3305,7 +3900,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
      memset(l->tab_slice_address, -1, pic_size_in_ctb * sizeof(*l->tab_slice_address));
  
      if (IS_IDR(s))
-@@ -3224,6 +3466,15 @@
+@@ -3224,6 +3490,15 @@
      ret = ff_hevc_set_new_ref(s, l, s->poc);
      if (ret < 0)
          goto fail;
@@ -3321,7 +3916,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
  
      ret = ff_hevc_frame_rps(s, l);
      if (ret < 0) {
-@@ -3384,8 +3635,10 @@
+@@ -3384,8 +3659,10 @@
              av_assert0(0);
              return AVERROR_BUG;
          case AV_FILM_GRAIN_PARAMS_H274:
@@ -3333,7 +3928,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
              break;
          case AV_FILM_GRAIN_PARAMS_AV1:
              ret = ff_aom_apply_film_grain(out->frame_grain, out->f, fgp);
-@@ -3402,7 +3655,7 @@
+@@ -3402,7 +3679,7 @@
              return ret;
          }
      } else {
@@ -3342,7 +3937,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
              s->sei.picture_hash.is_md5) {
              ret = verify_md5(s, out->f);
              if (ret < 0 && s->avctx->err_recognition & AV_EF_EXPLODE)
-@@ -3447,9 +3700,11 @@
+@@ -3447,9 +3724,12 @@
  
      // switching to a new layer, mark previous layer's frame (if any) as done
      if (s->cur_layer != layer_idx &&
@@ -3353,11 +3948,12 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
 +        mvf_end(s, &s->layers[s->cur_layer]);
 +        ff_hevc_report_mvf(s->layers[s->cur_layer].cur_frame, INT_MAX);
 +        ff_hevc_report_rows(s, s->layers[s->cur_layer].cur_frame, INT_MAX);
++        ff_hevc_fine_end(s);
 +    }
  
      s->cur_layer = layer_idx;
      l = &s->layers[s->cur_layer];
-@@ -3665,8 +3920,9 @@
+@@ -3665,8 +3945,10 @@
          if (ret >= 0)
              ret = hevc_frame_end(s, l);
  
@@ -3366,21 +3962,27 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
 +        mvf_end(s, l);
 +        ff_hevc_report_mvf(l->cur_frame, INT_MAX);
 +        ff_hevc_report_rows(s, l->cur_frame, INT_MAX);
++        ff_hevc_fine_end(s);
      }
  
      return ret;
-@@ -3831,6 +4087,10 @@
+@@ -3830,7 +4112,15 @@
+     av_freep(&s->sh.offset);
      av_freep(&s->sh.size);
  
++    for (int i = 0; i < s->nb_local_ctx; i++)
++        av_freep(&s->local_ctx[i].tmp2);
      av_freep(&s->local_ctx);
 +    defer_free(&s->defer);
 +    ff_refstruct_unref(&s->half_pool);
++    av_buffer_unref(&s->fine_buf);
++    ff_refstruct_unref(&s->fine_pool);
 +    av_freep(&s->mvf_win);
 +    av_freep(&s->h274db);
  
      ff_h2645_packet_uninit(&s->pkt);
  
-@@ -3844,6 +4104,9 @@
+@@ -3844,6 +4134,9 @@
      HEVCContext *s = avctx->priv_data;
  
      s->avctx = avctx;
@@ -3390,7 +3992,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
  
      s->local_ctx = av_mallocz(sizeof(*s->local_ctx));
      if (!s->local_ctx)
-@@ -3853,6 +4116,8 @@
+@@ -3853,6 +4146,8 @@
      s->local_ctx[0].parent = s;
      s->local_ctx[0].logctx = avctx;
      s->local_ctx[0].common_cabac_state = &s->cabac;
@@ -3399,7 +4001,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
  
      s->output_fifo = ff_container_fifo_alloc_avframe(0);
      if (!s->output_fifo)
-@@ -3906,7 +4171,13 @@
+@@ -3906,7 +4201,14 @@
              if (ret < 0)
                  return ret;
          }
@@ -3410,10 +4012,11 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
 +        }
      }
 +    ff_refstruct_replace(&s->half_pool, s0->half_pool);
++    ff_refstruct_replace(&s->fine_pool, s0->fine_pool);
  
      for (int i = 0; i < FF_ARRAY_ELEMS(s->ps.vps_list); i++)
          ff_refstruct_replace(&s->ps.vps_list[i], s0->ps.vps_list[i]);
-@@ -3921,6 +4192,9 @@
+@@ -3921,6 +4223,9 @@
      ff_refstruct_unref(&s->pps);
  
      s->poc_tid0   = s0->poc_tid0;
@@ -3425,7 +4028,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.c b/libavcodec/hevc/hevcdec.c
  
 diff -ruN a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
 --- a/libavcodec/hevc/hevcdec.h	2024-09-29 19:47:04.000000000 +0300
-+++ b/libavcodec/hevc/hevcdec.h	2027-01-01 14:44:32.506851705 +0300
++++ b/libavcodec/hevc/hevcdec.h	2027-01-01 21:02:24.049058224 +0300
 @@ -34,6 +34,10 @@
  #include "libavcodec/dovi_rpu.h"
  #include "libavcodec/get_bits.h"
@@ -3461,7 +4064,16 @@ diff -ruN a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
  
      CABACContext cc;
  
-@@ -490,6 +498,23 @@
+@@ -441,6 +449,8 @@
+      * of the deblocking filter */
+     int boundary_flags;
+ 
++    int16_t *tmp2;       ///< like tmp, for weighted prediction in 10 bit streams built with 8 bits
++
+     // an array of these structs is used for per-thread state - pad its size
+     // to avoid false sharing
+     char padding[128];
+@@ -490,6 +500,23 @@
  
      HEVCLocalContext     *local_ctx;
      unsigned           nb_local_ctx;
@@ -3485,7 +4097,7 @@ diff -ruN a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
  
      // per-layer decoding state, addressed by VPS layer indices
      HEVCLayerContext      layers[HEVC_VPS_MAX_LAYERS];
-@@ -531,7 +556,7 @@
+@@ -531,7 +558,7 @@
      HEVCDSPContext hevcdsp;
      VideoDSPContext vdsp;
      BswapDSPContext bdsp;
@@ -3494,7 +4106,24 @@ diff -ruN a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
  
      /** used on BE to byteswap the lines for checksumming */
      uint8_t *checksum_buf;
-@@ -715,4 +740,87 @@
+@@ -575,6 +602,16 @@
+ 
+     AVBufferRef *rpu_buf;       ///< 0 or 1 Dolby Vision RPUs.
+     DOVIContext dovi_ctx;       ///< Dolby Vision decoding context
++
++    /* A 10 bit stream built with 8 bits (HEVCSPS.deep): key pictures are made of 10 bit samples in planes of their own and
++     * become 8 bit ones row by row, see ff_hevc_fine_start(). */
++    int                   fine;           ///< this picture is one of them
++    int                   fine_dsp;       ///< hpc and hevcdsp are set for such pictures
++    AVBufferRef          *fine_buf;
++    uint8_t              *fine_data[3];   ///< where row 0 is, or would be: only fine_rows rows from fine_y on are there
++    ptrdiff_t             fine_stride[3];
++    int                   fine_y, fine_rows, fine_end;      ///< fine_end: the first row that no unit has reached yet
++    struct HEVCHalfPool  *fine_pool;      ///< RefStruct reference like half_pool, for fine_buf
+ } HEVCContext;
+ 
+ /**
+@@ -715,4 +752,106 @@
  extern const uint8_t ff_hevc_qpel_extra_after[4];
  extern const uint8_t ff_hevc_qpel_extra[4];
  
@@ -3510,6 +4139,9 @@ diff -ruN a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
 +/* The program leaves out pictures others refer to, because they repeat the one before (TV sends 25 pictures a second as 50). Instead
 + * of a missing picture the nearest one before it is used. Not for streams that take vectors from other pictures (ff_hevc_tmvp). */
 +#define FF_HEVC_OPT_REPEATS  64
++/* A stream with 10 bits a sample is built with 8: the pictures come out as YUV420P, as fast and as small as those of an 8 bit stream, and
++ * with the half size planes. Rounding adds up from key picture to key picture. Read when a sequence header comes. */
++#define FF_HEVC_OPT_EIGHT    128
 +
 +/* 1: a slice since the decoder was opened has taken vectors from other pictures (slice_temporal_mvp_enabled_flag) */
 +extern atomic_int ff_hevc_tmvp;
@@ -3580,11 +4212,27 @@ diff -ruN a/libavcodec/hevc/hevcdec.h b/libavcodec/hevc/hevcdec.h
 +int  ff_hevc_half_wanted(const struct HEVCContext *s, const HEVCSPS *sps, const HEVCPPS *pps);
 +int  ff_hevc_half_bytes(const struct HEVCContext *s);
 +int  ff_hevc_half_alloc(struct HEVCContext *s, AVFrame *f, const HEVCSPS *sps, int only);
++int  ff_hevc_fine_start(struct HEVCContext *s, const HEVCSPS *sps, const HEVCPPS *pps);
++void ff_hevc_fine_end(struct HEVCContext *s);
++
++/* the planes intra prediction, residuals and loop filters work in */
++static av_always_inline uint8_t *ff_hevc_plane(const struct HEVCContext *s, int c)
++{
++    return s->fine ? s->fine_data[c] : s->cur_frame->f->data[c];
++}
++static av_always_inline ptrdiff_t ff_hevc_plane_stride(const struct HEVCContext *s, int c)
++{
++    return s->fine ? s->fine_stride[c] : s->cur_frame->f->linesize[c];
++}
++static av_always_inline int ff_hevc_pel_shift(const struct HEVCContext *s, const HEVCSPS *sps)
++{
++    return s->fine ? 1 : sps->pixel_shift;
++}
 +
  #endif /* AVCODEC_HEVC_HEVCDEC_H */
 diff -ruN a/libavcodec/hevc/mvs.c b/libavcodec/hevc/mvs.c
 --- a/libavcodec/hevc/mvs.c	2024-09-29 19:47:04.000000000 +0300
-+++ b/libavcodec/hevc/mvs.c	2027-01-01 14:44:32.503377389 +0300
++++ b/libavcodec/hevc/mvs.c	2027-01-01 21:02:24.036793013 +0300
 @@ -223,8 +223,7 @@
  {
      const MvField *tab_mvf;
@@ -3666,9 +4314,21 @@ diff -ruN a/libavcodec/hevc/mvs.c b/libavcodec/hevc/mvs.c
      int isScaledFlag_L0 = 0;
      int availableFlagLXA0 = 1;
      int availableFlagLXB0 = 1;
+diff -ruN a/libavcodec/hevc/parser.c b/libavcodec/hevc/parser.c
+--- a/libavcodec/hevc/parser.c	2024-09-29 19:47:04.000000000 +0300
++++ b/libavcodec/hevc/parser.c	2027-01-01 21:02:24.058696489 +0300
+@@ -89,7 +89,7 @@
+     s->coded_height = sps->height;
+     s->width        = sps->width  - ow->left_offset - ow->right_offset;
+     s->height       = sps->height - ow->top_offset  - ow->bottom_offset;
+-    s->format       = sps->pix_fmt;
++    s->format       = sps->deep ? AV_PIX_FMT_YUV420P10 : sps->pix_fmt;      /* what the stream has, not what the decoder makes of it */
+     avctx->profile  = sps->ptl.general_ptl.profile_idc;
+     avctx->level    = sps->ptl.general_ptl.level_idc;
+ 
 diff -ruN a/libavcodec/hevc/pred_template.c b/libavcodec/hevc/pred_template.c
 --- a/libavcodec/hevc/pred_template.c	2024-09-29 19:47:04.000000000 +0300
-+++ b/libavcodec/hevc/pred_template.c	2027-01-01 14:44:32.518340336 +0300
++++ b/libavcodec/hevc/pred_template.c	2027-01-01 21:02:24.077949230 +0300
 @@ -35,7 +35,7 @@
  #define PU(x) \
      ((x) >> sps->log2_min_pu_size)
@@ -3684,14 +4344,53 @@ diff -ruN a/libavcodec/hevc/pred_template.c b/libavcodec/hevc/pred_template.c
  
 -    ptrdiff_t stride = s->cur_frame->f->linesize[c_idx] / sizeof(pixel);
 -    pixel *src = (pixel*)s->cur_frame->f->data[c_idx] + x + y * stride;
-+    ptrdiff_t stride = (lc->pred_dst ? lc->pred_stride : s->cur_frame->f->linesize[c_idx]) / sizeof(pixel);
-+    pixel *src = lc->pred_dst ? (pixel*)lc->pred_dst : (pixel*)s->cur_frame->f->data[c_idx] + x + y * stride;
++    ptrdiff_t stride = (lc->pred_dst ? lc->pred_stride : ff_hevc_plane_stride(s, c_idx)) / sizeof(pixel);
++    pixel *src = lc->pred_dst ? (pixel*)lc->pred_dst : (pixel*)ff_hevc_plane(s, c_idx) + x + y * stride;
  
      int min_pu_width = sps->min_pu_width;
  
+diff -ruN a/libavcodec/hevc/ps.c b/libavcodec/hevc/ps.c
+--- a/libavcodec/hevc/ps.c	2024-09-29 19:47:04.000000000 +0300
++++ b/libavcodec/hevc/ps.c	2027-01-01 21:02:24.088973367 +0300
+@@ -29,6 +29,7 @@
+ #include "h2645_vui.h"
+ #include "data.h"
+ #include "ps.h"
++#include "hevcdec.h"
+ #include "profiles.h"
+ #include "refstruct.h"
+ 
+@@ -1615,6 +1616,15 @@
+         return AVERROR_INVALIDDATA;
+     }
+ 
++    /* Vita: 10 bits are parsed as such (qp_bd_offset stays), the picture is built with 8: the 8 bit transforms divide by four more */
++    if ((ff_hevc_opt & FF_HEVC_OPT_EIGHT) && sps->bit_depth == 10 && sps->chroma_format_idc == 1 && !multi_layer_ext) {
++        sps->deep      = 2;
++        sps->bit_depth = sps->bit_depth_chroma = 8;
++        ret = map_pixel_format(avctx, sps);
++        if (ret < 0)
++            return ret;
++    }
++
+     return 0;
+ }
+ 
+diff -ruN a/libavcodec/hevc/ps.h b/libavcodec/hevc/ps.h
+--- a/libavcodec/hevc/ps.h	2024-09-29 19:47:04.000000000 +0300
++++ b/libavcodec/hevc/ps.h	2027-01-01 21:02:24.072872498 +0300
+@@ -366,6 +366,8 @@
+     int data_size;
+ 
+     const HEVCVPS *vps; ///< RefStruct reference
++
++    int deep;                 ///< Vita: bits a sample has in the stream beyond those the picture is built with (bit_depth): 0, or 2 (FF_HEVC_OPT_EIGHT)
+ } HEVCSPS;
+ 
+ typedef struct HEVCPPS {
 diff -ruN a/libavcodec/hevc/refs.c b/libavcodec/hevc/refs.c
 --- a/libavcodec/hevc/refs.c	2024-09-29 19:47:04.000000000 +0300
-+++ b/libavcodec/hevc/refs.c	2027-01-01 14:44:32.524238617 +0300
++++ b/libavcodec/hevc/refs.c	2027-01-01 21:02:24.093622735 +0300
 @@ -79,7 +79,7 @@
      }
  }
@@ -3732,23 +4431,26 @@ diff -ruN a/libavcodec/hevc/refs.c b/libavcodec/hevc/refs.c
  
          return frame;
  fail:
-@@ -188,7 +197,14 @@
+@@ -188,7 +197,17 @@
          }
      }
  
 -    ref = alloc_frame(s, l);
-+    if (ff_hevc_half && IS_IRAP(s)) {
++    if ((ff_hevc_half || l->sps->deep) && IS_IRAP(s)) {
 +        s->half_key = ff_hevc_half_bytes(s);
 +        s->half_n   = 0;
 +    }
 +    s->half = ff_hevc_half && ff_hevc_half_wanted(s, l->sps, s->pps) > 0;
-+    if (ff_hevc_half && !IS_IRAP(s))
++    i = ff_hevc_fine_start(s, l->sps, s->pps);
++    if (i < 0)
++        return i;
++    if ((ff_hevc_half || l->sps->deep) && !IS_IRAP(s))
 +        s->half_last[s->half_n++ % HALF_LAST] = ff_hevc_half_bytes(s);
 +    ref = alloc_frame(s, l, s->half);
      if (!ref)
          return AVERROR(ENOMEM);
  
-@@ -408,7 +424,7 @@
+@@ -408,7 +427,7 @@
      }
  
      if (s->nal_unit_type != HEVC_NAL_CRA_NUT && !IS_BLA(s))
@@ -3757,7 +4459,7 @@ diff -ruN a/libavcodec/hevc/refs.c b/libavcodec/hevc/refs.c
                 "Could not find ref with POC %d\n", poc);
      return NULL;
  }
-@@ -424,7 +440,7 @@
+@@ -424,7 +443,7 @@
      HEVCFrame *frame;
      int i, y;
  
@@ -3766,7 +4468,7 @@ diff -ruN a/libavcodec/hevc/refs.c b/libavcodec/hevc/refs.c
      if (!frame)
          return NULL;
  
-@@ -433,6 +449,9 @@
+@@ -433,6 +452,9 @@
              for (i = 0; frame->f->data[i]; i++)
                  memset(frame->f->data[i], 1 << (l->sps->bit_depth - 1),
                         frame->f->linesize[i] * AV_CEIL_RSHIFT(l->sps->height, l->sps->vshift[i]));
@@ -3776,7 +4478,7 @@ diff -ruN a/libavcodec/hevc/refs.c b/libavcodec/hevc/refs.c
          } else {
              for (i = 0; frame->f->data[i]; i++)
                  for (y = 0; y < (l->sps->height >> l->sps->vshift[i]); y++) {
-@@ -446,8 +465,8 @@
+@@ -446,8 +468,8 @@
      frame->poc      = poc;
      frame->flags    = HEVC_FRAME_FLAG_UNAVAILABLE;
  
@@ -3787,7 +4489,7 @@ diff -ruN a/libavcodec/hevc/refs.c b/libavcodec/hevc/refs.c
  
      return frame;
  }
-@@ -462,6 +481,21 @@
+@@ -462,6 +484,21 @@
      if (ref == s->cur_frame || list->nb_refs >= HEVC_MAX_REFS)
          return AVERROR_INVALIDDATA;
  
@@ -3811,7 +4513,7 @@ diff -ruN a/libavcodec/hevc/refs.c b/libavcodec/hevc/refs.c
          if (!ref)
 diff -ruN a/libavcodec/progressframe.h b/libavcodec/progressframe.h
 --- a/libavcodec/progressframe.h	2024-09-29 19:47:04.000000000 +0300
-+++ b/libavcodec/progressframe.h	2027-01-01 14:44:31.139380009 +0300
++++ b/libavcodec/progressframe.h	2027-01-01 21:02:24.581880118 +0300
 @@ -101,6 +101,9 @@
   */
  void ff_progress_frame_await(const ProgressFrame *f, int progress);

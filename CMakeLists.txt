@@ -16,7 +16,7 @@ set(VITA_TITLEID  "VIPTV0001")
 # the version, in one place: the VPK's "00.70" and the app's "v0.7.0" (shown in About and in the log) both come from here
 set(APP_VER_MAJOR 1)
 set(APP_VER_MINOR 2)
-set(APP_VER_PATCH 16)
+set(APP_VER_PATCH 17)
 # The VPK takes "XX.YY" (two digits each side): minor and patch share the two digits, so a patch above 9
 # is written as 9 (0.2.10 -> "00.29"; 0.3.0 -> "00.30" is still higher).
 if(APP_VER_PATCH GREATER 9)
@@ -221,6 +221,12 @@ target_link_libraries(${PROJECT_NAME}.elf
 )
 
 vita_create_self(${PROJECT_NAME}.self ${PROJECT_NAME}.elf)
+# 1.2.17: the same program once more, marked as needing extended permissions ("unsafe"): started in the first one's place when the
+# user turns on "All folders" (src/app/access.c). Not with a second vita_create_self: it would make the same .velf target twice.
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/full.bin
+  COMMAND ${VITA_MAKE_FSELF} -c ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.elf.velf ${CMAKE_CURRENT_BINARY_DIR}/full.bin
+  DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${PROJECT_NAME}.elf.velf
+  COMMENT "Creating full.bin (extended permissions)" VERBATIM)
 vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} ${PROJECT_NAME}.self
   VERSION ${VITA_VERSION}
   NAME ${VITA_APP_NAME}
@@ -228,6 +234,7 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} ${PROJECT_NAME}.self
   FILE sce_sys/livearea/contents/bg.png sce_sys/livearea/contents/bg.png
   FILE sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
   FILE sce_sys/livearea/contents/template.xml sce_sys/livearea/contents/template.xml
+  FILE ${CMAKE_CURRENT_BINARY_DIR}/full.bin full.bin
   FILE resources/splash.png resources/splash.png
   FILE resources/waiting.png resources/waiting.png
   FILE LICENSE LICENSE.txt

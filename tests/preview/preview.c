@@ -364,7 +364,9 @@ int main(int argc, char **argv)
         memcpy(hv, ns, sizeof hv);
         hv[3] = (ScrField){ T("H.265 video"), T("On"), SCR_F_TOGGLE, 1, 0 };
         preview_clear(UI_BG); scr_settings(T("Settings"), hv, 15, 3, &sc, hs, 4, NULL, 0,
-            T("Experimental: H.265 (HEVC) channels and films, 8 bit up to 1080p, decoded by the processor (uses more battery). Real 50 pictures a second in 1080p are too many.")); shot("n_settings_h265");
+            T("Experimental: H.265 (HEVC) up to 1080p, decoded by the processor (uses more battery). Smoother with a plugin that opens the 4th core. Real 50 pictures a second in 1080p are too many.")); shot("n_settings_h265");
+        preview_clear(UI_BG); scr_settings(T("Settings"), hv, 15, 3, &sc, hs, 4, NULL, 0,
+            T("Videos on the Vita: also the folders the Vita keeps closed. Needs Enable Unsafe Homebrew in the HENkaku settings. The app starts again when it is changed.")); shot("n_settings_allf");
         sc = 0;
         preview_clear(UI_BG); scr_settings(T("Settings"), ns, 15, 9, &sc, hs, 4, NULL, 0,
             T("Plays what the Vita cannot (HEVC, 1080i, AC-3...) through tools/vita_iptv_proxy.py on a PC.")); shot("n_settings_mid");

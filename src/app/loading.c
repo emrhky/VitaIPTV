@@ -1559,6 +1559,11 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         else free(fm.buf);
     }
     if (rc == 0 && !held && !web_has_video(sc)) web_parts(sc);   /* 1.2.16 */
+    if (rc == 0 && rf && !held && !web_has_video(sc)) {      /* 1.2.17: what its scripts say about a video, for the next version */
+        char *hb = malloc(16384);
+        if (hb && web_hints(m.buf, m.len, hb, 16384) > 0) fprintf(rf, "in its scripts:\n%s", hb);
+        free(hb);
+    }
 #undef JS_SEEN
     for (int k = 0; k < WEB_MAX_FRAMES; k++) free(fpage[k].buf);
     free(fat);

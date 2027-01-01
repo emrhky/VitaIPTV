@@ -1,4 +1,4 @@
-/* H.265 on the ARM (see hevcdec.h). Rules and numbers: VNZBench, h265yari 1.1 to 1.3. */
+/* H.265 on the ARM (see hevcdec.h). Rules and numbers: VNZBench, h265yari 1.1 to 1.4. */
 #include "hevcdec.h"
 #include "repeat.h"
 #include <stdio.h>
@@ -8,7 +8,7 @@
 const char *hevcd_refuse(const HevcUnit *u)
 {
     if (!u || !u->width) return NULL;                       /* not known yet */
-    if (u->bits > 8) return "H.265 with 10 bits: not supported yet";
+    if (u->bits != 8 && u->bits != 10) return "H.265 with this many bits: not supported";
     if (u->chroma != 1) return "H.265 with this colour format: not supported";
     if (u->width > 1920 || u->height > 1088) return "H.265 above 1080p: not supported";
     return NULL;
@@ -26,7 +26,7 @@ const char *hevcd_refuse(const HevcUnit *u)
 extern int ff_hevc_opt, ff_hevc_half;
 extern void (*ff_hevc_rank)(int rank);
 extern atomic_int ff_hevc_tmvp;             /* 1: pictures take motion vectors from others: no reference may be left out */
-#define OPT 127                             /* all of it: also a second thread per picture, and twins for references left out */
+#define OPT 255                             /* all of it: also a second thread per picture, twins for references left out, 10 bits built with 8 */
 
 struct HevcDec {
     const AVCodec *codec;
@@ -68,18 +68,20 @@ static void rank(int r)
 
 int hevcd_available(void) { return avcodec_find_decoder(AV_CODEC_ID_HEVC) != NULL; }
 
-HevcDec *hevcd_create(const uint8_t *extra, size_t elen, int nal_len, int parse, int w, int h, unsigned free_kb, int cores, char *err, size_t errsz)
+HevcDec *hevcd_create(const uint8_t *extra, size_t elen, int nal_len, int parse, int w, int h, int bits, unsigned free_kb, int cores, char *err, size_t errsz)
 {
-    /* pictures at once, and the heap they need at most (measured on the Vita: 1080p 50 MB, 720p 28 MB, 480p 17 MB) */
+    /* pictures at once, and the heap they need at most (measured on the Vita: 1080p 50 MB, 720p 28 MB,
+     * 480p 17 MB; 10 bits at 1080p 58 MB) */
     static const struct { int size, threads, mb; } plan[] = {
         { 2, 9, 54 }, { 2, 6, 40 }, { 2, 4, 30 }, { 1, 6, 32 }, { 1, 4, 25 }, { 1, 3, 21 }, { 0, 4, 16 }, { 0, 2, 12 } };
     HevcDec *d = calloc(1, sizeof *d);
     if (!d) { snprintf(err, errsz, "out of memory"); return NULL; }
     const int pixels = w > 0 && h > 0 ? w * h : 1920 * 1080;
     const int size = pixels > 1280 * 736 ? 2 : pixels > 1024 * 576 ? 1 : 0;
+    const int more = bits > 8 ? size == 2 ? 8 : 4 : 0;
     int threads = 0;
     for (size_t i = 0; i < sizeof plan / sizeof plan[0] && !threads; i++)
-        if (plan[i].size == size && free_kb / 1024 >= (unsigned)plan[i].mb) threads = plan[i].threads;
+        if (plan[i].size == size && free_kb / 1024 >= (unsigned)(plan[i].mb + more)) threads = plan[i].threads;
     if (!threads) { snprintf(err, errsz, "not enough memory (%u MB free)", free_kb / 1024); free(d); return NULL; }
     if (threads == 6 && size == 1 && cores != 4) threads = 4;  /* (six gain nothing on three cores) */
     d->codec = avcodec_find_decoder(AV_CODEC_ID_HEVC);
@@ -187,6 +189,7 @@ static int receive(HevcDec *d, SwvOut out, void *ctx)
         o.top_first = (f->flags & AV_FRAME_FLAG_TOP_FIELD_FIRST) != 0;
         o.key = (f->flags & AV_FRAME_FLAG_KEY) != 0;
         d->st.width = f->width; d->st.height = f->height;
+        d->st.hdr = f->color_trc == AVCOL_TRC_SMPTE2084 ? 1 : f->color_trc == AVCOL_TRC_ARIB_STD_B67 ? 2 : 0;
         if (d->period && d->period < 2900) repeat_seen(&d->rep, (long)(intptr_t)f->opaque, o.y, o.ys, o.w, o.h);      /* above 31 a second */
         out(ctx, &o);
         d->st.pictures++;
@@ -284,9 +287,9 @@ void hevcd_flush(HevcDec *d, SwvOut out, void *ctx)
 
 #else   /* built without the patched decoder */
 int      hevcd_available(void) { return 0; }
-HevcDec *hevcd_create(const uint8_t *extra, size_t elen, int nal_len, int parse, int w, int h, unsigned free_kb, int cores, char *err, size_t errsz)
+HevcDec *hevcd_create(const uint8_t *extra, size_t elen, int nal_len, int parse, int w, int h, int bits, unsigned free_kb, int cores, char *err, size_t errsz)
 {
-    (void)extra; (void)elen; (void)nal_len; (void)parse; (void)w; (void)h; (void)free_kb; (void)cores;
+    (void)extra; (void)elen; (void)nal_len; (void)parse; (void)w; (void)h; (void)bits; (void)free_kb; (void)cores;
     snprintf(err, errsz, "built without the H.265 decoder");
     return NULL;
 }

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.17 (test)
+- **H.265 with 10 bits** plays, up to 1080p. HDR plays too, its colours look pale; the player shows "10 bit" and "HDR".
+- **H.265, less work for the processor:** the screen is drawn again only when there is a new picture or a changed text, and a live
+  channel's queue is filled without haste after the first seconds.
+- **When H.265 is too much** the screen says why pictures are left out. The log has the load, battery and temperature.
+- **Videos on the Vita:** *All videos* finds every video on the memory cards; the camera's and the music's folders and `ur0:` have
+  rows; the system's folders can be shown; a folder that cannot be opened says why.
+- **Settings > *All folders*** (off): also the folders the Vita keeps closed, with *Enable Unsafe Homebrew* on in the HENkaku
+  settings. The app starts again when it is changed and goes back by itself if the Vita does not allow it. Nothing is
+  deleted in the system's folders.
+- **Web pages:** the empty template of a script and the page's own address are no longer taken for videos, so the page's
+  JavaScript runs. When nothing is found, `webcheck.txt` has the lines of the scripts that matter.
+
 ## 1.2.16 (test)
 - **H.265 (HEVC), experimental:** Settings > *H.265 video*, off unless turned on. 8 bit up to 1080p in TS, HLS, DASH, MKV, MP4
   and FLV, decoded by the processor: 1080p is built at the screen's size, and 25 pictures a second sent as 50 are

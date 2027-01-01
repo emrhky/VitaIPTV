@@ -83,6 +83,9 @@ typedef struct {
     volatile int start_ms;              /* 1.2.6: a film: where it really began (-1 = not known yet, or an HLS film) */
     volatile int ch_n;                  /* 1.2.6: its chapters (tsp_chapter) */
     volatile int v_codec;               /* 1.2.16: TsCodec of the picture (0: not known yet) */
+    volatile int v_bits, v_hdr;         /* 1.2.17: H.265: bits of a sample; 1 PQ, 2 HLG (not converted: pale) */
+    volatile int hevc_on;               /* 1.2.17: H.265 is being decoded by the ARM */
+    volatile int hevc_slow;             /* 1.2.17: it cannot keep up: 1 real 50 pictures a second, 2 on three cores, 3 on four */
 } TspStatus;
 
 /* For the next tsp_start: hd1080 = decode above 720p; hls_want = the HLS variant to choose: 0 automatic (about

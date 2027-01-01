@@ -470,6 +470,19 @@ static void apis(void)
         for (size_t k = 0; k < sizeof SC; k++) { char *z = malloc(k + 1); memcpy(z, SC, k); z[k] = 0; web_scripts(z, k, "https://site.t/p/", sc, 4); free(z); }
         assert(web_scripts(SC, strlen(SC), "https://site.t/p/", sc, 1) == 1);
     }
+    /* 1.2.17: a template's places and the page itself are no videos; what its scripts say */
+    {
+        static const char NW[] = "<script>function row(item){ return '<video src=\"'+ item.video_url +'\"></video><iframe src=\"'+ item.embed +'\"></iframe>'; }\n  $.post('/ajax/get-episode', {id: 70});</script><video src=\"\"></video>"
+            "<video data-x=1 src='{{url}}'></video><script type='application/ld+json'>{\"@type\":\"VideoObject\",\"contentUrl\":\"https://site.t/a/bolum/70\"}</script>";
+        static char hb[4096];
+        s = *scan(NW, "https://site.t/a/bolum/70/");
+        assert(s.n == 0 && s.nframes == 0);
+        assert(web_hints(NW, strlen(NW), hb, sizeof hb) >= 1 && strstr(hb, "/ajax/get-episode"));
+        for (size_t k = 0; k < sizeof NW; k++) { char *z = malloc(k + 1); memcpy(z, NW, k); web_hints(z, k, hb, sizeof hb); free(z); }
+        assert(web_hints(NW, strlen(NW), hb, 64) == 0);
+        s = *scan("<video src=\"/a/C++ 'Son' Bolum.mp4\"></video>", "https://site.t/a/");
+        assert(s.n == 1);
+    }
     /* 1.2.16: blanks and other letters in a quoted address: the whole one, and no second one made of its end */
     s = *scan("<script>var p={source:'https://v.t/a/31. Bolum (son)/x.m3u8?t=1'};</script>", "https://site.t/p/");
     assert(s.n == 1 && !strcmp(s.v[0].url, "https://v.t/a/31. Bolum (son)/x.m3u8?t=1"));

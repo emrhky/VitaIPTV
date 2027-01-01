@@ -769,16 +769,34 @@ static int video_kind(const char *url)
     return 0;
 }
 
+/* 1.2.17: not an address but a place in a template that a script fills in: src="'+ item.video_url +'", {{url}}, ${url}, <%= url %> */
+static int is_template(const char *u)
+{
+    if (strstr(u, "{{") || strstr(u, "${") || strstr(u, "<%") || strstr(u, "<?")) return 1;
+    const char *q = strchr(u, '+');
+    if (q && (*u == '\'' || *u == '"')) return 1;
+    for (const char *p = q; p; p = strchr(p + 1, '+'))
+        if ((p > u && (p[-1] == '\'' || p[-1] == '"')) || p[1] == '\'' || p[1] == '"') return 1;
+    return 0;
+}
+static int same_page(const char *a, const char *b)          /* (without "#...") */
+{
+    size_t n = strcspn(a, "#"), m = strcspn(b, "#");
+    while (n && a[n - 1] == '/') n--;
+    while (m && b[m - 1] == '/') m--;
+    return n == m && !strncasecmp(a, b, n);
+}
 static void add_video(WebScan *s, const char *base, const char *raw, size_t rl, int kind_hint, const char *title)
 {
     char u[IPTV_URL_MAX * 2], abs[IPTV_URL_MAX * 2];
     unescape_url(raw, rl, u, sizeof u);
     trim(u);
-    if (!u[0] || !strncasecmp(u, "data:", 5) || !strncasecmp(u, "blob:", 5) || !strncasecmp(u, "javascript:", 11)) return;
+    if (!u[0] || is_template(u) || !strncasecmp(u, "data:", 5) || !strncasecmp(u, "blob:", 5) || !strncasecmp(u, "javascript:", 11)) return;
     web_resolve(base, u, abs, sizeof abs);
     if (strncasecmp(abs, "http://", 7) && strncasecmp(abs, "https://", 8)) return;
     if (strlen(abs) >= IPTV_URL_MAX) return;
     int k = video_kind(abs);
+    if (!k && kind_hint && raw != base && same_page(abs, base)) return;   /* 1.2.17: the page itself is no video (an empty src; NOW TV's contentUrl) */
     size_t pl = strcspn(abs, "?#");
     if (pl > 4 && (!strncasecmp(abs + pl - 4, ".vtt", 4) || !strncasecmp(abs + pl - 4, ".srt", 4))) {   /* 1.2.10: subtitles (it was listed as a video) */
         if (s->nsubs >= WEB_MAX_SUBS || ci_str(abs, "thumb") || ci_str(abs, "/strips/") || ci_str(abs, "sprite") || ci_str(abs, "storyboard") || ci_str(abs, "chapter")) return;
@@ -934,6 +952,7 @@ void web_add_frame(WebScan *s, const char *full)
     static const char *const NO[] = { "facebook.com", "twitter.com", "x.com", "disqus.com", "instagram.com", "googletagmanager.com", "doubleclick.net", "google.com", "gstatic.com", "googlesyndication.com" };
     for (size_t i = 0; i < sizeof YT / sizeof YT[0]; i++) if (host_in(full, YT[i])) { s->youtube++; return; }
     for (size_t i = 0; i < sizeof NO / sizeof NO[0]; i++) if (host_in(full, NO[i])) return;
+    if (is_template(full)) return;                           /* 1.2.17 */
     for (int i = 0; i < s->nframes; i++) if (!strcmp(s->frames[i], full)) return;
     if (s->nframes >= WEB_MAX_FRAMES || strlen(full) >= IPTV_URL_MAX || frame_depth(s, s->cur_page) >= (s->max_depth > 0 ? s->max_depth : 1)) return;
     s->frame_from[s->nframes] = s->cur_page;
@@ -1172,6 +1191,47 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
     for (size_t i = 0; i < sizeof DRM / sizeof DRM[0]; i++) if (ci_find(html, end, DRM[i])) s->drm = 1;
     if (ci_find(html, end, "jwplayer(") || ci_find(html, end, "videojs(") || ci_find(html, end, "new Hls(") ||
         ci_find(html, end, "new Plyr") || ci_find(html, end, "shaka.Player") || ci_find(html, end, "new Clappr")) s->js_player = 1;
+}
+
+int web_hints(const char *html, size_t len, char *out, size_t cap)
+{
+    static const char *const KEYS[] = { "m3u8", "video_url", "videourl", "video_id", "videoid", "playlist", "player.", "player(", "/ajax", "fetch(", "$.post", "$.get", "$.ajax", "xmlhttprequest", "/api/", ".mp4", "embed" };
+    const char *end = html + len;
+    size_t o = 0;
+    int n = 0;
+    if (cap) out[0] = 0;
+    for (const char *p = html; (p = ci_find(p, end, "<script")); ) {
+        const char *te = memchr(p, '>', (size_t)(end - p)), *se;
+        if (!te) break;
+        if (!(se = ci_find(te, end, "</script"))) se = end;
+        const char *done = te + 1;
+        for (const char *q = te + 1; q < se && n < 60; q++) {
+            size_t kl = 0;
+            for (size_t k = 0; k < sizeof KEYS / sizeof KEYS[0] && !kl; k++) {
+                size_t l = strlen(KEYS[k]);
+                if ((size_t)(se - q) >= l && !strncasecmp(q, KEYS[k], l)) kl = l;
+            }
+            if (!kl) continue;
+            const char *a = q - 90 > done ? q - 90 : done, *b = q + 130 < se ? q + 130 : se;
+            if (o + (size_t)(b - a) + 8 >= cap) return n;
+            memcpy(out + o, "  | ", 4);
+            o += 4;
+            int sp = 1;
+            for (const char *c = a; c < b; c++) {
+                int blank = (unsigned char)*c <= ' ';
+                if (blank && sp) continue;
+                out[o++] = blank ? ' ' : *c;
+                sp = blank;
+            }
+            out[o++] = '\n';
+            out[o] = 0;
+            n++;
+            done = b;
+            q = b - 1;
+        }
+        p = se > p ? se : p + 7;
+    }
+    return n;
 }
 
 static size_t host_part(const char *url, const char **h);

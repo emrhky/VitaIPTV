@@ -39,6 +39,8 @@
 #include <psp2/apputil.h>
 #include <psp2/system_param.h>
 #include <psp2/power.h>
+#include <psp2/display.h>
+#include <psp2/appmgr.h>
 #include "lang.h"
 #include "fav.h"
 #include "mylist.h"
@@ -215,6 +217,7 @@ static int dl_ask, dev_ask;
 static int dl_growing_limit_ms(const char *path, int dur_ms);
 static int dl_open;
 static int dln;                             /* (1.3.1: the Downloads row is there while this is > 0) */
+static int hevc_note_done;                  /* 1.2.17 */
 static int dev_open;                        /* 1.3.1: "Videos on the Vita" open (over the playlists) */
 static void draw_device(void);
 static int adr_open, adr_film;              /* 1.2.14: "Open an address" is open; what it opened is a film (its first bytes) */
@@ -541,6 +544,8 @@ static int read_file(const char *path, Mem *m)
 #include "app/lists.c"
 
 #include "app/saved.c"
+/* 1.2.17: the folders the Vita keeps closed */
+#include "app/access.c"
 
 #include "app/loading.c"
 
@@ -774,7 +779,9 @@ static void power_poll(void)
 int main(void)
 {
     sceIoMkdir(DATA_DIR, 0777);                              /* 1.5.1: the log first (some lines of the start went to */
-    player_log_reset();                                      /*  the previous run's log) */
+    int relaunched = acc_marked();                           /* 1.2.17: full.bin in this run's place: the log goes on */
+    if (!relaunched) player_log_reset();                     /*  the previous run's log) */
+    else player_log_open();
     plog("version %s, built %s", APP_VERSION, APP_BUILD);
     SceAppUtilInitParam aup;
     SceAppUtilBootParam abp;
@@ -783,6 +790,7 @@ int main(void)
     sceAppUtilInit(&aup, &abp);
     sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &system_lang);
     load_settings();
+    acc_start(relaunched);                                   /* 1.2.17 */
     touch_apply();                                           /* 1.2.3 */
     tsp_set_hevc(settings.hevc);                             /* 1.2.16 */
     tsp_set_adj_file(DATA_DIR "/hd_adjust.txt");             /* 1.2.4j */
@@ -903,7 +911,17 @@ int main(void)
             test_server();
             p = 0;
         }
-        frame_begin();
+        {   /* 1.2.17: H.265: a frame only when there is something new on the screen (draw_tsp_screen decides) */
+            const TspStatus *ls = state == ST_PLAYING && play_mode == 2 && !p ? tsp_status() : NULL;
+            frame_lazy = ls && ls->hevc_on && ls->state == TSP_PLAYING && form_kind == FORM_NONE && !menu_open && !section_menu && !rob_menu && !quit_ask && !src_ask && !res_menu &&
+                         !guide_open && !cg_open && !info_ovl && !show_info && !ime_active && !job_active && !job_pending && !black_mode && now_ms() >= osd_until_us &&
+                         !(notice[0] && (int)(now_ms() - notice_until) < 0);
+            if (!frame_lazy) { frame_begin(); lazy_last.plain = 0; }
+            else {
+                vita2d_wait_rendering_done();                /* (the picture drawn last may be given back to the decoder now) */
+                snd_auto_poll();
+            }
+        }
         guide_tick(state == ST_PLAYING);                     /* 0.8.0: background answers (before anything is drawn) */
         dl_poll();                                           /* 1.3: downloads */
         power_poll();                                        /* 1.5.1: back from sleep */
@@ -937,6 +955,7 @@ int main(void)
             p = 0;
         }
 
+        if (state != ST_PLAYING || play_mode != 2 || black_mode || job_active || res_menu || cg_open || guide_open || form_kind != FORM_NONE) frame_need();   /* 1.2.17 */
         if (black_mode) {                                    /* 1.5: black while it downloads (the first Vita's OLED: less power) */
             if (p) { black_mode = 0; p = 0; plog("dl: black screen off"); }
             else {
@@ -1041,7 +1060,7 @@ int main(void)
             /* 1.1: by the screen: the playlists: add, reorder, reload, settings, quit; the channels: reorder (favourites,
              * My List), Add to / Remove from My List, settings, quit (About is in the settings) */
             enum { MI_EDIT, MI_MY, MI_ADD, MI_SORT, MI_RELOAD, MI_SETTINGS, MI_QUIT, MI_DL, MI_DL_SEASON, MI_DL_STOPALL, MI_DL_GOALL, MI_DL_BLACK,
-                   MI_IA_ORDER, MI_IA_ALL, MI_IA_CLEAR, MI_DL_FIRST, MI_DL_UP, MI_DL_LAST, MI_DL_DELW_SERIES, MI_DL_DELW_ALL, MI_MARK, MI_ADR_CLEAR };
+                   MI_IA_ORDER, MI_IA_ALL, MI_IA_CLEAR, MI_DL_FIRST, MI_DL_UP, MI_DL_LAST, MI_DL_DELW_SERIES, MI_DL_DELW_ALL, MI_MARK, MI_ADR_CLEAR, MI_DEV_FIND, MI_DEV_HIDDEN };
             int acts[16], mn = 0;
             const char *labels[16];
             /* 1.3: a film or an episode chosen (not a file here): Download (an episode: also its season) */
@@ -1068,7 +1087,8 @@ int main(void)
                 if (dl_gsel > 0 && dl_watched_count(dl_gsel) > 0) { acts[mn] = MI_DL_DELW_SERIES; labels[mn++] = T("Delete the watched episodes of this series"); }
                 if (dl_watched_count(-1) > 0) { acts[mn] = MI_DL_DELW_ALL; labels[mn++] = T("Delete all watched downloads"); }
             } else if (state == ST_SOURCES && dev_open) {
-                /* (1.3.2: Videos on the Vita: settings, quit) */
+                acts[mn] = MI_DEV_FIND; labels[mn++] = T("Look for all videos again");   /* 1.2.17 */
+                acts[mn] = MI_DEV_HIDDEN; labels[mn++] = T(dev_hidden ? "Hide the system's folders" : "Show the system's folders too");
             } else if (state == ST_SOURCES && adr_open) {    /* 1.2.14 */
                 if (adr_book && adr_book->nrecent) { acts[mn] = MI_ADR_CLEAR; labels[mn++] = T("Clear the last opened addresses"); }
             } else if (state == ST_SOURCES) {
@@ -1182,6 +1202,8 @@ int main(void)
                 case MI_ADD: open_source_form(-1); break;
                 case MI_MARK: adr_mark_row(); break;         /* 1.2.14 */
                 case MI_ADR_CLEAR: adr_book->nrecent = 0; if (adr_tab == ADR_RECENT) adr_focus = 0; if (adr_save()) set_status(0, "Cleared", NULL); break;
+                case MI_DEV_FIND: dev_find_done = 0; dev_psel = 0; dev_focus = 0; dev_open_place(0); break;   /* 1.2.17 */
+                case MI_DEV_HIDDEN: dev_hidden = !dev_hidden; dev_read(); break;
                 case MI_SORT: src_sort_begin(); break;
                 case MI_RELOAD: load_favorites(); load_mylist(); load_sources(); load_settings(); touch_apply(); tsp_set_hevc(settings.hevc); search_copy_clear(); api_copies_clear(); break;
                 case MI_SETTINGS: open_settings_form(); break;
@@ -2084,18 +2106,31 @@ int main(void)
                     auto_proxy_check();
                 }
                 int osd = now_ms() < osd_until_us;
-                if (play_mode == 1) draw_probe_screen();
+                if (fs && fs->hevc_slow && !hevc_note_done) {   /* 1.2.17: why pictures are missing (once for each channel) */
+                    hevc_note_done = 1;
+                    snprintf(film_note, sizeof film_note, "%s", T(fs->hevc_slow == 1 ? "This channel sends 50 real pictures a second in H.265: too many for the Vita, some are left out" :
+                             fs->hevc_slow == 2 ? "H.265 is at the Vita's limit here: some pictures are left out (a plugin that opens the 4th core helps)" :
+                             "H.265 is at the Vita's limit here: some pictures are left out"));
+                    film_note_until = now_ms() + 6000;
+                    osd = 1;
+                } else if (!fs || !fs->hevc_slow) hevc_note_done = 0;
+                if (play_mode == 1) { frame_need(); draw_probe_screen(); }
                 else draw_tsp_screen(osd);
             }
         }
 
         (void)frames_after_fail;                             /* (1.5.1: no longer logged) */
-        draw_notice();                                       /* 1.4.1 */
-        vita2d_end_drawing();
-        if (ime_active) vita2d_common_dialog_update();
-        vita2d_swap_buffers();
+        if (frame_lazy) {                                    /* 1.2.17: nothing new: the last frame stays */
+            frame_lazy = 0;
+            sceDisplayWaitVblankStart();
+        } else {
+            draw_notice();                                   /* 1.4.1 */
+            vita2d_end_drawing();
+            if (ime_active) vita2d_common_dialog_update();
+            vita2d_swap_buffers();
+        }
         ime_poll();
-        if (quit) break;
+        if (quit || acc_restart) break;
     }
 
     stop_all();
@@ -2111,6 +2146,7 @@ int main(void)
     sceHttpTerm();
     sceNetCtlTerm();
     sceNetTerm();
+    if (acc_restart) acc_exec(acc_restart == 2);             /* 1.2.17: "All folders" was changed */
     plog_flush();
     sceKernelExitProcess(0);
     return 0;

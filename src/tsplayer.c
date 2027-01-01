@@ -34,6 +34,7 @@
 #include <psp2/net/http.h>
 #include <psp2/net/netctl.h>
 #include <psp2/sysmodule.h>
+#include <psp2/power.h>
 #include <psp2/videodec.h>
 #include <psp2/gxm.h>
 #include <psp2/audiodec.h>
@@ -361,7 +362,13 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     HevcDec *hevc;                      /* H.265 in software (video thread) */
     volatile int hevc_fill;             /* ... 1 at the start: sound and picture wait until enough finished pictures do */
     uint64_t hevc_fill0;
-    int hevc_said, hevc_fps;
+    int hevc_said, hevc_fps, hevc_core3;
+    uint64_t hevc_win_us;               /* 1.2.17: does it keep up? counted over 15 s */
+    uint32_t hevc_win_units, hevc_win_left;
+    int64_t calm_pts0;                  /* 1.2.17: a live H.265 stream's queue is filled without haste (hevc_calm) */
+    uint32_t calm_b0, calm_b;
+    uint64_t calm_us, power_us;
+    unsigned calm_ms;                   /* ... waited in all */
     int sw_k2_units;                    /* 1.2.4l: units since "keyframes only" began */
     int sw_nob, sw_nob_units;           /* 1.2.4m: 1 no B pictures (DivX 3...), -1 some, 0 not known yet */
     uint64_t sw_wait_us;                /* ... time its pictures waited for a free slot (not decoding) */
@@ -2408,7 +2415,7 @@ static void hevc_video_packet(Tsp *t, Pkt *p)
         if (!t->sw_core3 && g_core3 != 0) t->sw_core3 = reader_core3(t, 1) ? 1 : -1;   /* (also finds out whether it is open) */
         int core3 = g_core3 > 0;                             /* the 4th core: open only with a plugin; closed: three cores */
         if (!no) {
-            t->hevc = hevcd_create(nal_len ? i->cfg : NULL, nal_len ? (size_t)i->cfg_len : 0, nal_len, ts, i->width, i->height,
+            t->hevc = hevcd_create(nal_len ? i->cfg : NULL, nal_len ? (size_t)i->cfg_len : 0, nal_len, ts, i->width, i->height, i->bit_depth,
                                    mem_free_kb(), core3 ? 4 : 3, err, sizeof err);
             if (!t->hevc) no = err;
         }
@@ -2418,6 +2425,10 @@ static void hevc_video_packet(Tsp *t, Pkt *p)
         plog("tsp: H.265 video %dx%d on the ARM: %d pictures at once, %s, %d cores, %u MB of the heap free", i->width, i->height, s.threads,
              s.level ? "built in half size" : "own size", core3 ? 4 : 3, mem_free_kb() / 1024);
         if (!t->st.decoded) { t->hevc_fill0 = now_us(); t->hevc_fill = 1; }
+        t->hevc_core3 = core3;
+        t->hevc_win_us = 0;
+        t->st.v_bits = i->bit_depth;
+        t->st.hevc_on = 1;
     }
     if (!t->first_unit_us) t->first_unit_us = now_us();
     t->units_in++;
@@ -2436,6 +2447,20 @@ static void hevc_video_packet(Tsp *t, Pkt *p)
     if (s.fps > 0) t->frame_us = (uint32_t)(1000000.0 / s.fps) * (s.repeats ? 2 : 1);
     if (s.repeats != t->hevc_said) { t->hevc_said = s.repeats; plog("tsp: H.265: %s", s.repeats ? "every second picture repeats the one before: not decoded" : "no repeats any more: every picture decoded"); }
     t->st.skipped = s.left_late + s.tailed + s.jumped;
+    if (s.hdr != t->st.v_hdr) { t->st.v_hdr = s.hdr; plog("tsp: H.265: HDR (%s): the colours are not converted", s.hdr == 1 ? "PQ" : "HLG"); }
+    {   /* 1.2.17: it keeps up, or the user is told why not: a tenth of the pictures left out in 15 s (not the first ones: the start) */
+        uint64_t n = now_us();
+        if (!t->hevc_win_us || n - t->hevc_win_us > 15000000ULL) {
+            uint32_t units = s.units - t->hevc_win_units, left = (uint32_t)t->st.skipped - t->hevc_win_left;
+            if (t->hevc_win_us && units > 100 && left > units / 10 && !t->st.hevc_slow) {
+                t->st.hevc_slow = !s.repeats && s.fps > 40 ? 1 : t->hevc_core3 ? 3 : 2;
+                plog("tsp: H.265: %u of %u pictures left out in 15 s: too much for this Vita's %d cores", left, units, t->hevc_core3 ? 4 : 3);
+            }
+            t->hevc_win_us = n;
+            t->hevc_win_units = s.units;
+            t->hevc_win_left = (uint32_t)t->st.skipped;
+        }
+    }
     t->st.errors = s.errors;
     if (s.width > 0 && t->st.decoded) { t->st.width = s.width; t->st.height = s.height; }   /* (the stream's size, not the half) */
 }
@@ -4057,11 +4082,13 @@ static void cpu_line(Tsp *t, uint64_t now, int loud)
     if (t->cpu_t0 && dt > 0) {
         char th[128] = "", co[96] = "";
         int core3_busy = -1;
+        unsigned ours = 0, all = 0;                          /* (in hundredths of a core) */
         size_t o = 0;
         for (int k = 0; k < 4; k++) {
             if (ids[k] < 0) continue;
             uint64_t d = run[k] >= t->cpu_prev[k] ? run[k] - t->cpu_prev[k] : 0;
             unsigned p = (unsigned)(d * 100 / dt);
+            ours += p;
             o += (size_t)snprintf(th + o, sizeof th - o, "%s%s %u%%", o ? ", " : "", names[k], p > 100 ? 100 : p);
             if (o >= sizeof th) break;
         }
@@ -4075,6 +4102,7 @@ static void cpu_line(Tsp *t, uint64_t now, int loud)
                 uint64_t id = si.cpuInfo[k].idleClock, d = id >= t->idle_prev[k] ? id - t->idle_prev[k] : 0;
                 unsigned busy = d >= dt ? 0 : (unsigned)(100 - d * 100 / dt);
                 sum += busy;
+                all += busy;
                 if (busy > top) top = busy;
                 n++;
                 c += (size_t)snprintf(co + c, sizeof co - c, "%s%u%%", c ? " " : "", busy);
@@ -4084,9 +4112,10 @@ static void cpu_line(Tsp *t, uint64_t now, int loud)
             if (n) snprintf(co + (c < sizeof co ? c : sizeof co - 1), sizeof co - (c < sizeof co ? c : sizeof co - 1), " (avg %u%%)", sum / n);
             t->st.core_hot = top >= 65;                      /* 1.2: the app's ARM speed (main.c) */
         }
-        if (loud) plog("tsp: cpu: %s%s%s", th, co[0] ? "; cores busy " : "", co);
+        if (loud && t->hevc && ours < all) plog("tsp: cpu: %s, the H.265 decoder and the system %u%%; cores busy %s", th, all - ours, co);   /* 1.2.17 */
+        else if (loud) plog("tsp: cpu: %s%s%s", th, co[0] ? "; cores busy " : "", co);
         /* 1.2.4f: the 4th core is the system's too: a reader there that finds it full twice goes back */
-        if (t->rd_core3 && core3_busy >= 0) {
+        if (t->rd_core3 && core3_busy >= 0 && !t->hevc) {    /* (1.2.17: H.265 fills all four: nothing is better there) */
             t->core3_full = core3_busy >= 97 ? t->core3_full + 1 : 0;
             if (t->core3_full >= 2) { plog("tsp: the 4th core is full (%d%%)", core3_busy); reader_core3(t, 0); t->core3_full = 0; t->rd_core3_off = 1; }
         }
@@ -4096,6 +4125,16 @@ static void cpu_line(Tsp *t, uint64_t now, int loud)
         t->cpu_prev[k] = run[k];
         t->idle_prev[k] = sr >= 0 ? si.cpuInfo[k].idleClock : 0;
     }
+}
+
+/* 1.2.17: the battery, at the start, once a minute and at the end: what H.265 on the processor costs, and the warmth */
+static void power_line(Tsp *t, uint64_t now)
+{
+    if (t->power_us && now - t->power_us < 60000000ULL) return;
+    t->power_us = now;
+    int temp = scePowerGetBatteryTemp();
+    plog("tsp: battery %d%%, %d mAh, %d mV, %d.%d C%s", scePowerGetBatteryLifePercent(), scePowerGetBatteryRemainCapacity(), scePowerGetBatteryVolt(),
+         temp / 100, temp % 100 / 10, scePowerIsPowerOnline() ? ", plugged in" : "");
 }
 
 static void stats_tick(Tsp *t)
@@ -4112,6 +4151,7 @@ static void stats_tick(Tsp *t)
     int detail = now - t->start_us < 12000000ULL || bad != t->log_bad;   /* 1.5.1: timing / cpu / units: the start, or when lost */
     int brief = loud || ++t->stats_quiet >= 12;
     if (brief) t->stats_quiet = 0;
+    power_line(t, now);
     t->log_bad = bad;
     uint32_t ui = t->ui_calls;
     t->ui_calls = 0;
@@ -4404,6 +4444,28 @@ static int http_refused(Tsp *t, int status)
 /* https:// with the built-in TLS (src/curlio.c; the Vita's own TLS fails on most sites) */
 typedef struct { Tsp *t; uint32_t got; } HsCtx;
 
+/* 1.2.17: a live H.265 channel: the first seconds are the decoder's hardest, and the server sends 20 s of the stream at once then: the
+ * reader takes up to a quarter of a core. Once 5 s wait beyond what is heard it reads at 1.5 times the stream's own pace. */
+static void hevc_calm(Tsp *t)
+{
+    if (!t->hevc || t->vod || !t->vq_have_pts) return;
+    int64_t newest = t->vq_newest_pts, heard;
+    if (t->calm_pts0 < 0) { t->calm_pts0 = newest; t->calm_b0 = t->st.bytes; return; }
+    int64_t span = pts_diff(newest, t->calm_pts0);
+    if (!t->av_started || t->hevc_fill || span < 180000 || span > 90000LL * 3600 || !audio_now(t, now_us(), &heard) || pts_diff(newest, heard) < 450000) { t->calm_us = 0; return; }
+    uint64_t rate = (uint64_t)(uint32_t)(t->st.bytes - t->calm_b0) * 90000 / (uint64_t)span;   /* bytes a second of the stream */
+    if (!t->calm_us) { t->calm_us = now_us(); t->calm_b = t->st.bytes; return; }
+    for (int k = 0; k < 20 && !stopping(t); k++) {          /* (0.2 s at most: then the connection is looked at again) */
+        uint64_t may = rate * 3 / 2 * (now_us() - t->calm_us) / 1000000;
+        if ((uint32_t)(t->st.bytes - t->calm_b) <= may + 16384) break;
+        uint64_t w0 = now_us();
+        sceKernelDelayThread(10000);
+        t->push_wait_us += now_us() - w0;
+        t->calm_ms += 10;
+    }
+    if (now_us() - t->calm_us > 10000000ULL) { t->calm_us = now_us(); t->calm_b = t->st.bytes; }
+}
+
 static int hs_data(void *ctx, const uint8_t *d, size_t n)
 {
     HsCtx *h = ctx;
@@ -4417,6 +4479,7 @@ static int hs_data(void *ctx, const uint8_t *d, size_t n)
     h->got += (uint32_t)n;
     t->st.bytes += (uint32_t)n;
     dmx_feed(t, d, n);
+    hevc_calm(t);
     stats_tick(t);
     check_stall(t);
     return 0;
@@ -6296,6 +6359,7 @@ static int video_main(SceSize args, void *argp)
              s.units, s.pictures, s.fps, s.left_repeats, s.left_late, s.tailed, s.tails, s.jumped, s.jumps, s.errors);
         plog("tsp: H.265: %u us a unit, of it copying %u us a picture (%u of %u by DMA)", t->dcalls ? (unsigned)(t->dus_sum / t->dcalls) : 0,
              t->sw_copies ? (unsigned)(t->sw_copy_us / t->sw_copies) : 0, t->sw_dma, t->sw_copies);
+        if (t->calm_ms) plog("tsp: H.265: the reader held back for %u ms in all", t->calm_ms);
         hevcd_destroy(t->hevc);
         t->hevc = NULL;
     }
@@ -6998,6 +7062,7 @@ static int tsp_start_ex(const char *url, int vod, int start_ms, int stream_offse
     t->st.a_cur = -1;
     t->st.s_cur = -1;
     t->st.start_ms = -1;                                    /* 1.2.6 */
+    t->calm_pts0 = -1;
     if (!t->dmx || t->lock < 0 || t->qlock < 0) {
         if (t->dmx) ts_destroy(t->dmx);
         if (t->lock >= 0) sceKernelDeleteMutex(t->lock);

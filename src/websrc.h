@@ -86,6 +86,8 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *out);
 /* 1.2.7: a video / an inner page found by the page's scripts (jsweb.h), as if written in the page cur_page */
 void web_add_video(WebScan *s, const char *url, int kind);
 void web_add_frame(WebScan *s, const char *url);
+/* 1.2.17: a page without a video: the places in its own scripts that speak of one, for webcheck.txt (at most 60 lines) */
+int  web_hints(const char *html, size_t len, char *out, size_t cap);
 void web_parts(WebScan *s);                 /* 1.2.16: those of part[] as videos */
 /* 1.2.8: a page without a video: the pages it leads to, as a visitor sees them (picture + title), for a list.
  * General rules, no site is known by name: links to the same site; the menus, the footer, login / privacy pages and

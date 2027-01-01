@@ -135,10 +135,15 @@ void plog_tick(void)
     if (g_len && (unsigned)(sceKernelGetProcessTimeLow() - g_last_us) >= LOG_EVERY_US) plog_flush();
 }
 
-void player_log_reset(void)
+/* 1.2.17: the log of the program this one took the place of goes on */
+void player_log_open(void)
 {
     if (g_mx < 0) g_mx = sceKernelCreateMutex("applog", 0, 0, NULL);
     if (g_wmx < 0) g_wmx = sceKernelCreateMutex("applog_w", 0, 0, NULL);
+}
+void player_log_reset(void)
+{
+    player_log_open();
     /* the previous run's log stays as log_prev.txt (after a freeze the app is restarted, which used to
      * wipe the log that showed what happened) */
     remove(APPLOG_PREV);
