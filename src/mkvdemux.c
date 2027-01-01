@@ -1,4 +1,5 @@
 #include "mkvdemux.h"
+#include "hevcutil.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -289,6 +290,12 @@ static void choose_tracks(MkvDemux *d)
                 /* 1.2.2b: the header for the software decoder (VFW: what follows the BITMAPINFOHEADER) */
                 int vfw = !strcmp(t->codec, "V_MS/VFW/FOURCC"), off = vfw ? 40 : 0, n = t->priv_len - off;
                 if (n > 0 && n <= (int)sizeof d->info.vcfg) { memcpy(d->info.vcfg, t->priv + off, (size_t)n); d->info.vcfg_len = n; }
+            }
+            else if (d->info.video_codec == TS_CODEC_HEVC) { /* the header without what the decoder does not need */
+                HevcUnit u;
+                size_t k = hevc_hvcc_trim(t->bigpriv ? t->bigpriv : t->priv, (size_t)(t->bigpriv ? t->bigpriv_len : t->priv_len), d->info.vcfg, sizeof d->info.vcfg, NULL, &u);
+                d->info.vcfg_len = (int)k;
+                if (k && u.width) { d->info.width = u.width; d->info.height = u.height; d->info.bit_depth = u.bits; d->info.chroma_format = u.chroma; }
             }
             if (!d->info.width) { d->info.width = t->width; d->info.height = t->height; }
         }
@@ -610,7 +617,7 @@ static void on_leaf(MkvDemux *d, uint32_t id, const uint8_t *p, size_t n)
         break;
     case ID_CODECPRIVATE:
         if (d->cur && n <= sizeof d->cur->priv) { memcpy(d->cur->priv, p, n); d->cur->priv_len = (int)n; }
-        else if (d->cur && d->cur->type != 1 && n <= 65536) {     /* 1.4.2: Vorbis' headers (not a video's) */
+        else if (d->cur && n <= 65536) {                     /* 1.4.2: Vorbis' headers; H.265 (x265 puts its settings there as text: 2.4 KB) */
             free(d->cur->bigpriv);
             d->cur->bigpriv = malloc(n);
             if (d->cur->bigpriv) { memcpy(d->cur->bigpriv, p, n); d->cur->bigpriv_len = (int)n; }

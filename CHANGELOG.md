@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.16 (test)
+- **H.265 (HEVC), experimental:** Settings > *H.265 video*, off unless turned on. 8 bit up to 1080p in TS, HLS, DASH, MKV, MP4
+  and FLV, decoded by the processor: 1080p is built at the screen's size, and 25 pictures a second sent as 50 are
+  recognised. 10 bit, above 1080p: a message says so. Where a list has H.264 too, H.264 is taken.
+- **The picture's format** (H.264, H.265, MPEG-2, DivX) stands beside its size in the player and in its information.
+- **Addresses with blanks or letters such as "ı"** are asked for as a browser does (some servers answered HTTP 400).
+- **Web pages:** an address that a script puts together is no longer taken for a whole one.
+- The log says which address of a web page was refused (without its query).
+
 ## 1.2.15 (test)
 - **16 MB more memory** for the app: tables in FFmpeg that no sound here uses are gone (the sound is the same). Heavy web
   pages have more room.

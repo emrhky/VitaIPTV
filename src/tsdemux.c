@@ -1,4 +1,5 @@
 #include "tsdemux.h"
+#include "hevcutil.h"
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
@@ -439,6 +440,12 @@ static void flush_video(TsDemux *d)
             flags |= scan_h264(d, es, en);
         }
         else if (d->info.video_codec == TS_CODEC_MPEG2V || d->info.video_codec == TS_CODEC_MPEG4V) flags |= scan_mpeg_video(d, es, en);   /* 1.2.2b */
+        else if (d->info.video_codec == TS_CODEC_HEVC) {     /* keyframes and the picture's size */
+            HevcUnit u;
+            hevc_scan(es, en, 0, &u);
+            if (u.key) flags |= TS_FLAG_KEYFRAME;
+            if (u.width > 0) { d->info.width = u.width; d->info.height = u.height; d->info.bit_depth = u.bits; d->info.chroma_format = u.chroma; }
+        }
         if (p->damaged) { flags |= TS_FLAG_DAMAGED; d->info.damaged_aus++; }
         d->info.video_aus++;
         if (flags & TS_FLAG_KEYFRAME) d->info.keyframes++;

@@ -231,6 +231,12 @@ race:
             if (k > 0) assert(cio_keep_reused(kp));
             if (k == 1 || k == 2 || k == 3 || k == 4) assert(a.n == 5000);
         }
+        snprintf(ku, sizeof ku, "https://127.0.0.1:%d/b l/K\xC4\xB1%%2Bx.ts?q=\"a\" #f", port);   /* 1.2.16: asked as "/b%20l/K%C4%B1%2Bx.ts?q=%22a%22" */
+        memset(&a, 0, sizeof a);
+        CioRequest ru8 = { ku, NULL, NULL, 10, 5, on_data, NULL, &a, 0, 0, 0, NULL, NULL, NULL, NULL, 0, kp };
+        r = cio_get(&ru8, &status, err, sizeof err);
+        printf("blanks and letters in the address: r=%d status %d bytes %zu err='%s'\n", r, status, a.n, err);
+        assert(r == 0 && status == 200 && a.n == 5000);
         snprintf(ku, sizeof ku, "https://127.0.0.1:%d/close", port);
         memset(&a, 0, sizeof a);
         CioRequest rc = { ku, NULL, NULL, 10, 5, on_data, NULL, &a, 0, 0, 0, NULL, NULL, NULL, NULL, 0, kp };

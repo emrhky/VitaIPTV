@@ -784,6 +784,7 @@ int main(void)
     sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &system_lang);
     load_settings();
     touch_apply();                                           /* 1.2.3 */
+    tsp_set_hevc(settings.hevc);                             /* 1.2.16 */
     tsp_set_adj_file(DATA_DIR "/hd_adjust.txt");             /* 1.2.4j */
     load_resume();
     load_watched();                                          /* 0.7.0 */
@@ -1182,7 +1183,7 @@ int main(void)
                 case MI_MARK: adr_mark_row(); break;         /* 1.2.14 */
                 case MI_ADR_CLEAR: adr_book->nrecent = 0; if (adr_tab == ADR_RECENT) adr_focus = 0; if (adr_save()) set_status(0, "Cleared", NULL); break;
                 case MI_SORT: src_sort_begin(); break;
-                case MI_RELOAD: load_favorites(); load_mylist(); load_sources(); load_settings(); touch_apply(); search_copy_clear(); api_copies_clear(); break;
+                case MI_RELOAD: load_favorites(); load_mylist(); load_sources(); load_settings(); touch_apply(); tsp_set_hevc(settings.hevc); search_copy_clear(); api_copies_clear(); break;
                 case MI_SETTINGS: open_settings_form(); break;
                 default: quit = 1; break;
                 }

@@ -16,6 +16,7 @@
 #include "srt.h"
 #include "httpio.h"                     /* plog() */
 #include "memstat.h"
+#include "hevcdec.h"
 #include "audiofx.h"
 #include "aac51.h"
 #include "hlsaes.h"
@@ -52,7 +53,7 @@
 #include <strings.h>
 
 /* ---- tunables ---------------------------------------------------------- */
-#define NSLOTS       8                  /* decoded pictures in flight, at most (see set_plan) */
+#define NSLOTS       HEVCD_SLOTS        /* decoded pictures in flight, at most (see set_plan; so many only for H.265) */
 #define CHUNK        16384
 #define READ_SIZE    4096               /* first read size; grows with the bit rate up to CHUNK (see stats_tick) */
 #ifndef RECV_TIMEOUT_US
@@ -112,7 +113,12 @@ SceUIntVAddr sceCodecEngineAllocMemoryFromUnmapMemBlock(SceUID uid, SceUInt32 si
 int sceCodecEngineFreeMemoryFromUnmapMemBlock(SceUID uid, SceUIntVAddr addr);
 
 /* options for the next tsp_start (tsp_set_options) */
-int g_slots_cap = NSLOTS;              /* most picture slots (the PC tests compare with the old four) */
+int g_slots_cap = 8;                   /* most picture slots (the PC tests compare with the old four) */
+static volatile int g_hevc;             /* H.265 on the ARM: 0 off (the message as before) */
+void tsp_set_hevc(int on) { g_hevc = on; }
+int tsp_hevc_built(void) { return hevcd_available(); }
+int tsp_hevc_on(void) { return g_hevc && hevcd_available(); }
+#define HEVC_OFF_MSG "H.265 (HEVC) video: turn on \"H.265 video\" in Settings"
 static int g_pictures_seen;             /* some stream gave a picture since the app started (the decoder works) */
 static int g_sw_delay_us;               /* 1.2.4e: tests only (tsp_test_sw_delay) */
 static int g_test_k2_exits, g_test_k2_late;  /* 1.2.4l: tests: out of "keyframes only" (at no keyframe) */
@@ -352,6 +358,10 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     struct BCue *bcues;                 /* ... their pictures (a ring of BCUES, under qlock) */
     uint32_t nbcues;
     int swv_failed, sw_w, sw_h, sw_skip, sw_started, sw_wait_units;
+    HevcDec *hevc;                      /* H.265 in software (video thread) */
+    volatile int hevc_fill;             /* ... 1 at the start: sound and picture wait until enough finished pictures do */
+    uint64_t hevc_fill0;
+    int hevc_said, hevc_fps;
     int sw_k2_units;                    /* 1.2.4l: units since "keyframes only" began */
     int sw_nob, sw_nob_units;           /* 1.2.4m: 1 no B pictures (DivX 3...), -1 some, 0 not known yet */
     uint64_t sw_wait_us;                /* ... time its pictures waited for a free slot (not decoding) */
@@ -518,6 +528,12 @@ static void set_error_kind(Tsp *t, int kind, const char *fmt, ...)
     va_start(ap, fmt);
     vset_error(t, kind, fmt, ap);
     va_end(ap);
+    if (kind == TSP_ERRK_NET && t->hdr_ref[0] && !strncmp(fmt, "Server answered HTTP", 20)) {   /* 1.2.16: a web page's video: which address (without its query: keys) */
+        const char *h = strstr(t->url, "://");
+        size_t n = strcspn(t->url, "?#"), q = strlen(t->url) - n;
+        plog("tsp: the address refused: %.*s%s (%u characters of query%s)", (int)(n > 200 ? 200 : n), t->url, n > 200 ? "..." : "", (unsigned)q,
+             h && strpbrk(h, " \"<>{}$") ? "; it has blanks or brackets" : "");
+    }
 }
 
 static int stopping(Tsp *t) { return t->cancel || t->err_set || t->st.state == TSP_ERROR; }
@@ -2078,6 +2094,14 @@ static uint32_t peek_frame_us(Tsp *t, int64_t pts)
 static int sw_open(Tsp *t, int w, int h)
 {
     if (t->ready) {
+        for (int k = 0; t->hevc && k < 500 && !stopping(t); k++) {       /* H.265: up to 20 pictures of the old size still wait: shown first */
+            int left = 0;
+            sceKernelLockMutex(t->lock, 1, NULL);
+            for (int j = 0; j < t->nslots; j++) left += t->slots[j].state == SLOT_READY;
+            sceKernelUnlockMutex(t->lock, 1);
+            if (!left) break;
+            slot_nap(t);
+        }
         t->ready = 0;
         __sync_synchronize();
         wait_ui_release(t);                                  /* (the screen may be drawing one of them) */
@@ -2088,7 +2112,7 @@ static int sw_open(Tsp *t, int w, int h)
     if (t->sw_pitch >= t->dw && t->sw_pitch <= t->dw + 256 && t->sw_pitch % 32 == 0) t->dw = t->sw_pitch;   /* 1.2.4f */
     t->dh = ALIGN(h, 2);
     uint32_t psize = (uint32_t)(t->dw * t->dh * 3 / 2);
-    int want = g_slots_cap < 6 ? g_slots_cap : 6, n = 0;
+    int want = t->hevc ? HEVCD_SLOTS : g_slots_cap < 6 ? g_slots_cap : 6, n = 0;   /* (H.265: 0.75 MB each at 1080p) */
     for (; n < want; n++) {
         Slot *s = &t->slots[n];
         s->data = mem_alloc(MEM_CDRAM, psize, &s->uid, 1);
@@ -2355,6 +2379,67 @@ static void sw_video_packet(Tsp *t, Pkt *p)
     t->st.errors = swv_errors(t->swv);
 }
 
+/* H.265 on the ARM: what to leave out and when is decided in hevcdec.c */
+static void hevc_log(const VInfo *i)
+{
+    plog("tsp: H.265 stream: %dx%d, %d bits, colour format %s", i->width, i->height, i->bit_depth,
+         i->chroma == 1 ? "4:2:0" : i->chroma == 2 ? "4:2:2" : i->chroma == 3 ? "4:4:4" : "not known");
+}
+static void hevc_video_packet(Tsp *t, Pkt *p)
+{
+    const VInfo *i = &p->vi;
+    if (t->swv_failed) return;
+    if (!t->sw_started) {
+        if (!(p->flags & TS_FLAG_KEYFRAME)) return;
+        t->sw_started = 1;
+    }
+    if (t->hevc && (p->flags & TS_FLAG_KEYFRAME) && i->width > 0) {     /* an advert in 720p between 1080p: another way of building */
+        HevcStat s;
+        hevcd_stat(t->hevc, &s);
+        if ((s.level == 3) != (i->width * i->height > 1280 * 736)) { hevcd_flush(t->hevc, sw_frame, t); hevcd_destroy(t->hevc); t->hevc = NULL; }
+    }
+    if (!t->hevc) {
+        char err[96];
+        HevcUnit u = { .width = i->width, .height = i->height, .bits = i->bit_depth, .chroma = i->chroma };
+        const char *no = hevcd_refuse(&u);
+        hevc_log(i);
+        int ts = !t->mkv && !t->flv && !t->mp4, nal_len = !ts && i->cfg_len > 21 ? (i->cfg[21] & 3) + 1 : 0;
+        if (!no && !ts && !nal_len) no = "H.265 without its header: not supported";
+        if (!t->sw_core3 && g_core3 != 0) t->sw_core3 = reader_core3(t, 1) ? 1 : -1;   /* (also finds out whether it is open) */
+        int core3 = g_core3 > 0;                             /* the 4th core: open only with a plugin; closed: three cores */
+        if (!no) {
+            t->hevc = hevcd_create(nal_len ? i->cfg : NULL, nal_len ? (size_t)i->cfg_len : 0, nal_len, ts, i->width, i->height,
+                                   mem_free_kb(), core3 ? 4 : 3, err, sizeof err);
+            if (!t->hevc) no = err;
+        }
+        if (no) { t->swv_failed = 1; set_error_kind(t, TSP_ERRK_FORMAT, "%s", no); return; }
+        HevcStat s;
+        hevcd_stat(t->hevc, &s);
+        plog("tsp: H.265 video %dx%d on the ARM: %d pictures at once, %s, %d cores, %u MB of the heap free", i->width, i->height, s.threads,
+             s.level ? "built in half size" : "own size", core3 ? 4 : 3, mem_free_kb() / 1024);
+        if (!t->st.decoded) { t->hevc_fill0 = now_us(); t->hevc_fill = 1; }
+    }
+    if (!t->first_unit_us) t->first_unit_us = now_us();
+    t->units_in++;
+    int64_t heard = -1, key = -1, apts;
+    if (t->av_started && !t->hevc_fill && audio_now(t, now_us(), &apts)) heard = apts < 0 ? 0 : apts;
+    sceKernelLockMutex(t->qlock, 1, NULL);
+    for (const Pkt *q = t->vq.head; q; q = q->next) if (q->flags & TS_FLAG_KEYFRAME) { key = q->pts; break; }
+    sceKernelUnlockMutex(t->qlock, 1);
+    uint64_t t0 = now_us(), w0 = t->sw_wait_us;
+    hevcd_decode(t->hevc, p->data, p->len, p->pts, p->dts, heard, key, sw_frame, t);
+    t->dus_sum += (uint32_t)(now_us() - t0 - (t->sw_wait_us - w0));
+    t->dcalls++;
+    HevcStat s;
+    hevcd_stat(t->hevc, &s);
+    if (s.fps > 0 && (int)(s.fps + .5) != t->hevc_fps) { t->hevc_fps = (int)(s.fps + .5); plog("tsp: H.265: %d pictures a second", t->hevc_fps); }
+    if (s.fps > 0) t->frame_us = (uint32_t)(1000000.0 / s.fps) * (s.repeats ? 2 : 1);
+    if (s.repeats != t->hevc_said) { t->hevc_said = s.repeats; plog("tsp: H.265: %s", s.repeats ? "every second picture repeats the one before: not decoded" : "no repeats any more: every picture decoded"); }
+    t->st.skipped = s.left_late + s.tailed + s.jumped;
+    t->st.errors = s.errors;
+    if (s.width > 0 && t->st.decoded) { t->st.width = s.width; t->st.height = s.height; }   /* (the stream's size, not the half) */
+}
+
 /* 1.2.4d: the NAL types in an H.264 unit, for the log ("9,7,8,5") */
 static void nal_types(const uint8_t *b, size_t n, char *out, size_t cap)
 {
@@ -2377,7 +2462,15 @@ static void video_packet(Tsp *t, Pkt *p)
     int flags = p->flags;
 
     if (stopping(t)) return;                                /* an error was reported meanwhile: no decoder now */
+    t->st.v_codec = i->codec;                               /* 1.2.16 */
     if (i->codec == TS_CODEC_MPEG2V || i->codec == TS_CODEC_MPEG4V || i->codec == TS_CODEC_DIVX3) { sw_video_packet(t, p); return; }   /* 1.2.2b */
+    if (i->codec == TS_CODEC_HEVC && tsp_hevc_on()) { hevc_video_packet(t, p); return; }
+    if (i->codec == TS_CODEC_HEVC && hevcd_available()) {
+        if (!(p->flags & TS_FLAG_KEYFRAME) && t->units_in++ < 300) return;   /* (its size and depth for the log) */
+        hevc_log(i);
+        set_error_kind(t, TSP_ERRK_FORMAT, HEVC_OFF_MSG);
+        return;
+    }
     if (i->codec == TS_CODEC_HEVC) { set_error_kind(t, TSP_ERRK_FORMAT, "HEVC (H.265) video: the Vita cannot decode it"); return; }
     if (i->codec != TS_CODEC_H264) { set_error_kind(t, TSP_ERRK_FORMAT, "Video is %s: not supported", ts_codec_name((TsCodec)i->codec)); return; }
     if (p->frame_us) t->frame_us = p->frame_us;
@@ -3185,7 +3278,7 @@ static int audio_playable(int c)
 
 /* 1.2.4k: for the stream test (probe.c): the real answers */
 int probe_audio_ok(int codec) { return audio_playable(codec) ? 1 : 0; }
-int probe_video_sw_ok(int codec) { return swv_available(codec) ? 1 : 0; }
+int probe_video_sw_ok(int codec) { return codec == TS_CODEC_HEVC ? tsp_hevc_on() : swv_available(codec) ? 1 : 0; }
 
 /* the status' list of audio tracks (for the menu), made again when the stream list changes */
 static void update_audio_tracks(Tsp *t, const TsInfo *i)
@@ -3837,6 +3930,7 @@ static void audio_mpeg(Tsp *t, Pkt *p)
 static int audio_start_check(Tsp *t)
 {
     uint64_t now = now_us();
+    if (t->hevc_fill && !t->reader_done) return 0;           /* H.265: until enough finished pictures wait (tsp_frame) */
     /* (0.2.8/0.2.9 counted the 4 s from the start of the player: a film reads its index first, longer than
      * that, so its sound started before the picture. Now from the first video unit, or 6 s of sound and no
      * video unit at all.) */
@@ -5188,6 +5282,7 @@ static void read_hls(Tsp *t, uint8_t *buf)
         HlsVariant *v = malloc(sizeof *v * 32);
         if (!v) { set_error(t, "Out of memory"); goto out; }
         int n = hls_parse_master(text, base, v, 32);
+        if (tsp_hevc_on()) hls_allow_hevc(v, n);            /* 1.2.16 */
         rend = malloc(sizeof *rend * HLS_MAX_RENDITIONS);
         int nrend = rend ? hls_parse_audio(text, base, rend, HLS_MAX_RENDITIONS) : 0;
         int want = !g_hd1080 && g_hls_want > 720 ? 720 : g_hls_want;
@@ -5213,7 +5308,7 @@ static void read_hls(Tsp *t, uint8_t *buf)
         }
         for (int i = 0; i < n; i++)
             plog("tsp: HLS variant %d: %dx%d, %ld kbit/s%s%s%s", i, v[i].width, v[i].height, v[i].bandwidth / 1000,
-                 v[i].hevc ? ", HEVC" : "", v[i].audio_only ? ", audio only" : "", i == k ? "  <- chosen" : "");
+                 v[i].hevc || v[i].h265 ? ", HEVC" : "", v[i].audio_only ? ", audio only" : "", i == k ? "  <- chosen" : "");
         if (k < 0) { free(v); set_error_kind(t, TSP_ERRK_FORMAT, "HLS playlist without a usable stream"); goto out; }
         if (nrend > 0 && (!v[k].audio_group[0] || hls_pick_audio(rend, nrend, v[k].audio_group, -1, "") >= 0)) {
             /* 0.6.0: the sound has playlists of its own (chosen now: the master playlist's text is still here) */
@@ -5317,6 +5412,7 @@ static void read_hls(Tsp *t, uint8_t *buf)
                     t->hls_vod = 1;
                     t->vod_offset_ms = (int)at;
                     t->vod_start_ms = (int)at;                 /* (what the position shows until the first picture) */
+                    t->st.start_ms = (int)at;                  /* 1.2.16 (it stayed 0 after a jump: "the film began at 0:00") */
                     t->st.dur_ms = (int)tot;
                     t->st.seekable = 1;
                     if (alt) alt->seek_ms = (int)at;
@@ -6183,7 +6279,7 @@ static int video_main(SceSize args, void *argp)
         if (t->reader_done) stats_tick(t);
         Pkt *p = q_pop(t, &t->vq);
         if (!p) {
-            if (t->reader_done) { decoder_flush(t); if (t->swv && !stopping(t)) swv_flush(t->swv, sw_frame, t); break; }
+            if (t->reader_done) { decoder_flush(t); if (t->swv && !stopping(t)) swv_flush(t->swv, sw_frame, t); if (t->hevc && !stopping(t)) hevcd_flush(t->hevc, sw_frame, t); break; }
             uint64_t w0 = now_us();
             sceKernelDelayThread(2000);
             t->w_data_us += now_us() - w0;
@@ -6193,6 +6289,16 @@ static int video_main(SceSize args, void *argp)
         free(p);
     }
     t->video_done = 1;
+    if (t->hevc) {
+        HevcStat s;
+        hevcd_stat(t->hevc, &s);
+        plog("tsp: H.265: %u units, %u pictures, %.1f a second; not decoded: %u repeats, %u late, %u at the end of groups (%u times), %u in jumps (%u); errors %u",
+             s.units, s.pictures, s.fps, s.left_repeats, s.left_late, s.tailed, s.tails, s.jumped, s.jumps, s.errors);
+        plog("tsp: H.265: %u us a unit, of it copying %u us a picture (%u of %u by DMA)", t->dcalls ? (unsigned)(t->dus_sum / t->dcalls) : 0,
+             t->sw_copies ? (unsigned)(t->sw_copy_us / t->sw_copies) : 0, t->sw_dma, t->sw_copies);
+        hevcd_destroy(t->hevc);
+        t->hevc = NULL;
+    }
     if (t->swv) {                                            /* 1.2.2b */
         plog("tsp: software decoder: %u pictures, %u errors, decoding avg %u us a unit, of it copying avg %u us a picture (%u by DMA)%s%s", t->st.decoded,
              swv_errors(t->swv), t->dcalls ? (unsigned)(t->dus_sum / t->dcalls) : 0,
@@ -6408,7 +6514,7 @@ static void buffer_check(Tsp *t, uint64_t now)
         t->big_queues = 1;
         /* 0.7.0: room in the app's own memory, where the queues are (it looked at the system's memory outside it,
          * 122 MB on the device, which always said yes): the larger queues and 24 MB left for everything else */
-        unsigned need_kb = (unsigned)((VQ_BYTES_BIG - VQ_BYTES + AQ_BYTES_BIG - AQ_BYTES) / 1024) + 24u * 1024;
+        unsigned need_kb = (unsigned)((VQ_BYTES_BIG - VQ_BYTES + AQ_BYTES_BIG - AQ_BYTES) / 1024) + (t->hevc ? 40u : 24u) * 1024;   /* (1.2.16: H.265 takes more at times) */
         unsigned free_kb = mem_free_kb();
         if (free_kb >= need_kb) {
             sceKernelLockMutex(t->qlock, 1, NULL);
@@ -6580,8 +6686,16 @@ vita2d_texture *tsp_frame(int *w, int *h)
     t->ui_calls++;
     sceKernelLockMutex(t->lock, 1, NULL);
     int dropped_now = 0;                                    /* a picture was dropped as late in this frame */
+    if (t->hevc_fill) {                                     /* H.265: a keyframe takes as long as a dozen others: first a reserve */
+        int ready = 0;
+        for (int k = 0; k < t->nslots; k++) ready += t->slots[k].state == SLOT_READY;
+        if (ready >= HEVCD_FIRST || ready >= t->nslots - 2 || t->video_done || now - t->hevc_fill0 > 4000000ULL) {
+            plog("tsp: H.265: %d pictures ready after %u ms: start", ready, (unsigned)((now - t->hevc_fill0) / 1000));
+            t->hevc_fill = 0;
+        }
+    }
     for (;;) {
-        if (t->paused || t->buffering) break;               /* the picture on screen stays */
+        if (t->paused || t->buffering || t->hevc_fill) break;   /* the picture on screen stays */
         int n = next_ready(t, 0, 0);
         if (n < 0) { if (t->st.decoded) t->ui_none++; break; }
         int64_t sp = t->slots[n].pts;

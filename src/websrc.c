@@ -842,8 +842,62 @@ static int tag_attr(const char *t, const char *te, const char *name, char *out, 
 
 static int url_char(char c)
 {
-    return c > ' ' && c != '"' && c != '\'' && c != '<' && c != '>' && c != '(' && c != ')' && c != ',' && c != '`' &&
+    return (unsigned char)c > ' ' && c != 127 && c != '"' && c != '\'' && c != '<' && c != '>' && c != '(' && c != ')' && c != ',' && c != '`' &&
            c != '{' && c != '}' && c != '[' && c != ']' && c != ';';
+}
+
+/* 1.2.16: an address in quotes that a script puts together: 1: something comes before it ("..." + "/a.m3u8", `${x}/a.m3u8`): what
+ * stands here is no address; 2: something comes after it ("https://a/b.m3u8?t=" + key); 0: it is whole. [st, en): the address */
+static int put_together(const char *html, const char *end, const char *st, const char *en)
+{
+    if (st > html && st[-1] == '}') return 1;
+    const char *p = st;
+    if (p > html && (p[-1] == '"' || p[-1] == '\'' || p[-1] == '`')) {
+        p--;
+        while (p > html && isspace((unsigned char)p[-1])) p--;
+        if (p > html && p[-1] == '+' && !(p - 1 > html && p[-2] == '+')) return 1;
+    }
+    if (en < end && *en == '$' && en + 1 < end && en[1] == '{') return 2;
+    if (en > html && en < end && *en == '{' && en[-1] == '$') return 2;
+    if (en < end && (*en == '"' || *en == '\'')) {
+        en++;
+        while (en < end && isspace((unsigned char)*en)) en++;
+        if (en < end && *en == '+') return 2;
+    }
+    return 0;
+}
+/* ... an address with blanks or brackets in it ("https://a/31. Bolum/x.m3u8"): from its quote to the same one. 1 = found */
+static int quoted_whole(const char *html, const char *end, const char **st, const char **en)
+{
+    const char *q = *st;
+    while (q > html && *st - q < 600 && q[-1] != '"' && q[-1] != '\'' && q[-1] != '`' && q[-1] != '\n' && q[-1] != '<' && q[-1] != '>') q--;
+    if (q == html || (q[-1] != '"' && q[-1] != '\'' && q[-1] != '`') || q == *st) return 0;
+    if (strncasecmp(q, "http://", 7) && strncasecmp(q, "https://", 8) && strncasecmp(q, "http:\\/\\/", 9) && strncasecmp(q, "https:\\/\\/", 10)) return 0;
+    const char *e = *en;
+    while (e < end && e - q < IPTV_URL_MAX && *e != q[-1] && *e != '\n' && *e != '<' && *e != '>') e++;
+    if (e >= end || *e != q[-1]) return 0;
+    for (const char *c = q + 1; c + 7 < *st; c++) if (!strncasecmp(c, "http", 4) && (c[4] == ':' || c[5] == ':')) return 0;   /* (more than one address in it: text) */
+    for (const char *c = q; c + 1 < e; c++) if (c[0] == '$' && c[1] == '{') return 0;   /* (a script's template) */
+    *st = q;
+    *en = e;
+    return 1;
+}
+static void add_part(WebScan *s, const char *raw, size_t n)
+{
+    char u[IPTV_URL_MAX];
+    if (n >= sizeof u || strncasecmp(raw, "http", 4) || s->nparts >= 2) return;
+    memcpy(u, raw, n);
+    u[n] = 0;
+    for (int i = 0; i < s->nparts; i++) if (!strcmp(s->part[i], u)) return;
+    s->part_page[s->nparts] = s->cur_page;
+    memcpy(s->part[s->nparts++], u, n + 1);
+}
+void web_parts(WebScan *s)
+{
+    int was = s->cur_page;
+    for (int i = 0; i < s->nparts; i++) { s->cur_page = s->part_page[i]; add_video(s, s->part[i], s->part[i], strlen(s->part[i]), 0, NULL); }
+    s->cur_page = was;
+    s->nparts = 0;
 }
 
 /* 1.2.4y: how deep a page is: 0 the page itself, 1 a frame in it, 2 a frame in that one */
@@ -923,7 +977,9 @@ static void scan_player_keys(WebScan *s, const char *html, const char *end, cons
             if (ci_str(u, ".jpg") || ci_str(u, ".jpeg") || ci_str(u, ".png") || ci_str(u, ".gif") || ci_str(u, ".webp") || ci_str(u, ".vtt") ||
                 ci_str(u, ".srt") || ci_str(u, ".js") || ci_str(u, ".css") || ci_str(u, ".html") || ci_str(u, ".php")) hint = 0;
             if (key <= 1 && (ci_str(u, ".vtt") || ci_str(u, ".srt"))) add_video(s, base, u, vl, 0, NULL);   /* 1.2.11: the player's subtitles */
-            if (hint) add_video(s, base, u, vl, hint, NULL);
+            int pt = hint ? put_together(html, end, q, ve) : 0;      /* 1.2.16 */
+            if (pt == 2 && video_kind(u) > 0) add_part(s, q, vl);
+            if (hint && !pt) add_video(s, base, u, vl, hint, NULL);
         }
         p = ve;
     }
@@ -1064,8 +1120,11 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
                 if (en < end && url_char(*en) && !(*en == '\\' && en + 1 < end && en[1] != '/' && en[1] != 'u')) { en++; continue; }
                 break;
             }
+            quoted_whole(html, end, &st, &en);               /* 1.2.16 */
+            int pt = put_together(html, end, st, en);
             size_t n = (size_t)(en - st);
-            if (n < 8 || n >= IPTV_URL_MAX * 2) continue;
+            if (n < 8 || n >= IPTV_URL_MAX * 2 || pt == 1) continue;
+            if (pt == 2) { add_part(s, st, n); continue; }
             /* only whole addresses ("http...", "//host...") or from the site's root ("/path..."): not names in text */
             const char *h = st;
             if (!strncasecmp(h, "http:", 5) || !strncasecmp(h, "https:", 6) || (h[0] == '/' && h[1] == '/') ||

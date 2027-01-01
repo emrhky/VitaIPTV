@@ -64,6 +64,18 @@ int main(void)
     assert(hls_pick_wanted(v, n, 720, 1500000) == 2 && hls_pick_wanted(v, n, 720, 2500000) == 1);
     assert(hls_pick_wanted(v, n, 720, 1900000) == 1);                            /* none within 25 %: the best 720p */
     assert(hls_pick_wanted(v, n, 480, 1300000) == 3);                            /* 720p is near but above 480 */
+    {   /* 1.2.16: H.265 decoded: only where there is nothing else */
+        HlsVariant h[8];
+        memcpy(h, v, sizeof h);
+        hls_allow_hevc(h, n);
+        assert(h[4].hevc && !h[4].h265 && hls_pick_wanted(h, n, 720, 0) == 1);
+        const char *only = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=640x360,CODECS=\"hvc1.1.6.L90,mp4a.40.2\"\na.m3u8\n"
+            "#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080,CODECS=\"hev1.1.6.L120,mp4a.40.2\"\nb.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a.40.2\"\nc.m3u8\n";
+        int no = hls_parse_master(only, "http://x/y.m3u8", h, 8);
+        assert(no == 3 && h[0].hevc && h[2].audio_only);
+        hls_allow_hevc(h, no);
+        assert(!h[0].hevc && h[0].h265 && h[1].h265 && !h[2].h265 && hls_pick_wanted(h, no, 1080, 0) == 1 && hls_pick_wanted(h, no, 720, 0) == 0 && hls_has_variant_above(h, no, 720, 1080));
+    }
     {   /* wider than 1920: never picked from the list */
         const char *w4k = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=3840x1080\na.m3u8\n"
             "#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\nb.m3u8\n";

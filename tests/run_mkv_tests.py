@@ -11,8 +11,8 @@ def sh(c, check=True):
 def check(cond, msg):
     if not cond: fails.append(msg); print("  FAIL:", msg)
 san = "-O1 -g -fsanitize=address,undefined -Wall -Wextra"
-sh(f"gcc {san} -DMKV_ZLIB -I{ROOT}/src {ROOT}/tests/tsinfo.c {ROOT}/src/tsdemux.c {ROOT}/src/mkvdemux.c {ROOT}/src/flvdemux.c -lz -o {T}/tsinfo")   # (0.7.0: zlib as on the Vita)
-sh(f"gcc {san} -DMKV_ZLIB -I{ROOT}/src {ROOT}/tests/fuzz_mkv.c {ROOT}/src/tsdemux.c {ROOT}/src/mkvdemux.c -lz -o {T}/fuzz")
+sh(f"gcc {san} -DMKV_ZLIB -I{ROOT}/src {ROOT}/tests/tsinfo.c {ROOT}/src/tsdemux.c {ROOT}/src/hevcutil.c {ROOT}/src/mkvdemux.c {ROOT}/src/flvdemux.c -lz -o {T}/tsinfo")   # (0.7.0: zlib as on the Vita)
+sh(f"gcc {san} -DMKV_ZLIB -I{ROOT}/src {ROOT}/tests/fuzz_mkv.c {ROOT}/src/tsdemux.c {ROOT}/src/hevcutil.c {ROOT}/src/mkvdemux.c -lz -o {T}/fuzz")
 def info(path, *a):
     d = {}
     for l in sh(f"{T}/tsinfo {path} {' '.join(a)}").stdout.splitlines():

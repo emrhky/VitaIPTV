@@ -1,4 +1,5 @@
 #include "vod.h"
+#include "hevcutil.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -800,6 +801,7 @@ typedef struct {
     /* config */
     uint8_t cfg[512];
     int cfg_len;
+    HevcUnit hu;                            /* H.265: size, bits, colour format from hvcC */
     int width, height, channels, rate;
     uint32_t cur;                       /* next sample to hand out */
     uint32_t trex_dur, trex_size, trex_flags;   /* 1.2.2b: fragments (mvex/trex): the defaults */
@@ -917,6 +919,7 @@ static void parse_stsd(Mp4Track *t, const Box *stsd)
         t->height = be16(body + 26);
         Box kids = { body + 78, bn - 78 }, c;
         if (!memcmp(fmt, "mp4v", 4) && box_find(&kids, "esds", &c)) parse_esds(t, c.p, c.n);   /* 1.2.2b: the codec and its VOL */
+        if (t->codec == TS_CODEC_HEVC && box_find(&kids, "hvcC", &c)) t->cfg_len = (int)hevc_hvcc_trim(c.p, c.n, t->cfg, 256, NULL, &t->hu);
         if (t->codec == TS_CODEC_H264 && box_find(&kids, "avcC", &c) && c.n <= sizeof t->cfg) {
             memcpy(t->cfg, c.p, c.n);
             t->cfg_len = (int)c.n;
@@ -1159,7 +1162,7 @@ Mp4Demux *mp4_create(const uint8_t *moov, size_t len, const TsSink *sink, char *
                     parse_stsd(&tmp, &stsd);
                     parse_edits(&tmp, &trak, d->movie_ts);
                     /* a second track of a kind is used only if the first cannot play (e.g. AC-3 next to AAC) */
-                    int usable = kind == 1 ? (tmp.codec == TS_CODEC_H264 || tmp.codec == TS_CODEC_MPEG4V || tmp.codec == TS_CODEC_MPEG2V) : (tmp.codec == TS_CODEC_AAC || tmp.codec == TS_CODEC_MPEG_AUDIO);
+                    int usable = kind == 1 ? (tmp.codec == TS_CODEC_H264 || tmp.codec == TS_CODEC_HEVC || tmp.codec == TS_CODEC_MPEG4V || tmp.codec == TS_CODEC_MPEG2V) : (tmp.codec == TS_CODEC_AAC || tmp.codec == TS_CODEC_MPEG_AUDIO);
                     if (tmp.timescale && build_samples(&tmp, &stbl, err, errsz) == 0) {
                         if (!d->has[kind - 1] || usable) {
                             if (d->has[kind - 1]) free(d->tr[kind - 1].s);
@@ -1178,7 +1181,7 @@ Mp4Demux *mp4_create(const uint8_t *moov, size_t len, const TsSink *sink, char *
                     tmp.kind = kind;
                     tmp.timescale = mdhd.p[0] == 1 ? be32(mdhd.p + 20) : be32(mdhd.p + 12);
                     parse_stsd(&tmp, &stsd);
-                    int usable = kind == 1 ? (tmp.codec == TS_CODEC_H264 || tmp.codec == TS_CODEC_MPEG4V || tmp.codec == TS_CODEC_MPEG2V) : (tmp.codec == TS_CODEC_AAC || tmp.codec == TS_CODEC_MPEG_AUDIO);
+                    int usable = kind == 1 ? (tmp.codec == TS_CODEC_H264 || tmp.codec == TS_CODEC_HEVC || tmp.codec == TS_CODEC_MPEG4V || tmp.codec == TS_CODEC_MPEG2V) : (tmp.codec == TS_CODEC_AAC || tmp.codec == TS_CODEC_MPEG_AUDIO);
                     if (usable && tmp.timescale) {
                         if (box_find(&trak, "tkhd", &tkhd) && tkhd.n >= 24) tmp.id = (int)(tkhd.p[0] == 1 ? be32(tkhd.p + 20) : be32(tkhd.p + 12));
                         parse_edits(&tmp, &trak, d->movie_ts);
@@ -1202,6 +1205,7 @@ Mp4Demux *mp4_create(const uint8_t *moov, size_t len, const TsSink *sink, char *
         i->video_codec = v->codec;
         if (v->codec == TS_CODEC_H264) use_avcc(d, v);
         else if (v->cfg_len > 0 && v->cfg_len <= (int)sizeof i->vcfg) { memcpy(i->vcfg, v->cfg, (size_t)v->cfg_len); i->vcfg_len = v->cfg_len; }   /* 1.2.2b */
+        if (v->codec == TS_CODEC_HEVC && v->hu.width) { i->width = v->hu.width; i->height = v->hu.height; i->bit_depth = v->hu.bits; i->chroma_format = v->hu.chroma; }
         if (!i->width) { i->width = v->width; i->height = v->height; }
         i->streams[i->nstreams].pid = i->video_pid; i->streams[i->nstreams].stream_type = 1; i->streams[i->nstreams++].codec = v->codec;
     }

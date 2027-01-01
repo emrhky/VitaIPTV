@@ -37,7 +37,7 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/conns":
             b = str(CONNS[0]).encode()
             self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
-        elif self.path == "/small":
+        elif self.path in ("/small", "/b%20l/K%C4%B1%2Bx.ts?q=%22a%22"):
             self.send_response(200); self.send_header("Content-Length", str(len(small))); self.end_headers(); self.wfile.write(small)
         elif self.path == "/chk":                           # a body in chunks, then the end
             self.send_response(200); self.send_header("Transfer-Encoding", "chunked"); self.end_headers()

@@ -11,7 +11,7 @@ def sh(c, check=True):
 def check(cond, msg):
     if not cond: fails.append(msg); print("  FAIL:", msg)
 san = "-O1 -g -fsanitize=address,undefined -Wall -Wextra"
-SRCS = f"{ROOT}/src/tsdemux.c {ROOT}/src/mkvdemux.c {ROOT}/src/flvdemux.c"
+SRCS = f"{ROOT}/src/tsdemux.c {ROOT}/src/hevcutil.c {ROOT}/src/mkvdemux.c {ROOT}/src/flvdemux.c"
 sh(f"gcc {san} -I{ROOT}/src {ROOT}/tests/tsinfo.c {SRCS} -o {T}/tsinfo")
 sh(f"gcc {san} -I{ROOT}/src {ROOT}/tests/fuzz_flv.c {SRCS} -o {T}/fuzz")
 def info(path, *a):
@@ -61,12 +61,13 @@ print(f"  {i['video_aus']} pictures, {i['audio_frames']} audio frames recovered,
 print("== HEVC is recognised")
 r = sh(f"ffmpeg -loglevel error -y {SRC.format(s='640x360', r=25, sr=48000)} -c:v libx265 -x265-params log-level=error -pix_fmt yuv420p -c:a aac -f flv {T}/hevc.flv", check=False)
 if r.returncode == 0:
-    i = info(f"{T}/hevc.flv"); check(i["video_codec"] == "hevc", "hevc not recognised: " + i["video_codec"]); print("  hevc: video", i["video_codec"])
+    i = info(f"{T}/hevc.flv"); check(i["video_codec"] == "hevc", "hevc not recognised: " + i["video_codec"]); print("  hevc: video", i["video_codec"], i["width"], i["height"], "keyframes", i["keyframes"])
+    check(i["width"] == "640" and i["height"] == "360" and int(i["keyframes"]) > 0, "1.2.16: H.265 in FLV: size / keyframes")
 else:
     print("  (this ffmpeg cannot write HEVC in FLV; skipped)")
 
 print("== fuzz")
-r = sh(f"{T}/fuzz 150 {T}/bframes.flv {T}/live.flv {T}/mp3.flv", check=False)
+r = sh(f"{T}/fuzz 150 {T}/bframes.flv {T}/live.flv {T}/mp3.flv {T}/hevc.flv", check=False)
 print(r.stdout.strip())
 check(r.returncode == 0 and "ERROR" not in r.stderr, "fuzz: " + r.stderr[-800:])
 print("FAILURES: %d" % len(fails) if fails else "ALL FLV TESTS PASSED")

@@ -10,7 +10,8 @@ typedef struct {
     char uri[HLS_URL_MAX];              /* absolute */
     long bandwidth;
     int width, height;                  /* 0 if not given */
-    int hevc, audio_only;               /* from CODECS */
+    int hevc, audio_only;               /* from CODECS (hevc 1: not to be picked) */
+    int h265;                           /* 1.2.16: an H.265 one that may be picked (hls_allow_hevc) */
     int avc_level;                      /* H.264 level x10 from CODECS (avc1.PPCCLL), 0 if not given */
     char audio_group[64];               /* 0.6.0: AUDIO="..." (its sound is in that group's playlists), "" = none */
     int audio_codec;                    /* 0.6.0: from CODECS: 1 AAC (mp4a), 2 AC-3, 3 E-AC-3, 0 not said */
@@ -81,6 +82,8 @@ int  hls_pick_variant(const HlsVariant *v, int n, int max_h);
 int  hls_pick_wanted(const HlsVariant *v, int n, int want_h, long want_bw);
 /* A playable variant taller than h_low lines and at most max_h exists (e.g. 1080p next to 720p). */
 int  hls_has_variant_above(const HlsVariant *v, int n, int h_low, int max_h);
+/* 1.2.16: the player decodes H.265: its variants may be picked when there is no other one with a picture */
+void hls_allow_hevc(HlsVariant *v, int n);
 /* Media playlist (text must stay alive while m is used). 0 = ok. */
 int  hls_parse_media(const char *text, HlsMedia *m);
 void hls_media_free(HlsMedia *m);

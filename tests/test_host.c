@@ -359,7 +359,8 @@ int main(void)
             char fa[512]; assert(settings_format(&sa, fa, sizeof fa) > 0 && !strstr(fa, "auto_dl") && !strstr(fa, "touch"));
             sa.auto_dl = 2; sa.touch = 1; sa.web_js = 1;   /* (1.2.7: web_js) */
             assert(settings_format(&sa, fa, sizeof fa) > 0 && strstr(fa, "auto_dl=2") && strstr(fa, "touch=1") && strstr(fa, "web_js=1"));
-            Settings sb; settings_parse(fa, &sb); assert(sb.auto_dl == 2 && sb.touch == 1 && sb.web_js == 1);
+            sa.hevc = 1; assert(settings_format(&sa, fa, sizeof fa) > 0 && strstr(fa, "hevc=1"));   /* 1.2.16 */
+            Settings sb; settings_parse(fa, &sb); assert(sb.auto_dl == 2 && sb.touch == 1 && sb.web_js == 1 && sb.hevc == 1);
             settings_parse("auto_dl=7\ntouch=5\nweb_js=3\n", &sb); assert(sb.auto_dl == 0 && sb.touch == 0 && sb.web_js == 0);
         }
         /* 1.1: the server turned off keeps its address; proxy_url refuses it */

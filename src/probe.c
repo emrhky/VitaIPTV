@@ -182,7 +182,10 @@ static void summarize(ProbeResult *r, const TsInfo *i, int http_status, unsigned
         }
     } else if (i->video_codec == TS_CODEC_HEVC) {
         add_line(r, "Video: HEVC (H.265), %u pictures", i->video_aus);
-        verdict = "NO: Vita hardware cannot decode HEVC";
+        if (i->width > 0) add_line(r, "  %dx%d  %.2f fps  %d-bit", i->width, i->height, ts_video_fps(i), i->bit_depth);
+        verdict = probe_video_sw_ok(i->video_codec) <= 0 ? "NO: Vita hardware cannot decode HEVC" :   /* 1.2.16 */
+                  i->bit_depth > 8 || (i->width > 0 && i->chroma_format != 1) ? "NO: H.265 with 10 bits or another colour format" :
+                  i->width > 1920 || i->height > 1088 ? "NO: H.265 above 1080p" : "MAYBE: H.265 by the processor (in Settings; real 1080p50 is too much)";
     } else if ((i->video_codec == TS_CODEC_MPEG2V || i->video_codec == TS_CODEC_MPEG4V || i->video_codec == TS_CODEC_DIVX3) &&
                probe_video_sw_ok(i->video_codec) != 0) {    /* 1.2.4k: the player decodes these on the ARM (1.2.2b) */
         add_line(r, "Video: %s, %u pictures (decoded by the ARM, in software)", ts_codec_name(i->video_codec), i->video_aus);
@@ -367,6 +370,7 @@ static int probe_hls(ProbeCtx *c, const char *url, Demux *d, int *status, unsign
     if (fetch_text(c, cur, text, 512 * 1024, status) < 0) goto out;
     if (hls_is_master(text)) {
         int n = hls_parse_master(text, cur, v, 16);
+        if (probe_video_sw_ok(TS_CODEC_HEVC) > 0) hls_allow_hevc(v, n);   /* 1.2.16 */
         int k = hls_pick_variant(v, n, 720);
         if (k < 0) { fail(&c->res, "HLS playlist without a usable stream"); goto out; }
         add_line(&c->res, "HLS: %d variants, analysing %dx%d %ld kbit/s", n, v[k].width, v[k].height, v[k].bandwidth / 1000);

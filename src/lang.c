@@ -594,6 +594,14 @@ static const Pair FIXED[] = {
     { "Cannot start analysis", "Analiz başlatılamadı" }, { "Cannot start the TS player", "TS oynatıcı başlatılamadı" },
     { "Live TV and radio on your Vita", "Vita'nızda canlı TV ve radyo" },
     /* messages without numbers */
+    { "H.265 video", "H.265 görüntü" },
+    { "Experimental: H.265 (HEVC) channels and films, 8 bit up to 1080p, decoded by the processor (uses more battery). Real 50 pictures a second in 1080p are too many.",
+      "Deneysel: 8 bit, en çok 1080p H.265 (HEVC) kanal ve filmler; görüntüyü işlemci çözer (pil daha çabuk biter). Gerçek 50 karelik 1080p yayınlara yetişemez." },
+    { "H.265 (HEVC) video: turn on \"H.265 video\" in Settings", "H.265 (HEVC) görüntü: Ayarlar'dan \"H.265 görüntü\" seçeneğini açın" },
+    { "H.265 with 10 bits: not supported yet", "10 bitlik H.265: henüz desteklenmiyor" },
+    { "H.265 with this colour format: not supported", "Bu renk biçimindeki H.265 desteklenmiyor" },
+    { "H.265 above 1080p: not supported", "1080p üstü H.265 desteklenmiyor" },
+    { "H.265 without its header: not supported", "Başlığı eksik H.265 desteklenmiyor" },
     { "HEVC (H.265) video: the Vita cannot decode it", "HEVC (H.265) görüntü: Vita bunu çözemiyor" },
     
     { "The server sent a web page instead of video", "Sunucu görüntü yerine bir web sayfası gönderdi" },
@@ -637,6 +645,7 @@ static const Pair PATTERNS[] = {
     { "%dx%d is above 720p", "%sx%s, 720p üstünde" },
     { "1080p decoder could not start (0x%08X), see log.txt", "1080p çözücü başlatılamadı (0x%s), log.txt'ye bakın" },
     { "Account in use: %d of %d connections (channels may not open)", "Hesap kullanımda: %s / %s bağlantı (kanallar açılmayabilir)" },
+    { "not enough memory (%u MB free)", "bellek yetmiyor (%s MB boş)" },   /* 1.2.16 */
     { "Account %s", "Hesap durumu: %s" },
     { "Server answered HTTP %d", "Sunucu HTTP %s yanıtı verdi" },
     { "The server does not give this one (HTTP %d)", "Sunucu bu içeriği vermiyor (HTTP %s)" },   /* 1.4.1 */

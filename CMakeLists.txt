@@ -16,7 +16,7 @@ set(VITA_TITLEID  "VIPTV0001")
 # the version, in one place: the VPK's "00.70" and the app's "v0.7.0" (shown in About and in the log) both come from here
 set(APP_VER_MAJOR 1)
 set(APP_VER_MINOR 2)
-set(APP_VER_PATCH 15)
+set(APP_VER_PATCH 16)
 # The VPK takes "XX.YY" (two digits each side): minor and patch share the two digits, so a patch above 9
 # is written as 9 (0.2.10 -> "00.29"; 0.3.0 -> "00.30" is still higher).
 if(APP_VER_PATCH GREATER 9)
@@ -53,6 +53,9 @@ add_executable(${PROJECT_NAME}.elf
   src/dlna.c
   src/hlsaes.c
   src/swvdec.c
+  src/hevcdec.c
+  src/hevcutil.c
+  src/repeat.c
   src/avidemux.c
   src/pgs.c
   src/spsfix.c
@@ -175,6 +178,14 @@ if(EXISTS ${FFMPEG_VITA}/lib/libavcodec.a AND EXISTS ${FFMPEG_VITA}/lib/libavuti
     message(STATUS "MPEG-2 / MPEG-4 video: FFmpeg's decoders are built in")
   else()
     message(WARNING "MPEG-2 / MPEG-4 video: this FFmpeg has none (built before 1.2.2b): such videos do not play")
+  endif()
+  # 1.2.16: H.265: only with our patch (ff_hevc_tmvp is one of its switches)
+  file(STRINGS ${FFMPEG_VITA}/lib/libavcodec.a FF_HEVC LIMIT_COUNT 1 REGEX "ff_hevc_tmvp")
+  if(FF_HEVC)
+    target_compile_definitions(${PROJECT_NAME}.elf PRIVATE HAVE_HEVC)
+    message(STATUS "H.265 video: FFmpeg's decoder with the Vita patch is built in")
+  else()
+    message(WARNING "H.265 video: this FFmpeg has no patched decoder (built before 1.2.16): such videos do not play")
   endif()
   # 1.2.15: the sound transforms' unused tables (16 MB) are patched away; an FFmpeg with them: the app's heap stays at 96 MB
   file(STRINGS ${FFMPEG_VITA}/lib/libavutil.a FF_BIGTX LIMIT_COUNT 1 REGEX "ff_tx_tab_2097152")

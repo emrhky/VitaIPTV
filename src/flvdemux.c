@@ -1,4 +1,5 @@
 #include "flvdemux.h"
+#include "hevcutil.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -87,6 +88,26 @@ static void emit_avc(FlvDemux *d, const uint8_t *p, size_t n, int64_t pts, int64
     if (d->sink.video) d->sink.video(d->sink.ctx, d->es, o, pts, dts, flags);
 }
 
+/* 1.2.16: H.265: its units as they are (each with its length before it, as in MKV / MP4) and the header beside them */
+static void use_hvcc(FlvDemux *d, const uint8_t *p, size_t n)
+{
+    TsInfo *i = &d->info;
+    HevcUnit u;
+    size_t k = hevc_hvcc_trim(p, n, i->vcfg, sizeof i->vcfg, NULL, &u);
+    i->vcfg_len = (int)k;
+    if (k && u.width) { i->width = u.width; i->height = u.height; i->bit_depth = u.bits; i->chroma_format = u.chroma; }
+}
+static void emit_hevc(FlvDemux *d, const uint8_t *p, size_t n, int64_t pts, int64_t dts, int key)
+{
+    TsInfo *i = &d->info;
+    i->video_aus++;
+    if (key) i->keyframes++;
+    if (i->first_video_pts < 0) i->first_video_pts = pts;
+    if (i->min_video_pts < 0 || pts < i->min_video_pts) i->min_video_pts = pts;
+    if (pts > i->max_video_pts) i->max_video_pts = pts;
+    if (d->sink.video) d->sink.video(d->sink.ctx, p, n, pts, dts, key ? TS_FLAG_KEYFRAME : 0);
+}
+
 static void set_video(FlvDemux *d, TsCodec c)
 {
     TsInfo *i = &d->info;
@@ -116,14 +137,28 @@ static void on_video(FlvDemux *d, const uint8_t *p, size_t n, int64_t ts)
             } else if (ptype == 3) emit_avc(d, p + 5, n - 5, ts * 90, ts * 90, key);
             return;
         }
-        set_video(d, !memcmp(p + 1, "hvc1", 4) ? TS_CODEC_HEVC : TS_CODEC_OTHER);
+        if (!memcmp(p + 1, "hvc1", 4)) {                    /* 1.2.16 */
+            set_video(d, TS_CODEC_HEVC);
+            if (ptype == 0) use_hvcc(d, p + 5, n - 5);
+            else if (ptype == 1 && n > 8) { int32_t cts = (int32_t)(be24(p + 5) << 8) >> 8; emit_hevc(d, p + 8, n - 8, (ts + cts) * 90, ts * 90, key); }
+            else if (ptype == 3 && n > 5) emit_hevc(d, p + 5, n - 5, ts * 90, ts * 90, key);
+            return;
+        }
+        set_video(d, TS_CODEC_OTHER);
         i->video_aus++;
         if (d->sink.video && ptype != 0) d->sink.video(d->sink.ctx, p, n, ts * 90, ts * 90, 0);   /* counted: the player says why */
         return;
     }
     int codec = p[0] & 0x0F;
-    if (codec != 7) {                                       /* 12 = HEVC (Chinese servers), 2/4/5 = H.263 / VP6 */
-        set_video(d, codec == 12 ? TS_CODEC_HEVC : TS_CODEC_OTHER);
+    if (codec == 12) {                                      /* H.265 as Chinese servers send it: laid out as H.264 */
+        set_video(d, TS_CODEC_HEVC);
+        if (frame_type == 5 || n < 5) return;
+        if (p[1] == 0) use_hvcc(d, p + 5, n - 5);
+        else if (p[1] == 1 && n > 5) { int32_t cts = (int32_t)(be24(p + 2) << 8) >> 8; emit_hevc(d, p + 5, n - 5, (ts + cts) * 90, ts * 90, key); }
+        return;
+    }
+    if (codec != 7) {                                       /* 2/4/5 = H.263 / VP6 */
+        set_video(d, TS_CODEC_OTHER);
         if (frame_type == 5) return;                        /* video info / command frame */
         i->video_aus++;
         if (d->sink.video) d->sink.video(d->sink.ctx, p, n, ts * 90, ts * 90, 0);

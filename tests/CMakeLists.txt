@@ -36,12 +36,12 @@ add_executable(${PROJECT_NAME}.elf
   src/main.c
   src/iptv.c
   src/applog.c
-  src/tsdemux.c
+  src/tsdemux.c src/hevcutil.c
   src/psdemux.c
   src/mkvdemux.c
   src/flvdemux.c
   src/probe.c
-  src/tsplayer.c
+  src/tsplayer.c src/hevcdec.c src/repeat.c
   src/ui.c
   src/sharptext.c
   src/screens.c

@@ -866,12 +866,17 @@ static int parse_url(const char *url, int *tls, char *host, size_t hcap, int *po
         long v = strtol(colon + 1, &e, 10);
         if (e == end && v > 0 && v <= 65535) *port = (int)v;
     }
-    size_t pl = strcspn(end, "#");                          /* (the fragment stays here) */
-    int slash = *end != '/';
-    if (pl + (size_t)slash + 1 > pcap) return -1;
-    if (slash) path[0] = '/';
-    memcpy(path + slash, end, pl);
-    path[pl + (size_t)slash] = 0;
+    size_t pl = strcspn(end, "#"), o = 0;                   /* (the fragment stays here) */
+    while (pl && (unsigned char)end[pl - 1] <= ' ') pl--;
+    if (*end != '/' && pcap > 1) path[o++] = '/';
+    for (size_t i = 0; i < pl; i++) {                       /* 1.2.16: blanks, letters like "ı" and quotes as a browser sends them: %XX */
+        unsigned char c = (unsigned char)end[i];
+        int enc = c <= ' ' || c >= 0x7F || c == '"' || c == '<' || c == '>';
+        if (o + (enc ? 3 : 1) + 1 > pcap) return -1;
+        if (enc) { static const char H[] = "0123456789ABCDEF"; path[o++] = '%'; path[o++] = H[c >> 4]; path[o++] = H[c & 15]; }
+        else path[o++] = (char)c;
+    }
+    path[o] = 0;
     return v6 ? -2 : 0;
 }
 

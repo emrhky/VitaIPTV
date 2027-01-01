@@ -27,11 +27,14 @@ fi
 cd "ffmpeg-$VER"
 # 1.2.15: without the tables for sound transforms of sizes no decoder here uses: they took 16 MB of the app's memory (the
 # sound is the same). main.c's heap counts on it (CMake looks and gives it less when they are there)
-if [ ! -f .vita-tx ]; then
-    command -v patch >/dev/null || { echo "\"patch\" is needed (apt install patch)"; exit 1; }
-    patch -p1 < "$ROOT/tools/ffmpeg-$VER-vita-tx.patch"
-    touch .vita-tx
-fi
+# 1.2.16: hevc: H.265 on the ARM, 1080p built in half size (the Vita's screen has 960x544 pixels)
+for p in tx hevc; do
+    if [ ! -f ".vita-$p" ]; then
+        command -v patch >/dev/null || { echo "\"patch\" is needed (apt install patch)"; exit 1; }
+        patch -p1 < "$ROOT/tools/ffmpeg-$VER-vita-$p.patch"
+        touch ".vita-$p"
+    fi
+done
 
 # GCC 14 and later (VitaSDK since 2025) turn some old warnings into errors; FFmpeg 7.1 has a few of them
 # (libavutil/opt.c: enum pointers passed as int pointers, in functions this app does not call)
@@ -42,18 +45,18 @@ LENIENT="-Wno-error=incompatible-pointer-types -Wno-error=int-conversion -Wno-er
 # is built again without them, one at a time (the app works either way, only slower). ASM=0 / THREADS=0 leave
 # them out. What was used goes to $OUT/build_flags.txt (CMake shows it; the app writes it in its log).
 try_build() {   # $1 asm (1/0), $2 threads (1/0)
-    local extra="" cflags="-O2 -ffunction-sections -fdata-sections $LENIENT"
+    local extra="" cflags="-O3 -ffunction-sections -fdata-sections $LENIENT"
     if [ "$1" = "1" ]; then extra="--enable-neon"; cflags="$cflags -mfpu=neon"; else extra="--disable-asm"; fi
     if [ "$2" = "1" ]; then extra="$extra --enable-pthreads"; else extra="$extra --disable-pthreads"; fi
     make distclean >/dev/null 2>&1 || true
     ./configure \
         --prefix="$OUT" \
         --enable-cross-compile --cross-prefix=arm-vita-eabi- --arch=arm --cpu=cortex-a9 --target-os=none \
-        --disable-everything --enable-decoder=ac3,eac3,aac,opus,vorbis,dca,mpeg1video,mpeg2video,mpeg4,msmpeg4v3 --enable-parser=ac3,dca,mpegvideo,mpeg4video \
+        --disable-everything --enable-decoder=ac3,eac3,aac,opus,vorbis,dca,mpeg1video,mpeg2video,mpeg4,msmpeg4v3,hevc --enable-parser=ac3,dca,mpegvideo,mpeg4video,hevc \
         --disable-programs --disable-doc --disable-network --disable-autodetect \
         --disable-avdevice --disable-avformat --disable-swscale --disable-postproc --disable-avfilter --enable-swresample \
         --disable-w32threads --disable-os2threads --disable-runtime-cpudetect \
-        --disable-debug --enable-small --enable-static --disable-shared \
+        --disable-debug --enable-static --disable-shared \
         --extra-cflags="$cflags" --extra-libs="-lpthread" \
         $extra || return 1
     if [ "$1" = "1" ] && ! grep -q "^#define HAVE_NEON 1" config.h; then echo "NEON was not enabled by configure"; return 1; fi

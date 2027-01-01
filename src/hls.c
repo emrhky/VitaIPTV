@@ -285,6 +285,12 @@ static int variant_fits(const HlsVariant *v, int max_h)
     return -1;
 }
 
+void hls_allow_hevc(HlsVariant *v, int n)
+{
+    for (int i = 0; i < n; i++) if (!v[i].hevc && !v[i].audio_only) return;
+    for (int i = 0; i < n; i++) if (v[i].hevc) { v[i].hevc = 0; v[i].h265 = 1; }
+}
+
 int hls_pick_variant(const HlsVariant *v, int n, int max_h)
 {
     int best = -1, unsized = -1, unsized_small = -1, fallback = -1;

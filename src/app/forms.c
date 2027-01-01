@@ -275,6 +275,7 @@ static int f_lang, f_adult, f_hd, f_res;
 static int f_theme;                                      /* 0.8.1: shown at once, back if the form is cancelled */
 static int f_bg;                                         /* 1.4: the background, the same way */
 static int f_srv, f_boost, f_speech, f_level, f_field;            /* 1.1: server off / when needed / always; the sound */
+static int f_hevc;                                               /* 1.2.16 */
 static int f_webjs;                                              /* 1.2.7 */
 static int f_autodl, f_touch;                                   /* 1.2.3 */
 static int f_log;                                               /* 1.2.4n */
@@ -334,6 +335,7 @@ static void open_settings_form(void)
     f_field = settings.snd_field;                            /* 1.3 */
     f_autodl = settings.auto_dl;                             /* 1.2.3 */
     f_touch = settings.touch;
+    f_hevc = settings.hevc;                                  /* 1.2.16 */
     f_webjs = settings.web_js;                               /* 1.2.7 */
     f_log = settings.log_all;
     set_scroll = 0;
@@ -357,13 +359,13 @@ static int source_field_enabled(int i)
 
 #define SRC_FIELDS 5                                     /* (+1: "Delete playlist" when editing one; 1.1: no Save / Cancel rows) */
 /* 1.1: the settings' rows (the address and the test only while the server is on) */
-enum { SF_LANG, SF_THEME, SF_BG, SF_RES, SF_ADULT, SF_HD, SF_PIN, SF_BOOST, SF_LEVEL, SF_SPEECH, SF_FIELD, SF_AUTODL, SF_TOUCH, SF_WEBJS,
+enum { SF_LANG, SF_THEME, SF_BG, SF_RES, SF_ADULT, SF_HD, SF_PIN, SF_BOOST, SF_LEVEL, SF_SPEECH, SF_FIELD, SF_AUTODL, SF_TOUCH, SF_HEVC, SF_WEBJS,
        SF_SERVER, SF_ADDR, SF_TEST, SF_STORAGE, SF_LOG, SF_CLR_RECENT, SF_CLR_WATCHED, SF_ABOUT, SF_N };   /* (1.2.4n: SF_LOG) */
 static int set_rows(int *ids)
 {
     int n = 0;
     for (int k = 0; k < SF_N; k++)
-        if ((f_srv || (k != SF_ADDR && k != SF_TEST)) && (k != SF_TOUCH || !is_vita_tv()) && (k != SF_WEBJS || js_web_available())) ids[n++] = k;   /* (1.2.3: no touch screen on a Vita TV) */
+        if ((f_srv || (k != SF_ADDR && k != SF_TEST)) && (k != SF_TOUCH || !is_vita_tv()) && (k != SF_WEBJS || js_web_available()) && (k != SF_HEVC || tsp_hevc_built())) ids[n++] = k;   /* (1.2.3: no touch screen on a Vita TV) */
     return n;
 }
 static int set_id(void)
@@ -510,6 +512,8 @@ static void save_settings_form(void)
     settings.snd_field = f_field;
     settings.auto_dl = f_autodl;                             /* 1.2.3 */
     settings.touch = f_touch;
+    settings.hevc = f_hevc;                                  /* 1.2.16 */
+    tsp_set_hevc(settings.hevc);
     settings.web_js = f_webjs;                               /* 1.2.7 */
     touch_apply();
     if (settings.log_all != f_log) {                             /* 1.2.4n */
@@ -582,6 +586,7 @@ static void set_step(int dir, int cross)
     case SF_FIELD: f_field = (f_field + (dir < 0 ? 3 : 1)) % 4; break;   /* 1.3 (Auto: 3) */
     case SF_AUTODL: f_autodl = (f_autodl + (dir < 0 ? 2 : 1)) % 3; break;   /* 1.2.3 */
     case SF_TOUCH: f_touch = !f_touch; break;
+    case SF_HEVC: f_hevc = !f_hevc; break;
     case SF_WEBJS: f_webjs = !f_webjs; break;
     case SF_LOG: f_log = !f_log; break;                          /* 1.2.4n */
     case SF_STORAGE: if (cross) storage_open(); break;
@@ -629,7 +634,7 @@ static int form_changed(void)
         return f_lang != settings.lang || f_adult != settings.hide_adult || f_hd != settings.hide_4k || strcmp(f_pin, settings.pin) ||
                RES_VALUES[f_res] != settings.res_pref || f_theme != settings.theme || f_bg != settings.bg || strcmp(f_proxy, settings.proxy) ||
                f_srv != srv0 || f_boost != (settings.snd_boost & 3) || f_speech != settings.snd_dialog || f_level != settings.snd_level ||
-               f_field != settings.snd_field || f_autodl != settings.auto_dl || f_touch != settings.touch || f_webjs != settings.web_js || f_log != settings.log_all;
+               f_field != settings.snd_field || f_autodl != settings.auto_dl || f_touch != settings.touch || f_webjs != settings.web_js || f_hevc != settings.hevc || f_log != settings.log_all;
     }
     if (edit_index < 0) return f_name[0] || (f_url[0] && strcmp(f_url, ADDR_READY)) || f_user[0] || f_pass[0];
     if (edit_index >= nsources) return 0;
@@ -703,6 +708,7 @@ static void draw_form(void)
             "Speakers: wider stereo, less of the deep bass they cannot play, clearer voices. Headphones: more natural stereo, and 5.1 sound around you. Auto: headphones when they are plugged in.",
             "When 40 percent of an episode is watched, the next ones are downloaded. An account with one connection downloads after you stop watching.",
             "In the player: a touch shows or hides the bar, drag the time line to jump; in a film two touches on the left / right third go 10 s back / ahead, in the middle they pause.",
+            "Experimental: H.265 (HEVC) channels and films, 8 bit up to 1080p, decoded by the processor (uses more battery). Real 50 pictures a second in 1080p are too many.",
             "Web page playlists: the page's own scripts run to find its video. Slower; no DRM, no robot tests. Only for sites whose videos you may watch: that is up to you.",
             "Plays what the Vita cannot (HEVC, 1080i, AC-3...) through tools/vita_iptv_proxy.py on a PC.",
             "The server's address, e.g. http://192.168.1.20:8090",
@@ -734,6 +740,7 @@ static void draw_form(void)
             case SF_FIELD: *x = (ScrField){ T("Sound field"), field_name(f_field), SCR_F_CHOICE, 1, 0 }; break;
             case SF_AUTODL: *x = (ScrField){ T("Download the next episode"), T(AUTODL_NAMES[f_autodl < 0 || f_autodl > 2 ? 0 : f_autodl]), SCR_F_CHOICE, 1, 0 }; break;
             case SF_TOUCH: *x = (ScrField){ T("Touch screen in the player"), T(f_touch ? "On" : "Off"), SCR_F_TOGGLE, 1, 0 }; break;
+            case SF_HEVC: *x = (ScrField){ T("H.265 video"), T(f_hevc ? "On" : "Off"), SCR_F_TOGGLE, 1, 0 }; break;   /* 1.2.16 */
             case SF_WEBJS: *x = (ScrField){ T("JavaScript on web pages"), T(f_webjs ? "On" : "Off"), SCR_F_TOGGLE, 1, 0 }; break;   /* 1.2.7 */
             case SF_LOG: *x = (ScrField){ T("Log file"), T(f_log ? "Everything" : "Errors only"), SCR_F_CHOICE, 1, 0 }; break;   /* 1.2.4n (1.2.4o: a choice: the switch shows "On" only) */
             case SF_STORAGE: *x = (ScrField){ T("Storage"), NULL, SCR_F_ACTION, 1, 0 }; break;

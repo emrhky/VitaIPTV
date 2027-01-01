@@ -470,6 +470,18 @@ static void apis(void)
         for (size_t k = 0; k < sizeof SC; k++) { char *z = malloc(k + 1); memcpy(z, SC, k); z[k] = 0; web_scripts(z, k, "https://site.t/p/", sc, 4); free(z); }
         assert(web_scripts(SC, strlen(SC), "https://site.t/p/", sc, 1) == 1);
     }
+    /* 1.2.16: blanks and other letters in a quoted address: the whole one, and no second one made of its end */
+    s = *scan("<script>var p={source:'https://v.t/a/31. Bolum (son)/x.m3u8?t=1'};</script>", "https://site.t/p/");
+    assert(s.n == 1 && !strcmp(s.v[0].url, "https://v.t/a/31. Bolum (son)/x.m3u8?t=1"));
+    s = *scan("<script>var p={x:\"https:\\/\\/v.t\\/K\xC4\xB1 skan\\/x.mp4\"};</script>", "https://site.t/p/");
+    assert(s.n == 1 && !strcmp(s.v[0].url, "https://v.t/K\xC4\xB1 skan/x.mp4"));
+    /* ... put together by a script: its end is no address, its beginning only when nothing else is found */
+    s = *scan("<script>x.src('https://v.t/a/' + id + '/x.m3u8?s=1'); y=`https://v.t/${id}/y.m3u8`; f='/zz/film.mp4'</script>", "https://site.t/p/");
+    assert(s.n == 1 && !strcmp(s.v[0].url, "https://site.t/zz/film.mp4") && !s.nparts);
+    s = *scan("<script>var p={file: 'https://v.t/live.m3u8?t=' + Date.now()}; q = \"https://v.t/b.mp4\";</script>", "https://site.t/p/");
+    assert(s.n == 1 && !strcmp(s.v[0].url, "https://v.t/b.mp4") && s.nparts == 1);
+    web_parts(&s);
+    assert(s.n == 2 && !strcmp(s.v[1].url, "https://v.t/live.m3u8?t=") && s.v[1].kind == WV_HLS && !s.nparts);
     /* 1.2.14 */
     static const char NA[] = "{\"collection\":{\"version\":\"1.1\",\"href\":\"http://images-api.nasa.gov/search?q=a\",\"items\":[{\"href\":\"https://images-assets.nasa.gov/video/A b/collection.json\",\"data\":[{\"center\":\"HQ\",\"date_created\":\"2022-07-25T00:00:00Z\",\"description\":\"D\",\"media_type\":\"video\",\"nasa_id\":\"A b\",\"title\":\"Space\"}],"
         "\"links\":[{\"href\":\"https://images-assets.nasa.gov/video/A b/A b~large.jpg\",\"rel\":\"alternate\",\"render\":\"image\"},{\"href\":\"http://images-assets.nasa.gov/video/A b/A b~thumb.jpg\",\"rel\":\"preview\",\"render\":\"image\"},{\"href\":\"https://x/A b.srt\",\"rel\":\"captions\"}]},{\"data\":[{\"media_type\":\"image\",\"nasa_id\":\"q\",\"title\":\"I\"}]}],"

@@ -1558,6 +1558,7 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         if (jr && frc == 0) { fpage[k] = fm; snprintf(fat[k], sizeof fat[k], "%s", fbase); }   /* 1.2.7 (kept for its scripts) */
         else free(fm.buf);
     }
+    if (rc == 0 && !held && !web_has_video(sc)) web_parts(sc);   /* 1.2.16 */
 #undef JS_SEEN
     for (int k = 0; k < WEB_MAX_FRAMES; k++) free(fpage[k].buf);
     free(fat);
@@ -1609,7 +1610,7 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         why[k] = v->kind == WV_DASH && other ? "DASH: the same as the others" :   /* 1.2.13 */
                  dash_no[k] ? dash_why :
                  (vbits[k] & WH_DRM) ? "encrypted (DRM)" : ((vbits[k] & WH_AES) && !hlsaes_available()) ? "encrypted (AES)" :   /* (1.2.2: AES-128 plays) */
-                 (vbits[k] & WH_HEVC) ? "H.265 only" : NULL;   /* (1.2.2b: fMP4 HLS plays) */
+                 (vbits[k] & WH_HEVC) && !tsp_hevc_on() ? (tsp_hevc_built() ? "H.265 only: turn on \"H.265 video\" in Settings" : "H.265 only") : NULL;   /* (1.2.2b: fMP4 HLS plays) */
         if (rf) fprintf(rf, "video %d: %s %s: %s\n", k + 1, v->kind == WV_HLS ? "HLS" : v->kind == WV_DASH ? "DASH" : "file", v->url, why[k] ? why[k] : "plays");
         if (why[k]) left++; else playable++;
     }
@@ -1642,6 +1643,7 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         } else {
             const char *w = dash_why[0] ? dash_why : web_reason(sc, rc == 0 ? "" : herr, all_bits);
             if (!settings.web_js && js_web_available() && strstr(w, "with JavaScript")) w = "The site makes its video with JavaScript: turn on \"JavaScript on web pages\" in Settings";
+            if ((all_bits & WH_HEVC) && tsp_hevc_built() && !tsp_hevc_on() && strstr(w, "H.265")) w = "H.265 (HEVC) video: turn on \"H.265 video\" in Settings";   /* 1.2.16 */
             snprintf(err, errsz, "%s", w);
         }
         if (rf) fprintf(rf, "result: nothing to play: %s\n", err);

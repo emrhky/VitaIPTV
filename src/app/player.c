@@ -656,6 +656,14 @@ static const char *lang_name(const char *l)
     return NULL;
 }
 
+/* 1.2.16: the picture's format, "" = not known yet */
+static const char *video_format(const TspStatus *st)
+{
+    int c = st->v_codec;
+    return c == TS_CODEC_H264 ? "H.264" : c == TS_CODEC_HEVC ? "H.265" : c == TS_CODEC_MPEG2V ? "MPEG-2" : c == TS_CODEC_MPEG4V ? "DivX" :
+           c == TS_CODEC_DIVX3 ? "DivX 3" : "";
+}
+
 static void audio_track_name(const TspStatus *st, int k, char *out, size_t cap)
 {
     const char *l = st->a_lang[k], *name = lang_name(l);
@@ -1386,7 +1394,7 @@ static void draw_tsp_screen(int osd)
     sp.hints = hints;
     sp.nhints = nh;
     sp.t_ms = now_ms();
-    if (st && st->width) snprintf(info, sizeof info, "%dx%d%s%s", st->width, st->height, "",
+    if (st && st->width) snprintf(info, sizeof info, "%dx%d%s%s%s", st->width, st->height, video_format(st)[0] ? "  " : "", video_format(st),
                                   via_proxy ? T("  via server") : "");
     else if (via_proxy) snprintf(info, sizeof info, "%s", T("via server"));
     sp.info = info;
@@ -1454,7 +1462,7 @@ static void draw_tsp_screen(int osd)
                 if (shown_fps10 >= 0 && sfps) snprintf(fr, sizeof fr, "%d / %d fps", (shown_fps10 + 5) / 10, sfps);
                 else if (sfps) snprintf(fr, sizeof fr, "-- / %d fps", sfps);
                 else snprintf(fr, sizeof fr, "--");
-                snprintf(rows[0], sizeof rows[0], "%s\v%dx%d\t%s\v%s\t%s\v%u\t%s\v%u", T("Video"), st->width, st->height,
+                snprintf(rows[0], sizeof rows[0], "%s\v%s%s%dx%d\t%s\v%s\t%s\v%u\t%s\v%u", T("Video"), video_format(st), video_format(st)[0] ? " " : "", st->width, st->height,
                          T("Frame rate"), fr, T("Shown"), st->shown, T("Dropped"), st->dropped);
                 fmt_rate(kr, sizeof kr, st->audio_rate);
                 int av;

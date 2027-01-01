@@ -30,7 +30,7 @@ sh(f"ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=640x360:rate=25 -f lavf
 sh(f"ffmpeg -loglevel error -y -i {T}/film.mkv -i {T}/ch.txt -map 0 -map_metadata 1 -map_chapters 1 -c copy {T}/ch.mkv")
 sh(f"ffmpeg -loglevel error -y -i {T}/film.mkv -i {T}/ch.txt -map 0 -map_metadata 1 -map_chapters 1 -c copy {T}/ch.mp4")
 sh(f"gcc -O1 -g -fsanitize=address,undefined -Wall -Wextra -I{ROOT}/src {ROOT}/tests/test_vod.c {ROOT}/src/vod.c "
-   f"{ROOT}/src/mkvdemux.c {ROOT}/src/tsdemux.c -o {T}/test_vod")
+   f"{ROOT}/src/mkvdemux.c {ROOT}/src/tsdemux.c {ROOT}/src/hevcutil.c -o {T}/test_vod")
 r = subprocess.run(f"{T}/test_vod {LEN * 1000} {T}/end.mp4 {T}/start.mp4 {T}/film.mkv {T}/film.ts {T}/sub.mp4 {T}/acues.mkv {T}/big.mkv {T}/ch.mkv {T}/ch.mp4", shell=True, capture_output=True, text=True)
 print(r.stdout); print(r.stderr[-4000:])
 sys.exit(r.returncode)

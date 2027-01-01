@@ -82,12 +82,18 @@ typedef struct {
     int s_forced[TSP_MAX_SUBS];
     volatile int start_ms;              /* 1.2.6: a film: where it really began (-1 = not known yet, or an HLS film) */
     volatile int ch_n;                  /* 1.2.6: its chapters (tsp_chapter) */
+    volatile int v_codec;               /* 1.2.16: TsCodec of the picture (0: not known yet) */
 } TspStatus;
 
 /* For the next tsp_start: hd1080 = decode above 720p; hls_want = the HLS variant to choose: 0 automatic (about
  * 540 lines if there is one, else 720p), -1 the smallest, else the best up to that many lines (1080, 720, 540,
  * 480...; above 720 only with hd1080). Clears the bit rate below. */
 void              tsp_set_options(int hd1080, int hls_want);
+/* 1.2.16: H.265 decoded on the ARM (hevcdec.h); off (the default): such streams are refused with the reason.
+ * tsp_hevc_on: switched on and built in; tsp_hevc_built: this build has the decoder */
+void              tsp_set_hevc(int on);
+int               tsp_hevc_on(void);
+int               tsp_hevc_built(void);
 /* For the next tsp_start, after tsp_set_options: the HLS variant with exactly this bit rate (from hls_vbw[]). */
 void              tsp_set_hls_bw(long bw);
 /* 0.5.0: for the next tsp_start: the audio track to play (a_id[] of the status; -1 = none), else the best one in

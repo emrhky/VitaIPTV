@@ -200,7 +200,7 @@ int main(int argc, char **argv)
     preview_clear(0); vita2d_draw_texture_part_scale(&tex, 0, 0, 0, 0, 1280, 720, 0.75f, 0.7555f); scr_player(&pl); shot("5_player_osd");
     {   /* the info table (Triangle) as main.c fills it */
         static char r0[200], r1[200], r2[200];
-        snprintf(r0, sizeof r0, "%s\v1920x1080\t%s\v43 / 50 fps\t%s\v12345\t%s\v678", T("Video"), T("Frame rate"), T("Shown"), T("Dropped"));
+        snprintf(r0, sizeof r0, "%s\vDivX 1280x720\t%s\v43 / 50 fps\t%s\v12345\t%s\v678", T("Video"), T("Frame rate"), T("Shown"), T("Dropped"));
         snprintf(r1, sizeof r1, "%s\vAAC 48 kHz stereo\tA/V\v-20 ms\t%s\v2\t%s\v0 / 0", T("Audio"), T("Waits"), T("Damaged / errors"));
         snprintf(r2, sizeof r2, "%s\v312 KB/s\t%s\v340 KB/s\t%s\v48 MB\t%s\v0", T("Network"), T("Needed"), T("Received"), T("Not decoded"));
         ScrPlayer pt = pl;
@@ -360,6 +360,11 @@ int main(int argc, char **argv)
         int sc = 0;
         preview_clear(UI_BG); scr_settings(T("Settings"), ns, 15, 3, &sc, hs, 4, NULL, 0,
             T("Hides adult categories and channels. Turning it off asks for the PIN when one is set.")); shot("n_settings_top");
+        ScrField hv[15];                                     /* 1.2.16 */
+        memcpy(hv, ns, sizeof hv);
+        hv[3] = (ScrField){ T("H.265 video"), T("On"), SCR_F_TOGGLE, 1, 0 };
+        preview_clear(UI_BG); scr_settings(T("Settings"), hv, 15, 3, &sc, hs, 4, NULL, 0,
+            T("Experimental: H.265 (HEVC) channels and films, 8 bit up to 1080p, decoded by the processor (uses more battery). Real 50 pictures a second in 1080p are too many.")); shot("n_settings_h265");
         sc = 0;
         preview_clear(UI_BG); scr_settings(T("Settings"), ns, 15, 9, &sc, hs, 4, NULL, 0,
             T("Plays what the Vita cannot (HEVC, 1080i, AC-3...) through tools/vita_iptv_proxy.py on a PC.")); shot("n_settings_mid");

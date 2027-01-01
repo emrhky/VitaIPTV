@@ -75,6 +75,9 @@ static int sceKernelWaitThreadEnd(int t, void *a, void *b) { (void)t; (void)a; (
 #include "dash.h"
 #include "srt.h"
 static const struct SrtList *now_subs;
+static int hevc_on;
+static int tsp_hevc_on(void) { return hevc_on; }
+static int tsp_hevc_built(void) { return 1; }
 static void tsp_set_ext_subs(const struct SrtList *s, int n) { (void)n; now_subs = s; }
 enum { SEC_LIVE, SEC_FILMS };
 static int section, cur_src, nsources = 1, job_active, focus, sel, nvis, vis[2000], cur_group, g_all, ia_sel_after = -1, ia_keep_on;

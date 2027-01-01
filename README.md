@@ -165,6 +165,9 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   are (`https://example.com/search?q=%s`). In `sources.txt` it is the fourth field. A page to try it with:
   `https://www.w3schools.com/html/html5_video.asp`. `ux0:data/VitaIPTV/webcheck.txt` lists what the last page gave. **Only for pages whose videos
   you may watch this way.**
+- **H.265 (HEVC), experimental:** **Settings > *H.265 video*** (off unless you turn it on). Channels and films with 8 bits up
+  to 1080p are decoded by the processor; 1080p is built at the screen's size (960x540). Not with 10 bits. Real 50 pictures
+  a second in 1080p are too many. It uses more battery than H.264; where a stream has both, H.264 is taken.
 - **PeerTube, feeds, podcasts:** also as a *Web page* playlist: a PeerTube site's address (its home page, a channel, an
   account, a playlist) lists its videos through the site's open interface, with its search; an RSS / Atom address lists
   the feed's videos and sound files. PeerTube's own search over all its sites (Sepia Search) works the same way.
@@ -238,12 +241,12 @@ Kodi style as `link|User-Agent=...&Referer=...`. The app sends them with every r
 |---|---|
 | H.264 up to 1920x1080 (see below), AAC, HE-AAC, MP2, MP3 | Above 1080p (4K) |
 | MPEG-2, MPEG-4 Part 2 (DivX / Xvid), DivX 3: in software (above the screen's size at half size when behind) | DivX 3 above SD may stutter |
-| MPEG-TS, HLS, FLV, MKV, MP4, AVI, MPEG-PS (.mpg, .vob), Video CD (.dat) | HEVC / H.265 |
+| MPEG-TS, HLS, FLV, MKV, MP4, AVI, MPEG-PS (.mpg, .vob), Video CD (.dat) | H.265 (HEVC) with 10 bits or above 1080p |
 | Films: MKV, MP4, TS, AVI, MPG / VOB, VCD .dat, FLV files (FLV: from the start, no jumping); MP3, M4A sound files | WMV, RealVideo |
 | AC-3 / E-AC-3, DTS, 5.1 / 7.1 AAC, Opus, Vorbis audio (as stereo) | Interlaced broadcasts (576i, 1080i may stutter) |
 | http and https | TrueHD audio (DTS-HD: its DTS core plays) |
 | AES-128 HLS, HLS with fMP4 / CMAF segments (also as parts of one file, or with the sound in its own list) | SAMPLE-AES / DRM |
-| DASH (.mpd) with H.264 video and AAC sound, films and live | DASH with VP9, AV1 or HEVC only |
+| DASH (.mpd) with H.264 video and AAC sound, films and live | DASH with VP9 or AV1 only |
 | Subtitles: SRT / ASS text, PGS pictures (MKV) | VobSub (DVD picture subtitles) |
 
 **About "720p":** through the public API, the Vita's hardware decoder is limited to roughly H.264 level 3.1:
@@ -272,7 +275,7 @@ R while watching shows three rows in fixed columns: picture size, shown / stream
 stream needs, data received, pictures not decoded.
 
 **About films:** most films are 1080p and play directly. Many film files use
-HEVC (x265) video or AC-3 / E-AC-3 sound: HEVC does not play (the server plays it), AC-3 and E-AC-3 play as
+HEVC (x265) video or AC-3 / E-AC-3 sound: H.265 needs its setting (8 bit only; the server plays the rest), AC-3 and E-AC-3 play as
 stereo. Jumping needs a server that
 sends parts of files (HTTP ranges); Xtream servers do. The film's index is read once and kept while the film is
 open, so jumps start quickly. When the connection is slower than the film needs, the

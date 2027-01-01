@@ -77,6 +77,8 @@ typedef struct {
     int skipped_formats;                    /* 1.5.1: WebM / Ogg videos seen (VP8 / VP9 / Theora: left out) */
     char subs[WEB_MAX_SUBS][IPTV_URL_MAX];  /* 1.2.10: subtitle files named (.vtt, .srt): not videos */
     int nsubs;
+    char part[2][IPTV_URL_MAX];             /* 1.2.16: addresses a script adds something to ("https://...m3u8?t=" + key): */
+    int nparts, part_page[2];               /* ... tried when nothing else is found (web_parts) */
     int youtube;                            /* 1.2.10: YouTube players shown in it (not looked into: the app does not play them) */
 } WebScan;
 /* the videos of a page (base: its address, for relative ones); more pages (iframes) may be added to the same scan */
@@ -84,6 +86,7 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *out);
 /* 1.2.7: a video / an inner page found by the page's scripts (jsweb.h), as if written in the page cur_page */
 void web_add_video(WebScan *s, const char *url, int kind);
 void web_add_frame(WebScan *s, const char *url);
+void web_parts(WebScan *s);                 /* 1.2.16: those of part[] as videos */
 /* 1.2.8: a page without a video: the pages it leads to, as a visitor sees them (picture + title), for a list.
  * General rules, no site is known by name: links to the same site; the menus, the footer, login / privacy pages and
  * files are left out; the two links of one card (picture, title) are one. With three or more pictured links only those
