@@ -68,6 +68,7 @@ jobs:
           grep -q "Opus / Vorbis: FFmpeg" cmake.log || { echo "FFmpeg has no Opus / Vorbis decoders"; exit 1; }
           grep -q "DTS: FFmpeg" cmake.log || { echo "FFmpeg has no DTS decoder"; exit 1; }
           grep -q "MPEG-2 / MPEG-4 video: FFmpeg" cmake.log || { echo "FFmpeg has no MPEG-2 / MPEG-4 video decoders"; exit 1; }
+          grep -q "H.265 video: FFmpeg's" cmake.log || { echo "FFmpeg has no patched H.265 decoder"; exit 1; }
           grep -q "sound tables: small" cmake.log || { echo "FFmpeg was built without tools/ffmpeg-7.1-vita-tx.patch"; exit 1; }
           make -j"$(nproc)"
 
