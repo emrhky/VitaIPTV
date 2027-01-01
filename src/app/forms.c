@@ -3,7 +3,7 @@
  * before this one declare is visible here. */
 
 /* ---- on-screen keyboard -------------------------------------------------- */
-enum { IME_SEARCH, IME_FIELD, IME_PIN, IME_NEWPIN, IME_NEWPIN2, IME_ZAP };   /* 0.8.0: PIN check, a new PIN, a channel number */
+enum { IME_SEARCH, IME_FIELD, IME_PIN, IME_NEWPIN, IME_NEWPIN2, IME_ZAP, IME_ADDR, IME_MARK };   /* 0.8.0: PIN check, a new PIN, a channel number */
 static SceWChar16 ime_title[64], ime_init[520], ime_buf[520];
 static int ime_active, ime_purpose;
 static char *ime_target;
@@ -143,6 +143,9 @@ static void open_vod_category(int g)
 }
 
 static void search_submit(const char *b);
+static int f_type;
+static char f_url[IPTV_URL_MAX], f_user[IPTV_CRED_MAX], f_proxy[IPTV_URL_MAX];
+#define ADDR_READY "https://"            /* 1.2.14: an address box starts with it */
 static void ime_poll(void)
 {
     if (!ime_active || sceImeDialogGetStatus() != SCE_COMMON_DIALOG_STATUS_FINISHED) return;
@@ -161,6 +164,10 @@ static void ime_poll(void)
     if (ime_purpose == IME_FIELD) {
         snprintf(ime_target, ime_cap, "%s", b);
         source_clean_field(ime_target);
+        if (ime_target == f_url || ime_target == f_proxy || (ime_target == f_user && (f_type == 2 || f_type == 4))) {   /* 1.2.14: an address */
+            addr_fix(ime_target);
+            if (!ime_target[0] && ime_target == f_url && f_type != 3) snprintf(f_url, sizeof f_url, "%s", ADDR_READY);
+        }
         return;
     }
     if (ime_purpose == IME_PIN) { pin_answer(b); return; }  /* 0.8.0 */
@@ -182,6 +189,8 @@ static void ime_poll(void)
         return;
     }
     if (ime_purpose == IME_ZAP) { zap_number(atoi(b)); return; }
+    if (ime_purpose == IME_ADDR) { addr_fix(b); if (b[0]) adr_go(b, NULL); return; }   /* 1.2.14 */
+    if (ime_purpose == IME_MARK) { adr_renamed(b); return; }
     search_submit(b);
 }
 
@@ -292,6 +301,7 @@ static void open_source_form(int index)
     edit_index = index;
     f_type = 0;
     f_name[0] = f_url[0] = f_user[0] = f_pass[0] = 0;
+    if (index < 0) snprintf(f_url, sizeof f_url, "%s", ADDR_READY);   /* 1.2.14 */
     if (index >= 0) {
         const Source *s = &sources[index];
         f_type = s->type == SRC_XTREAM ? 0 : s->type == SRC_STREAM ? 2 : s->type == SRC_ARCHIVE ? 3 : s->type == SRC_WEB ? 4 : s->type == SRC_JELLYFIN ? 5 : 1;
@@ -334,6 +344,8 @@ static void open_settings_form(void)
 static void set_form_type(int type)
 {
     if ((type == 2) != (f_type == 2) || type >= 3 || f_type >= 3) f_user[0] = f_pass[0] = 0;
+    if (type == 3 && !strcmp(f_url, ADDR_READY)) f_url[0] = 0;   /* 1.2.14 (the archive: words too) */
+    if (type != 3 && !f_url[0]) snprintf(f_url, sizeof f_url, "%s", ADDR_READY);
     f_type = type;
 }
 
@@ -404,9 +416,14 @@ static void save_source_form(void)
 {
     source_clean_field(f_name);
     source_clean_field(f_url);
+    addr_fix(f_url);                                         /* 1.2.14 */
+    if ((f_type == 1 || f_type == 2 || f_type == 4) && f_url[0] && !strstr(f_url, "://")) {   /* ("site.com/list.m3u") */
+        char full[IPTV_URL_MAX];
+        if (addr_full(f_url, full, sizeof full)) snprintf(f_url, sizeof f_url, "%s", full);
+    }
     source_clean_field(f_user);
     source_clean_field(f_pass);
-    if (!f_url[0]) { set_status(1, f_type == 0 || f_type == 5 ? "Enter the server address" : "Enter the link", NULL); form_sel = 2; return; }
+    if (!f_url[0]) { set_status(1, f_type == 0 || f_type == 5 ? "Enter the server address" : "Enter the link", NULL); if (f_type != 3) snprintf(f_url, sizeof f_url, "%s", ADDR_READY); form_sel = 2; return; }
     Source s;
     memset(&s, 0, sizeof s);
     char h[IPTV_URL_MAX], u[IPTV_CRED_MAX], p[IPTV_CRED_MAX];
@@ -437,6 +454,8 @@ static void save_source_form(void)
     snprintf(s.url, sizeof s.url, "%s", f_url);
     snprintf(s.user, sizeof s.user, "%s", f_user);          /* single stream: Referer and User-Agent */
     snprintf(s.pass, sizeof s.pass, "%s", f_pass);
+    if (!strncmp(s.url, "https://", 8) && s.type != SRC_ARCHIVE && (edit_index < 0 || strcmp(sources[edit_index].url, s.url)))
+        snprintf(src_check, sizeof src_check, "%s", s.url);   /* 1.2.14: does the server have https? */
     int keep = edit_index;                                   /* the row that stays selected */
     if (edit_index >= 0) {
         char ok[FAV_SRC_MAX], nk[FAV_SRC_MAX];               /* 0.5.0: a new address keeps its favourites */
@@ -536,7 +555,7 @@ static void delete_source(int i)
 
 static void ask_server_address(void)
 {
-    ime_open("Transcoding server (e.g. http://192.168.1.20:8090)", f_proxy, 0, IME_FIELD, f_proxy, sizeof f_proxy);
+    ime_open("Transcoding server (e.g. http://192.168.1.20:8090)", f_proxy[0] ? f_proxy : "http://", 0, IME_FIELD, f_proxy, sizeof f_proxy);
 }
 
 /* 1.1: a settings row changed: X (cross 1) or left / right (dir) */
@@ -591,7 +610,7 @@ static void form_activate(void)
                          f_url, 0, IME_FIELD, f_url, sizeof f_url); break;
         case 3: if (f_type == 4) { ime_open("Search address (%s = the words)", f_user[0] ? f_user : "https://", 0, IME_FIELD, f_user, sizeof f_user); break; }   /* 1.2.8 */
                 if (NO_ACCOUNT) break;
-                ime_open(f_type == 2 ? "Referer (e.g. https://site/page)" : "Username", f_user, 0, IME_FIELD, f_user, sizeof f_user); break;
+                ime_open(f_type == 2 ? "Referer (e.g. https://site/page)" : "Username", f_type == 2 && !f_user[0] ? ADDR_READY : f_user, 0, IME_FIELD, f_user, sizeof f_user); break;
         case 4: if (NO_ACCOUNT) break;
                 ime_open(f_type == 2 ? "User-Agent" : "Password", f_pass, f_type != 2, IME_FIELD, f_pass, sizeof f_pass); break;
         case 5: if (edit_index >= 0) confirm_delete = 1; break;   /* Delete playlist: asks first */
@@ -612,7 +631,7 @@ static int form_changed(void)
                f_srv != srv0 || f_boost != (settings.snd_boost & 3) || f_speech != settings.snd_dialog || f_level != settings.snd_level ||
                f_field != settings.snd_field || f_autodl != settings.auto_dl || f_touch != settings.touch || f_webjs != settings.web_js || f_log != settings.log_all;
     }
-    if (edit_index < 0) return f_name[0] || f_url[0] || f_user[0] || f_pass[0];
+    if (edit_index < 0) return f_name[0] || (f_url[0] && strcmp(f_url, ADDR_READY)) || f_user[0] || f_pass[0];
     if (edit_index >= nsources) return 0;
     const Source *o = &sources[edit_index];
     int t0 = o->type == SRC_XTREAM ? 0 : o->type == SRC_STREAM ? 2 : o->type == SRC_ARCHIVE ? 3 : o->type == SRC_WEB ? 4 : o->type == SRC_JELLYFIN ? 5 : 1;

@@ -25,6 +25,9 @@ static int fav_demo;                                         /* 0.5.0: favourite
 static int src_moving = -1;                                  /* 1.1: reorder playlists */
 static void src_row(int i, ScrRow *r, void *c) { (void)c; r->name = src_names[i]; r->badge = src_badge[i]; r->badge_col = src_col[i]; r->sub = src_sub[i]; r->fav = fav_demo && i < 2; r->moving = i == src_moving; }
 
+/* 1.2.14: Open an address */
+static void adr_tab_pv(int i, ScrRow *r, void *c) { static const char *const n[] = { "Type an address", "Last opened", "Bookmarks", "Home network (DLNA)" }; (void)c; r->name = T(n[i]); if (i == 1) r->right = "3"; if (i == 2) r->right = "12"; }
+static void adr_item_pv(int i, ScrRow *r, void *c) { static const char *const n[] = { "Big Buck Bunny - örnek sayfa", "example.com/videolar", "Belgesel arşivi" }, *const h[] = { "video.example.org", "example.com", "arsiv.example.net" }; (void)c; r->name = n[i]; r->right = h[i]; r->fav = i == 0; }
 /* 1.3.1: Videos on the Vita */
 static void dev_place_pv(int i, ScrRow *r, void *c)
 {
@@ -306,6 +309,25 @@ int main(int argc, char **argv)
             d.status = T_msg("Failed: The site makes its video with JavaScript: it is not in the page"); d.status_err = 1; d.rcount = 0;
             d.rempty = T("No channels");
             preview_clear(UI_BG); ag = ac = 0; scr_dual(&d); shot("v_web_fail");
+        }
+        {   /* 1.2.14: Open an address: the left list, the bookmarks, the menu after a robot test */
+            static int at, as;
+            ScrDual d; memset(&d, 0, sizeof d);
+            UiHint hl[] = { { UI_BTN_CROSS, "Open" }, { UI_BTN_CIRCLE, "Back" }, { UI_BTN_SEP, "" }, { UI_BTN_SELECT, "Menu" } };
+            UiHint hr[] = { { UI_BTN_CROSS, "Open" }, { UI_BTN_TRIANGLE, "Bookmark" }, { UI_BTN_SQUARE, "Remove" }, { UI_BTN_CIRCLE, "Back" }, { UI_BTN_SEP, "" }, { UI_BTN_SELECT, "Menu" } };
+            d.title = T("Open an address"); d.subtitle = "";
+            d.lcount = 4; d.lscroll = &at; d.lrow = adr_tab_pv; d.rscroll = &as; d.rrow = adr_item_pv; d.lmark = 1;
+            d.rempty = T("X: type an address"); d.hints = hl; d.nhints = 4;
+            d.status = T("A web page, a video, a channel or a playlist: the app finds out which. Only what you may watch.");
+            preview_clear(UI_BG); scr_dual(&d); shot("w_address");
+            d.lsel = 1; d.rcount = 3; d.rsel = 1; d.focus = 1; d.hints = hr; d.nhints = 6;
+            d.status = T("Triangle keeps one as a bookmark, Square removes it");
+            preview_clear(UI_BG); scr_dual(&d); shot("w_address_recent");
+            const char *rb[] = { T("Open another address"), T("Bookmarks"), T("Back") };
+            scr_menu(T("The site wants a robot test: the Vita cannot do it"), rb, 3, 0); shot("w_address_robot");
+            d.lsel = 3; d.rcount = 0; d.focus = 0; d.hints = hl; d.nhints = 4; d.rempty = T("X: look for media servers");
+            d.status = T("A modem with a USB disk, a NAS or a TV box that shares its videos (DLNA / UPnP)");
+            preview_clear(UI_BG); scr_dual(&d); shot("w_address_net");
         }
         const char *mi[] = { T("Add playlist"), T("Reorder playlists"), T("Reload playlists"), T("Settings"), T("Quit") };
         ScrList sl3 = { "Vita IPTV", T("Playlists"), "5 playlists", 5, 1, &scroll, src_row, NULL, "", hf3, 4, NULL, 0 };

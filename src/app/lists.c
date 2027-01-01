@@ -340,6 +340,11 @@ static int nord, ord_read;
 static int read_saved(const char *path, Mem *m);
 static int write_text_file(const char *path, const char *text);
 
+/* its line in order.txt (1.2.14: the "Open an address" row keeps its place whatever is open from it) */
+static void src_order_key(const Source *s, char *k, size_t cap)
+{
+    if (s->addr) snprintf(k, cap, "a|address"); else fav_source_key(s, k, cap);
+}
 static void save_order(void)
 {
     char *buf = malloc((size_t)nsources * (FAV_SRC_MAX + 2) + 128);
@@ -351,7 +356,7 @@ static void save_order(void)
         const Source *src = &sources[sorder[d]];
         if (src->type == SRC_MYLIST) continue;               /* (1.3.1: Downloads and Videos on the Vita are kept) */
         char k[FAV_SRC_MAX];
-        fav_source_key(src, k, sizeof k);
+        src_order_key(src, k, sizeof k);
         o += (size_t)sprintf(buf + o, "%s\n", k);
         if (keys) snprintf(keys[n++], FAV_SRC_MAX, "%s", k);
     }
@@ -406,10 +411,10 @@ static int src_is_fav(int i)
 /* 1.3: a row of the home screen that is not a playlist (Downloads, My List) */
 
 /* 1.3: a row of the home screen that is not a playlist (Downloads, Videos on the Vita, My List) */
-static int src_virtual(int i) { return i >= 0 && i < nsources && (sources[i].type == SRC_MYLIST || sources[i].type == SRC_DOWNLOADS || sources[i].type == SRC_DEVICE); }
+static int src_virtual(int i) { return i >= 0 && i < nsources && (sources[i].addr || sources[i].type == SRC_MYLIST || sources[i].type == SRC_DOWNLOADS || sources[i].type == SRC_DEVICE); }
 static int src_real_count(void) { int n = 0; for (int i = 0; i < nsources; i++) n += !src_virtual(i); return n; }
 /* 1.3.1: Downloads and Videos on the Vita: rows of their own that move like playlists (their place in order.txt) */
-static int src_movable_virtual(int i) { return i >= 0 && i < nsources && (sources[i].type == SRC_DOWNLOADS || sources[i].type == SRC_DEVICE); }
+static int src_movable_virtual(int i) { return i >= 0 && i < nsources && (sources[i].addr || sources[i].type == SRC_DOWNLOADS || sources[i].type == SRC_DEVICE); }
 
 static void sort_sources(void)
 {
@@ -430,7 +435,7 @@ static void sort_sources(void)
     for (int i = 0; i < nsources; i++) {                     /* 1.3.1: a fixed row new to order.txt: on top */
         if (!src_movable_virtual(i)) continue;
         char k[FAV_SRC_MAX];
-        fav_source_key(&sources[i], k, sizeof k);
+        src_order_key(&sources[i], k, sizeof k);
         int known = 0;
         for (int r = 0; r < nord; r++) if (!strcmp(ord_keys[r], k)) known = 1;
         if (!known) sorder[n++] = i;
@@ -439,7 +444,7 @@ static void sort_sources(void)
         rank[i] = -2;
         if (sources[i].type == SRC_MYLIST) continue;
         char k[FAV_SRC_MAX];
-        fav_source_key(&sources[i], k, sizeof k);
+        src_order_key(&sources[i], k, sizeof k);
         rank[i] = src_movable_virtual(i) ? -2 : -1;          /* (1.3.1: a fixed row not in order.txt: put on top above) */
         for (int r = 0; r < nord; r++) if (!strcmp(ord_keys[r], k)) { rank[i] = r; break; }
     }
@@ -544,7 +549,13 @@ static void mylist_source_sync(void)
 {
     /* 1.3: the rows that are not playlists at the end: Downloads, (1.3.1) Videos on the Vita, then My List
      * (while it has channels). 1.3.1: Downloads only while there is one. */
+    static Source adr;                                       /* 1.2.14: "Open an address" (the first of them: its index stays) */
+    for (int i = 0; i < nsources; i++) if (sources[i].addr) adr = sources[i];
     while (nsources > 0 && src_virtual(nsources - 1)) nsources--;
+    if (nsources < MAX_SOURCES) {
+        if (!adr.addr) { adr.type = SRC_ADDRESS; adr.addr = adr.auto_added = 1; }
+        sources[nsources++] = adr;
+    }
     if (dln > 0 && nsources < MAX_SOURCES) {
         Source *s = &sources[nsources++];
         memset(s, 0, sizeof *s);

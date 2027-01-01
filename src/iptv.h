@@ -52,7 +52,9 @@ typedef enum {
     SRC_DEVICE,    /* 1.3.1: "Videos on the Vita": the video files on the memory cards, folder by folder */
     SRC_ARCHIVE,   /* 1.5: Internet Archive (archive.org): a collection, a search or an item (websrc.h) */
     SRC_WEB,       /* 1.5: a web page: the videos found in it (websrc.h) */
-    SRC_JELLYFIN   /* 1.2.13: the user's own media server */
+    SRC_JELLYFIN,  /* 1.2.13: the user's own media server */
+    SRC_ADDRESS,   /* 1.2.14: "Open an address" (addr.h): a row of the home screen; never saved */
+    SRC_DLNA       /* 1.2.14: the home network's media servers (dlna.h), opened from there; never saved */
 } SourceType;
 
 typedef struct {
@@ -62,6 +64,7 @@ typedef struct {
     char user[IPTV_CRED_MAX];   /* single stream: Referer */
     char pass[IPTV_CRED_MAX];   /* single stream: User-Agent */
     int auto_added;             /* found in the data folder, not saved to sources.txt */
+    int addr;                   /* 1.2.14: the "Open an address" row; type / url: what was opened from it last */
 } Source;
 
 typedef struct {

@@ -32,6 +32,14 @@ static void src_row(int i, ScrRow *r, void *ctx)
     r->moving = src_sorting && src_held >= 0 && sorder[src_held] == i;   /* 1.1 */
     r->name = s->name;
     r->sub = src_where(s, where, sizeof where);
+    if (s->addr) {                                           /* 1.2.14 */
+        static char adw[160];
+        r->name = T("Open an address");
+        r->sub = adr_home_line(adw, sizeof adw);
+        r->badge = "WWW";
+        r->badge_col = RGBA8(40, 130, 190, 255);
+        return;
+    }
     if (s->type == SRC_DEVICE) {                             /* 1.3.1 */
         static char dvw[160];
         r->name = T("Videos on the Vita");
@@ -95,6 +103,7 @@ static void draw_sources(void)
 {
     if (dl_open) { draw_downloads(); return; }               /* 1.3 */
     if (dev_open) { draw_device(); return; }                 /* 1.3.1 */
+    if (adr_open) { draw_address(); return; }                /* 1.2.14 */
     static const UiHint H[] = { { UI_BTN_CROSS, "Open" }, { UI_BTN_SQUARE, "Add" }, { UI_BTN_TRIANGLE, "Edit" },
                                 { UI_BTN_SEP, "" }, { UI_BTN_SELECT, "Menu" }, { UI_BTN_CIRCLE, "Quit" } };
     static const UiHint HMV[] = { { UI_BTN_UPDOWN, "Choose" }, { UI_BTN_CROSS, "Pick up" }, { UI_BTN_START, "Save" }, { UI_BTN_CIRCLE, "Back" } };

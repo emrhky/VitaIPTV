@@ -15,6 +15,8 @@
 #include "jsweb.h"
 #include "urlhdr.h"
 #include "websrc.h"
+#include "addr.h"
+#include "dlna.h"
 #define APP_VERSION "test"
 #define WEB_REPORT "webcheck.txt"
 typedef struct { char *buf; size_t len, cap; int overflow; } Mem;
@@ -85,6 +87,7 @@ static void rebuild_visible(void) { nvis = 0; for (int i = 0; i < chans.count &&
 static void build_groups(void) { sel = 0; rebuild_visible(); }
 static int list_reload(void);
 #include "loadweb_part.h"
+#include "address_part.h"
 static char err[200], note[200];
 static int show(int r)
 {
@@ -132,6 +135,19 @@ int main(int argc, char **argv)
         snprintf(s->user, sizeof s->user, "%.*s", (int)strcspn(getenv("JF"), "|"), getenv("JF"));
         snprintf(s->pass, sizeof s->pass, "%s", strchr(getenv("JF"), '|') + 1);
     }
+    if (getenv("ADR")) {                                     /* 1.2.14: what an address is (address.c) */
+        char u[IPTV_URL_MAX], at[IPTV_URL_MAX];
+        unsigned char b[8192];
+        int st, film = 0, http = 0, n;
+        snprintf(u, sizeof u, "%s", argv[1]);
+        n = adr_ask_server(u, b, sizeof b, &st, at, sizeof at, err, sizeof err);
+        if (n < 0 && (http = adr_only_http(u, sizeof u))) n = adr_ask_server(u, b, sizeof b, &st, at, sizeof at, err, sizeof err);
+        int kind = n > 0 && st < 400 ? addr_kind_data(b, (size_t)n, &film) : -1;
+        printf("ADR n %d st %d http %d kind %d film %d %s\n", n > 0, st, http, kind, film, u);
+        cio_pool_close();
+        return 0;
+    }
+    if (getenv("DLNA")) { s->type = SRC_DLNA; s->url[0] = 0; }
     int r = load_web(s, &chans, err, sizeof err, note, sizeof note);
     build_groups();
     show(r);

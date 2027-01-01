@@ -49,6 +49,8 @@ add_executable(${PROJECT_NAME}.elf
   src/mpadec.c
   src/hls.c
   src/dash.c
+  src/addr.c
+  src/dlna.c
   src/hlsaes.c
   src/swvdec.c
   src/avidemux.c

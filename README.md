@@ -143,6 +143,13 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   to 1080p) and remembers it. **Square** searches the film titles (inside the list, or Select > *Search the whole
   archive*), **Select > Order** sorts it (most watched, newest, year, title). Old, free films: silent films,
   classics, documentaries.
+- **Open an address** (a row of the playlists screen): a web page, a video, a channel or a playlist opens by its address,
+  without making a playlist of it; the app finds out what it is. The last 30 opened and the bookmarks are there
+  (**Triangle** bookmarks or renames, **Square** removes; *Select > Bookmark* in a web page's list keeps the chosen page).
+  They are kept in `ux0:data/VitaIPTV/addresses.txt`, the addresses as they were typed. **Only what you may watch.**
+- **Home network (DLNA):** in *Open an address*: the videos and music that a modem with a USB disk, a NAS or a TV box
+  shares on the home network, folder by folder. Nothing to set up on the Vita; the sharing (DLNA / UPnP media server) is
+  turned on in that device.
 - **Web page:** a playlist of the type *Web page* lists the videos written in a page (`<video>`, the page's video
   data, `.mp4` / `.m3u8` addresses in it, addresses given plainly to a JavaScript player such as JW Player or
   Video.js, links to video files, and the pages shown inside it, two steps deep, each asked with the page it is in
@@ -164,6 +171,8 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
   Sound files (.mp3, .m4a) have a time line and jumps, as films do.
 - **MediaCMS, Owncast:** also as a *Web page* playlist: a MediaCMS site's address lists its videos through the site's
   open interface, with its search; an Owncast address opens the channel, or says that it is not live now.
+- **Open archives:** the address of NASA's video library (images.nasa.gov) or of media.ccc.de, as a *Web page* playlist or in
+  *Open an address*: their videos and search come through the archives' own open interfaces.
 - **Jellyfin:** a playlist of the type *Jellyfin* opens your own Jellyfin server (address, username, password): its
   libraries, folders, series and *Continue watching* (what was left half-way on the server), with search. A film the Vita
   can play comes as it is; for the others (HEVC, 10-bit, above 1080p...) the server is asked to convert it to 720p H.264,
@@ -190,6 +199,9 @@ This app was developed with the help of AI (Anthropic's Claude), and tested on a
 | M3U playlist | The playlist link (`http://` or `https://`, short links work); username/password only if the server asks |
 | Jellyfin | Your own server's address (e.g. `http://192.168.1.10:8096`), username, password |
 | Single stream | A direct stream link; Referer and User-Agent only if the stream needs them |
+
+The address boxes start with `https://`. When the server turns out to have no https, the app changes a new playlist's
+address to `http://` and says so; a whole address typed after it (`http://...`) is taken as it is.
 
 **Triangle** edits (*Delete playlist* is at the end of the edit form), **START** saves a form, **Select** opens the
 menu (Add playlist, Reorder playlists, Reload playlists, Settings, Quit).
