@@ -41,8 +41,9 @@ When the VPK is built with AC-3 / E-AC-3 / AAC support, it contains FFmpeg 7.1's
 statically. FFmpeg is free software under the GNU Lesser General Public License, version 2.1 or later
 (https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html); this build uses no GPL or non-free parts.
 
-- Source: the FFmpeg 7.1 release, https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz, with two patches
-  (LGPL 2.1 or later): `tools/ffmpeg-7.1-vita-tx.patch` (leaves out tables of sound transform sizes that are not used)
+- Source: the FFmpeg 7.1 release, https://ffmpeg.org/releases/ffmpeg-7.1.tar.xz, with three patches
+  (LGPL 2.1 or later): `tools/ffmpeg-7.1-vita-tx.patch` (leaves out tables of sound transform sizes that are not used),
+  `tools/ffmpeg-7.1-vita-ac3.patch` (a faster sound transform for 32 bit ARM)
   and `tools/ffmpeg-7.1-vita-hevc.patch` (a faster H.265 decoder for 32 bit ARM, with pictures built in half size)
 - Build: `tools/build_ffmpeg_vita.sh` in this repository, configured with
   `--disable-everything --enable-decoder=ac3,eac3,aac,opus,vorbis,dca,mpeg1video,mpeg2video,mpeg4,msmpeg4v3,hevc

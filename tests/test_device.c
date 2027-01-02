@@ -1,12 +1,11 @@
-/* 1.2.17: "Videos on the Vita" and "All folders" on a PC: the folders are in a temporary one (T/ux0, T/uma0...).
- * device_part.h / access_part.h: cut out of src/app/device.c and access.c (tests/run_device_test.py). */
+/* 1.2.17: "Videos on the Vita" on a PC: the folders are in a temporary one (T/ux0, T/uma0...).
+ * device_part.h: cut out of src/app/device.c (tests/run_device_test.py). */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,17 +62,9 @@ static int sceIoClose(int f) { return close(f); }
 static int sceIoRemove(const char *p) { char m[900]; map(m, sizeof m, p); return remove(m); }
 static int sceAppUtilPhotoMount(void) { return 0; }
 static int sceAppUtilMusicMount(void) { return 0; }
-static jmp_buf ended;                       /* (the Vita ends the program that started the other one) */
-static int sceKernelDelayThread(unsigned us) { (void)us; longjmp(ended, 1); }
 static unsigned now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (unsigned)(t.tv_sec * 1000 + t.tv_nsec / 1000000); }
 static void plog(const char *f, ...) { (void)f; }
 static void plog_flush(void) {}
-static struct { int all_folders; } settings;
-static int saved, execs, exec_rc;
-static char exec_what[64];
-static void save_settings(void) { saved++; }
-static int sceAppMgrLoadExec(const char *p, char *const a[], const void *o) { (void)a; (void)o; execs++; snprintf(exec_what, sizeof exec_what, "%s", p); return exec_rc; }
-#include "access_part.h"
 #include "device_part.h"
 static int place(const char *path) { for (int i = 0; i < dev_nplaces; i++) if (!strcmp(dev_places[i].path, path)) return i; return -1; }
 static int row(const char *name) { for (int i = 0; i < devn; i++) if (!strcmp(devv[i].name, name)) return i; return -1; }
@@ -81,22 +72,9 @@ int main(int argc, char **argv)
 {
     assert(argc > 1);
     snprintf(T_, sizeof T_, "%s", argv[1]);
-    /* access: off; on and it works; on and it does not; the other program never ran */
-    acc_start(0); assert(!acc_full && !execs && !acc_failed);
-    settings.all_folders = 1; exec_rc = -5;
-    acc_start(0); assert(execs == 1 && !strcmp(exec_what, "app0:full.bin") && !settings.all_folders && saved == 1 && acc_failed && !acc_marked());
-    settings.all_folders = 1; acc_failed = 0; exec_rc = 0;
-    if (!setjmp(ended)) { acc_exec(1); assert(!"still running"); }
-    assert(acc_marked());      /* (here the other program would run: without the rights) */
-    acc_start(acc_marked()); assert(execs == 2 && !settings.all_folders && acc_failed && !acc_marked());
-    settings.all_folders = 1; acc_failed = 0;
-    if (!setjmp(ended)) { acc_exec(1); assert(!"still running"); }
-    full = 1;
-    acc_start(acc_marked()); assert(execs == 3 && acc_full && settings.all_folders && !acc_failed && !acc_marked());
-    full = 0; acc_full = 0; settings.all_folders = 0;
     /* the places */
     dev_find_places();
-    assert(place("*") == 0 && place("ux0:picture") < 0 && place("photo0:") > 0 && place("ux0:") > 0 && place("uma0:") > 0 && place("imc0:") < 0);
+    assert(place("*") == 0 && place("ux0:picture") < 0 && place("photo0:") > 0 && place("ux0:") > 0 && place("uma0:") > 0 && place("imc0:") < 0 && place("ur0:") < 0);
     /* folder by folder; the system's ones only when asked for */
     dev_open_place(place("ux0:"));
     assert(row("app") < 0 && row("video") >= 0 && row("data") >= 0 && row("film.mkv") >= 0 && row("note.txt") < 0);

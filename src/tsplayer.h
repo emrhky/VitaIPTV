@@ -165,6 +165,9 @@ int               tsp_vod_pos(int *pos_ms, int *dur_ms);
 int               tsp_chapter(int i, int *ms, const char **name);   /* 1.2.6: 1 = there; the name until tsp_stop */
 void              tsp_stop(void);                    /* waits for the worker, frees everything */
 void              tsp_vod_cache_clear(void);         /* film closed: forget its index (kept across jumps) */
+/* Once per screen frame, before drawing, with the GPU idle (vita2d_wait_rendering_done): 1 = a picture that was not drawn yet is on turn,
+ * or there is none at all: draw, and the next tsp_frame gives it. 0: the picture drawn last stays. */
+int               tsp_frame_new(void);
 /* Picture to draw now (NULL if none yet). *w, *h = visible part of the texture. */
 vita2d_texture   *tsp_frame(int *w, int *h);
 const TspStatus  *tsp_status(void);                  /* NULL if not started */

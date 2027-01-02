@@ -1193,6 +1193,251 @@ void web_scan(const char *html, size_t len, const char *base, WebScan *s)
         ci_find(html, end, "new Plyr") || ci_find(html, end, "shaka.Player") || ci_find(html, end, "new Clappr")) s->js_player = 1;
 }
 
+/* ---- 1.2.18: the page's own question for its video's address ---- */
+static const char *ws(const char *p, const char *e) { while (p < e && isspace((unsigned char)*p)) p++; return p; }
+static int idc(char c) { return isalnum((unsigned char)c) || c == '_' || c == '$'; }
+/* one written value: 'text', "text", a number, true / false. NULL = it is something else */
+static const char *js_lit(const char *p, const char *e, char *out, size_t cap)
+{
+    size_t o = 0;
+    p = ws(p, e);
+    if (p < e && (*p == '\'' || *p == '"')) {
+        char q = *p++;
+        for (; p < e && *p != q; p++) {
+            if (*p == '\n' || o + 1 >= cap) return NULL;
+            if (*p == '\\') {
+                if (p + 1 >= e || (p[1] != '/' && p[1] != q && p[1] != '\\')) return NULL;
+                p++;
+            }
+            out[o++] = *p;
+        }
+        if (p >= e) return NULL;
+        p++;
+    } else if (p < e && (isdigit((unsigned char)*p) || *p == '-')) {
+        do { if (o + 1 >= cap) return NULL; out[o++] = *p++; } while (p < e && (isdigit((unsigned char)*p) || *p == '.'));
+        if (p < e && idc(*p)) return NULL;
+    } else if (e - p > 4 && !strncmp(p, "true", 4) && !idc(p[4])) { memcpy(out, p, o = 4); p += 4; }
+    else if (e - p > 5 && !strncmp(p, "false", 5) && !idc(p[5])) { memcpy(out, p, o = 5); p += 5; }
+    else return NULL;
+    out[o] = 0;
+    return p;
+}
+/* values and names of values added together: "'/api/' + id". A name: its first "name = value" in the page */
+static const char *js_expr(const char *html, const char *end, const char *p, const char *e, char *out, size_t cap)
+{
+    size_t o = 0;
+    out[0] = 0;
+    for (;;) {
+        char v[IPTV_URL_MAX];
+        p = ws(p, e);
+        const char *q = js_lit(p, e, v, sizeof v);
+        if (!q && p < e && idc(*p)) {
+            size_t n = 0;
+            while (p + n < e && idc(p[n])) n++;
+            const char *a = ws(p + n, e);
+            if (a < e && (*a == '.' || *a == '(' || *a == '[')) return NULL;
+            for (const char *s = html; !q && s + n + 2 < end; s++) {
+                if (*s != *p || memcmp(s, p, n) || (s > html && (idc(s[-1]) || s[-1] == '.')) || idc(s[n])) continue;
+                const char *t = ws(s + n, end);
+                if (t + 1 >= end || *t != '=' || t[1] == '=') continue;
+                q = js_lit(t + 1, end, v, sizeof v);
+                if (q) { q = ws(q, end); if (q < end && *q == '+') return NULL; }
+            }
+            if (!q) return NULL;
+            q = p + n;
+        }
+        if (!q) return NULL;
+        size_t l = strlen(v);
+        if (o + l >= cap) return NULL;
+        memcpy(out + o, v, l + 1);
+        o += l;
+        p = ws(q, e);
+        if (p < e && *p == '+') { p++; continue; }
+        return p < e && (*p == ',' || *p == ')' || *p == '}' || *p == ';') ? p : NULL;
+    }
+}
+/* the "}" of the "{" at p (texts in quotes are passed over) */
+static const char *js_close(const char *p, const char *e)
+{
+    int d = 0;
+    for (; p < e; p++) {
+        if (*p == '\'' || *p == '"' || *p == '`') { char q = *p; for (p++; p < e && *p != q; p++) if (*p == '\\') p++; if (p >= e) return NULL; continue; }
+        if (*p == '{') d++;
+        else if (*p == '}' && !--d) return p;
+    }
+    return NULL;
+}
+static int form_add(char *out, size_t cap, const char *k, const char *v)
+{
+    size_t o = strlen(out);
+    if (o) { if (o + 2 > cap) return -1; out[o++] = '&'; out[o] = 0; }
+    for (int i = 0; i < 2; i++) {
+        for (const unsigned char *c = (const unsigned char *)(i ? v : k); *c; c++) {
+            int plain = isalnum(*c) || strchr("-_.~", *c);
+            if (o + 4 > cap) return -1;
+            o += (size_t)snprintf(out + o, cap - o, plain ? "%c" : "%%%02X", *c);
+        }
+        if (!i) { if (o + 2 > cap) return -1; out[o++] = '='; out[o] = 0; }
+    }
+    return 0;
+}
+static int ask_arrow(const char *p, const char *e) { while (p < e && idc(*p)) p++; p = ws(p, e); return e - p > 2 && p[0] == '=' && p[1] == '>'; }     /* "answer => ..." */
+/* { a: 1, 'b': name } as a form's text. -1 = one of them is not known from the page */
+static int js_form(const char *html, const char *end, const char *p, const char *e, char *out, size_t cap)
+{
+    out[0] = 0;
+    for (p = ws(p + 1, e); p < e; p = ws(p, e)) {
+        char k[64], v[256];
+        size_t n = 0;
+        const char *q = *p == '\'' || *p == '"' ? js_lit(p, e, k, sizeof k) : NULL;
+        if (!q) { while (p + n < e && idc(p[n])) n++; if (!n || n >= sizeof k) return -1; memcpy(k, p, n); k[n] = 0; q = p + n; }
+        q = ws(q, e);
+        if (q >= e || *q != ':' || !(p = js_expr(html, end, q + 1, e + 1, v, sizeof v)) || form_add(out, cap, k, v) < 0) return -1;
+        if (*p == ',') p++;
+        else return p == e ? 0 : -1;
+    }
+    return 0;
+}
+static int has_any(const char *a, const char *b, const char *const *w)
+{
+    for (; *w; w++) if (ci_find(a, b, *w)) return 1;
+    return 0;
+}
+/* the answer's name in the function that gets it, then which of its fields goes to a player. 1 = found */
+static int ask_field(const char *p, const char *e, char *field, size_t cap)
+{
+    static const char *const MEDIA[] = { "video", "stream", "hls", "m3u8", "mp4", "playlist", "media", NULL }, *const ADDR[] = { "url", "src", "source", "file", "link", "path", "hls", "m3u8", NULL };
+    static const char *const KEY[] = { "source", "src", "file", "player", NULL }, *const PLAYS[] = { "player", "videojs", "hls", ".src", "<video", "sources", NULL }, *const NOT[] = { "poster", "image", "img", "thumb", "cover", "logo", "subtitle", "track", "vmap", "vast", "ad_", "_ad", NULL };
+    const char *f = ci_find(p, e, "function"), *w = NULL, *ar = ci_find(p, e, "=>");
+    size_t n = 0;
+    if (f && (!ar || f < ar)) {                              /* function(answer, ...) { */
+        if (!(f = memchr(f, '(', (size_t)(e - f)))) return 0;
+        w = ws(f + 1, e);
+    } else if (ar) {                                         /* answer => / (answer) => */
+        const char *q = ar;
+        while (q > p && isspace((unsigned char)q[-1])) q--;
+        if (q > p && q[-1] == ')') { while (q > p && *q != '(') q--; w = ws(q + 1, e); }
+        else { while (q > p && idc(q[-1])) q--; w = q; }
+    }
+    if (!w || w - p > 600) return 0;
+    while (w + n < e && idc(w[n])) n++;
+    if (!n || n > 40) return 0;
+    if (e - w > 8000) e = w + 8000;
+    if (!has_any(w, e, PLAYS)) return 0;
+    for (const char *s = w + n; s + n + 2 < e; s++) {
+        if (*s != *w || memcmp(s, w, n) || idc(s[-1]) || s[-1] == '.' || s[n] != '.') continue;
+        const char *b = s + n, *l = b;
+        while (b < e && (*b == '.' || (*b == '?' && b + 1 < e && b[1] == '.'))) {      /* answer.data.url: the last name */
+            b += *b == '?' ? 2 : 1;
+            l = b;
+            while (b < e && idc(*b)) b++;
+        }
+        if (b == l || (size_t)(b - l) >= cap) continue;
+        const char *c = s - 24 > w ? s - 24 : w;
+        if (has_any(l, b, ADDR) && !has_any(l, b, NOT) && (has_any(l, b, MEDIA) || has_any(c, s, KEY))) { memcpy(field, l, (size_t)(b - l)); field[b - l] = 0; return 1; }
+    }
+    return 0;
+}
+int web_asks(const char *html, size_t len, const char *base, WebAsk *out, int max)
+{
+    static const struct { const char *w; int post; } CALL[] = {
+        { "$.post(", 1 }, { "jQuery.post(", 1 }, { "axios.post(", 1 }, { "$.get(", 0 }, { "jQuery.get(", 0 }, { "axios.get(", 0 }, { "$.getJSON(", 0 },
+        { "jQuery.getJSON(", 0 }, { "$.ajax(", 2 }, { "jQuery.ajax(", 2 } };
+    const char *end = html + len;
+    char home[IPTV_URL_MAX], there[IPTV_URL_MAX];
+    int n = 0;
+    web_home(base, home, sizeof home);
+    for (const char *p = html; n < max && (p = ci_find(p, end, "<script")); ) {
+        const char *te = memchr(p, '>', (size_t)(end - p)), *se;
+        if (!te) break;
+        if (!(se = ci_find(te, end, "</script"))) se = end;
+        for (const char *q = te + 1; q < se && n < max; q++) {
+            if (*q != '$' && *q != 'j' && *q != 'a') continue;
+            int post = -1;
+            for (size_t k = 0; k < sizeof CALL / sizeof CALL[0]; k++) {
+                size_t l = strlen(CALL[k].w);
+                if ((size_t)(se - q) > l && !memcmp(q, CALL[k].w, l)) { post = CALL[k].post; q += l; break; }
+            }
+            if (post < 0) continue;
+            WebAsk *a = &out[n];
+            char u[IPTV_URL_MAX];
+            const char *r = ws(q, se), *obj = NULL;
+            memset(a, 0, sizeof *a);
+            if (post == 2) {                                 /* $.ajax({ url: ..., type: 'POST', data: {...}, success: function(r) */
+                const char *c = r < se && *r == '{' ? js_close(r, se) : NULL, *x;
+                char m[16];
+                if (!c || !(x = ci_find(r, c, "url")) || *(x = ws(x + 3, c)) != ':' || !js_expr(html, end, x + 1, c + 1, u, sizeof u)) continue;
+                post = 0;
+                for (int k = 0; k < 2; k++)
+                    if ((x = ci_find(r, c, k ? "method" : "type:")) && (x = memchr(x, ':', (size_t)(c - x))) && js_lit(x + 1, c, m, sizeof m) && !strcasecmp(m, "POST")) post = 1;
+                if ((x = ci_find(r, c, "data:"))) { obj = ws(x + 5, c); if (*obj != '{') continue; }
+                x = ci_find(r, c, "success");
+                r = x ? x : c;
+            } else {
+                if (!(r = js_expr(html, end, r, se, u, sizeof u))) continue;
+                if (*r == ',') {
+                    const char *o = ws(r + 1, se);
+                    if (o < se && *o == '{') obj = o;
+                    else if (o < se && strncmp(o, "function", se - o > 8 ? 8 : (size_t)(se - o)) && *o != '(' && !(idc(*o) && ask_arrow(o, se))) continue;   /* (a text, a form: not known) */
+                }
+            }
+            if (obj) {
+                const char *c = js_close(obj, se);
+                if (!c || js_form(html, end, obj, c, a->body, sizeof a->body) < 0) continue;
+                if (c > r) r = c;
+            }
+            web_resolve(base, u, a->url, sizeof a->url);
+            web_home(a->url, there, sizeof there);
+            if (!u[0] || is_template(u) || strcasecmp(home, there) || !ask_field(r, se, a->field, sizeof a->field)) continue;
+            a->post = post;
+            if (!post && a->body[0]) {
+                size_t l = strlen(a->url), bl = strlen(a->body);
+                if (l + bl + 2 >= sizeof a->url) continue;
+                a->url[l] = strchr(a->url, '?') ? '&' : '?';
+                memcpy(a->url + l + 1, a->body, bl + 1);
+                a->body[0] = 0;
+            }
+            int twice = 0;
+            for (int i = 0; i < n; i++) twice |= !strcmp(out[i].url, a->url) && !strcmp(out[i].body, a->body);
+            if (!twice) n++;
+        }
+        p = se > p ? se : p + 7;
+    }
+    return n;
+}
+int web_ask_answer(WebScan *s, const char *json, size_t len, const char *base, const char *field)
+{
+    const char *end = json + len;
+    size_t fl = strlen(field);
+    int before = s->n;
+    for (const char *p = json; p + fl + 3 < end; p++) {
+        if (*p != '"' || memcmp(p + 1, field, fl) || p[fl + 1] != '"') continue;
+        const char *q = ws(p + fl + 2, end);
+        if (q >= end || *q != ':') continue;
+        q = ws(q + 1, end);
+        if (q >= end || *q != '"') continue;
+        const char *e = ++q;
+        while (e < end && *e != '"') e += *e == '\\' ? 2 : 1;
+        if (e > q && e < end) add_video(s, base, q, (size_t)(e - q), WV_FILE, NULL);     /* (no ending: the player looks what comes) */
+    }
+    if (s->n == before) web_scan(json, len, base, s);
+    return s->n > before;
+}
+int web_csrf(const char *html, size_t len, char *out, size_t cap)
+{
+    const char *end = html + len;
+    for (const char *p = html; (p = ci_find(p, end, "<meta")); p += 5) {
+        const char *te = memchr(p, '>', (size_t)(end - p));
+        char nm[32];
+        if (!te) break;
+        if (tag_attr(p + 5, te, "name", nm, sizeof nm) && !strcasecmp(nm, "csrf-token") && tag_attr(p + 5, te, "content", out, cap) && out[0]) {
+            for (const char *c = out; *c; c++) if ((unsigned char)*c <= ' ') return 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int web_hints(const char *html, size_t len, char *out, size_t cap)
 {
     static const char *const KEYS[] = { "m3u8", "video_url", "videourl", "video_id", "videoid", "playlist", "player.", "player(", "/ajax", "fetch(", "$.post", "$.get", "$.ajax", "xmlhttprequest", "/api/", ".mp4", "embed" };

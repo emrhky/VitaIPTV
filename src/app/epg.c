@@ -126,7 +126,7 @@ static void poster_host_note(const char *url)
         if (!seen[k][0]) {
             memcpy(seen[k], h, n);
             seen[k][n] = 0;
-            plog("poster: pictures from %s (%s)", seen[k], !strncmp(url, "https:", 6) ? "https" : "http");
+            plog("poster: pictures from %s (%s)", strstr(seen[k], "tmdb.org") ? seen[k] : "another server", !strncmp(url, "https:", 6) ? "https" : "http");
             return;
         }
         if (strlen(seen[k]) == n && !strncmp(seen[k], h, n)) return;
@@ -287,8 +287,8 @@ static void run_qjob(QJob *j)
         memset(&j->m, 0, sizeof j->m);
     } else j->m = m;
     static int logged;
-    if (!j->ok && !j->cancelled && logged++ < 8) plog("%s: HTTP %d%s%s (%.60s)", j->kind == QJ_POSTER ? "picture" : j->kind == QJ_VODINFO ? "film info" : j->kind == QJ_XT_TABLE ? "guide" : "job",
-                                     st, r < 0 ? ", " : "", r < 0 ? e : "", j->url);   /* (1.5.1: what it was for) */
+    if (!j->ok && !j->cancelled && logged++ < 8) plog("%s: HTTP %d%s%s", j->kind == QJ_POSTER ? "picture" : j->kind == QJ_VODINFO ? "film info" : j->kind == QJ_XT_TABLE ? "guide" : "job",
+                                     st, r < 0 ? ", " : "", r < 0 ? e : "");   /* (1.5.1: what it was for; 1.2.18: not its address: the account's name was in it) */
 }
 
 static int xmltv_data(void *ctx, const uint8_t *d, size_t n)

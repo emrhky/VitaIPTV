@@ -738,6 +738,37 @@ static void web_subs_load(const WebScan *sc, const char *url, const char *page, 
     }
     if (web_nsubs) snprintf(web_subs_for, sizeof web_subs_for, "%s", url);
 }
+static int web_has_video(const WebScan *sc) { return sc->n > 0; }   /* (1.2.13: DASH plays too) */
+/* 1.2.18: the page's scripts would ask its site for the video's address: asked here as they do, without running them */
+static void web_ask_page(WebScan *sc, const char *html, size_t len, const char *base, FILE *rf)
+{
+    WebAsk *q = calloc(3, sizeof *q);
+    char tok[300], h[700], home[IPTV_URL_MAX];
+    int n = q ? web_asks(html, len, base, q, 3) : 0;
+    web_home(base, home, sizeof home);
+    size_t hl = strlen(home);
+    if (hl && home[hl - 1] == '/') home[hl - 1] = 0;
+    for (int k = 0; k < n && !net_cancel && !web_has_video(sc); k++) {
+        Mem m = {0};
+        char e[160] = "";
+        int token = web_csrf(html, len, tok, sizeof tok);
+        snprintf(h, sizeof h, "X-Requested-With: XMLHttpRequest\r\nAccept: application/json, text/javascript, */*; q=0.01\r\n%s%s%s%s%.200s%s",
+                 token ? "X-CSRF-TOKEN: " : "", token ? tok : "", token ? "\r\n" : "", q[k].post ? "Origin: " : "", q[k].post ? home : "", q[k].post ? "\r\n" : "");
+        if (q[k].post) snprintf(h + strlen(h), sizeof h - strlen(h), "Content-Type: application/x-www-form-urlencoded; charset=UTF-8\r\n");
+        set_stage("Reading the page...");
+        http_referer = base;
+        http_body = q[k].post ? q[k].body : NULL;
+        http_hdrs = h;
+        int r = http_get(q[k].url, NULL, NULL, &m, e, sizeof e);
+        http_hdrs = http_body = http_referer = NULL;
+        int ok = r == 0 && web_ask_answer(sc, m.buf, m.len, base, q[k].field);
+        plog("web: the page's own question for its video: %s, %s", r ? e : "answered", ok ? "a video" : "no video");
+        if (rf) fprintf(rf, "the page asks for its video: %s %s %s: %s, %u bytes, %s\n", q[k].post ? "POST" : "GET", q[k].url, q[k].body, r ? e : "ok", (unsigned)m.len, ok ? "a video" : "no video");
+        if (rf && r == 0 && !ok) fprintf(rf, "  answer: %.*s\n", (int)(m.len > 300 ? 300 : m.len), m.buf);
+        free(m.buf);
+    }
+    free(q);
+}
 typedef struct {                                             /* 1.2.8: the page as its scripts left it */
     char *html;
     size_t len;
@@ -808,7 +839,6 @@ static int web_run_js(WebScan *sc, const char *html, size_t len, const char *url
     js_web_free(res);
     return ret;
 }
-static int web_has_video(const WebScan *sc) { return sc->n > 0; }   /* (1.2.13: DASH plays too) */
 
 /* ---- 1.2.8: the page's links and the site's search ---- */
 static char web_title[IPTV_NAME_MAX];       /* 1.2.14: the title of the page the address led to (its name among the last ones) */
@@ -1491,6 +1521,7 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         held = pics >= 6 && (home || (pics >= 12 && !sc->js_player && !web_item_page(m.buf, m.len)));
         if (rf) fprintf(rf, "%d pictured links as it is%s\n", pics, held ? ": listed without its scripts" : "");
     }
+    if (rc == 0 && !direct && !held && !robot && !web_has_video(sc)) web_ask_page(sc, m.buf, m.len, base, rf);   /* 1.2.18 */
     /* the pages shown inside it (1.2.4y: and those inside them: two steps), each asked as a browser does, with
      * the page it is in as its Referer (embedded players answered 403 without it) */
     /* 1.2.7: first all of them as they are; when there is no video and the user allows it, the page's scripts run, then
@@ -1641,9 +1672,9 @@ static int web_page_videos(const Source *s, const char *pu, const char *from_pag
         else if (js_runs && !sc->n && !all_bits) {           /* 1.2.7: its scripts ran, and nothing */
             snprintf(err, errsz, "%s", js_drm ? "The video is encrypted (DRM): the Vita cannot play it" :
                      js_blob ? "The page makes its playlist inside itself: the Vita cannot play it" :
-                     js_robot ? "No video came: the page has a robot test, which the Vita does not answer" :
-                     !strcmp(js_ended, "memory") ? "The page's scripts need more memory than there is" :
+                     !strcmp(js_ended, "memory") ? "The page's scripts need more memory than there is" :   /* (1.2.18: these two first: a login box's robot test was named) */
                      !strcmp(js_ended, "time") ? "The page's scripts took too long (webcheck.txt says more)" :
+                     js_robot ? "No video came: the page has a robot test, which the Vita does not answer" :
                      "The page's scripts ran, but no video came out (webcheck.txt says more)");
         } else {
             const char *w = dash_why[0] ? dash_why : web_reason(sc, rc == 0 ? "" : herr, all_bits);

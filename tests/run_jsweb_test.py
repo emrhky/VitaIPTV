@@ -259,6 +259,9 @@ class PT(BaseHTTPRequestHandler):                            # a PeerTube site
         elif p == "/lazy/5-fr.vtt": self.out("WEBVTT\n\n00:00.000 --> 00:02.000\nBonjour\n")
         elif p.startswith("/api/"): self.out("{}", 404)
         else: self.out(PT_HEAD)
+ASK = """<title>Dizi 5</title><meta name="csrf-token" content="tok9"><script src=/app.js></script><script>$(function() { var ad = '/vmap?video_id=' + 5; $.post(window.EV + "/events", { a: 1 });
+  setTimeout(function() { $.post('/ajax/stream', { video_id: 134589 }, function(streamResponse) { if (streamResponse.code !== 200) return;
+  ADMPlayer.init({ playerId: 'x', poster: streamResponse.image_url, source: streamResponse.video_url, controls: true }); }); }, 100); });</script>"""
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -321,6 +324,10 @@ class H(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         LOG.append(("POST", self.path, body, dict(self.headers)))
         h = self.headers
+        if self.path.startswith("/ajax/"):                   # 1.2.18: as jQuery asks
+            ok = self.path == "/ajax/stream" and body == "video_id=134589" and h.get("X-CSRF-TOKEN") == "tok9" and h.get("X-Requested-With") == "XMLHttpRequest" and "s=1" in (h.get("Cookie") or "") \
+                 and h.get("Content-Type", "").startswith("application/x-www-form-urlencoded") and h.get("Referer", "").endswith("/ask/") and h.get("Origin", "") == f"http://{h['Host']}"
+            return self.out(json.dumps({"code": 200, "image_url": "/p/1.jpg", "video_url": "/live/x.m3u8"}) if ok else '{"code":403}')
         ok = body == '{"id":7}' and h.get("X-Key") == "k" and "s=1" in (h.get("Cookie") or "") and h.get("Origin", "").startswith("http://127.0.0.1") and h.get("Referer", "").endswith("/player") \
              and h.get("Content-Type") == "application/json"
         self.out(json.dumps({"hls": "/live/x.m3u8"}) if ok else "{}", 200 if ok else 403)
@@ -336,6 +343,7 @@ class H(BaseHTTPRequestHandler):
         elif p == "/player": self.out("<video id=v></video><script>fetch('/api',{method:'POST',headers:{'X-Key':'k','Content-Type':'application/json'},body:JSON.stringify({id:7})}).then(r=>r.json()).then(j=>{v.src=j.hls})</script>")
         elif p == "/live/x.m3u8": self.out("#EXTM3U\n#EXTINF:6,\ns.ts\n#EXT-X-ENDLIST\n")
         elif p == "/plain": self.out("<title>P</title><video src=/a.mp4></video><script src=/app.js></script>")
+        elif p in ("/ask/", "/askno/"): self.out(ASK.replace("/ajax/stream", "/ajax/no") if "no" in p else ASK, hd=[("Set-Cookie", "s=1; Path=/")])   # 1.2.18
         elif p == "/" or p.startswith(("/s/", "/none", "/hls10", "/gen", "/sp/", "/sj/", "/yt/", "/pre/", "/busy", "/rob", "/endless", "/feed", "/prov", "/head", "/slow", "/lists", "/os", "/spa", "/big", "/both", "/watch/")): self.site(p)
         elif p == "/empty": self.out("<title>E</title>" + "<script>1</script>" * 5)
         else: self.out("no", 404)
@@ -354,6 +362,11 @@ c, o, a = lw("/plain", "1")
 check("load_web: a video written in the page: no scripts run", c == 0 and "/a.mp4" in o and [x[1] for x in LOG] == ["/plain"], a)
 c, o, a = lw("/empty", "1")
 check("load_web: scripts without a video", c == 0 and "scripts ran, but no video" in o, a)
+for js in "01":
+    c, o, a = lw("/ask/", js)
+    check("load_web: the page's own question for its video is asked without its scripts", c == 0 and "RESULT 0" in o and f"ITEM Dizi 5 | {B}/live/x.m3u8|" in o and [x[:2] for x in LOG] == [("GET", "/ask/"), ("POST", "/ajax/stream"), ("GET", "/live/x.m3u8")], a)
+c, o, a = lw("/askno/", "0")
+check("load_web: ... and the answer without a video is in webcheck.txt", c == 0 and "RESULT -1" in o and 'answer: {"code":403}' in a, a)
 # ---- 1.2.8: a page's links, the site's search, O ----
 def site(*a, js="0", tmpl="-", path="/s/"):
     LOG.clear()

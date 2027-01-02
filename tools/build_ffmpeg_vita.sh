@@ -20,6 +20,8 @@ OUT="$ROOT/third_party/ffmpeg-vita"
 WORK="$ROOT/build-ffmpeg"
 mkdir -p "$WORK"
 cd "$WORK"
+SUM="$(cat "$ROOT"/tools/ffmpeg-$VER-vita-*.patch | cksum)"     # a folder with older patches in it is made anew
+[ -d "ffmpeg-$VER" ] && [ "$(cat "ffmpeg-$VER/.vita-sum" 2>/dev/null)" != "$SUM" ] && rm -rf "ffmpeg-$VER"
 if [ ! -d "ffmpeg-$VER" ]; then
     [ -f "ffmpeg-$VER.tar.xz" ] || curl -fL -o "ffmpeg-$VER.tar.xz" "https://ffmpeg.org/releases/ffmpeg-$VER.tar.xz"
     tar xf "ffmpeg-$VER.tar.xz"
@@ -28,13 +30,15 @@ cd "ffmpeg-$VER"
 # 1.2.15: without the tables for sound transforms of sizes no decoder here uses: they took 16 MB of the app's memory (the
 # sound is the same). main.c's heap counts on it (CMake looks and gives it less when they are there)
 # 1.2.16: hevc: H.265 on the ARM, 1080p built in half size (the Vita's screen has 960x544 pixels)
-for p in tx hevc; do
+# ac3: the transform of AC-3, E-AC-3, AAC and Vorbis with NEON (FFmpeg has none for 32 bit ARM)
+for p in tx hevc ac3; do
     if [ ! -f ".vita-$p" ]; then
         command -v patch >/dev/null || { echo "\"patch\" is needed (apt install patch)"; exit 1; }
         patch -p1 < "$ROOT/tools/ffmpeg-$VER-vita-$p.patch"
         touch ".vita-$p"
     fi
 done
+echo "$SUM" > .vita-sum
 
 # GCC 14 and later (VitaSDK since 2025) turn some old warnings into errors; FFmpeg 7.1 has a few of them
 # (libavutil/opt.c: enum pointers passed as int pointers, in functions this app does not call)

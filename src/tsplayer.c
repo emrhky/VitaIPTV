@@ -421,6 +421,8 @@ struct Tsp {                            /* (1.3.1: named, declared above) */
     int hdr_no_restr;                   /* the SPS has no bitstream_restriction (the second try adds it) */
     int64_t late_sum_us;
     volatile uint32_t ui_calls;         /* tsp_frame calls (UI frame rate) */
+    volatile uint32_t ui_drawn;         /* ... of them drawn (tsp_frame_new leaves the others out) */
+    int fresh;                          /* UI thread only: tsp_frame_new has put a picture on turn, tsp_frame gives it */
     int64_t shown_pts;
     uint8_t *asil;                      /* silence for audio pauses */
     MpaDec *mpa;                        /* MPEG audio (MP2/MP3) in software */
@@ -520,6 +522,7 @@ static void vset_error(Tsp *t, int kind, const char *fmt, va_list ap)
     plog("tsp: ERROR: %s", t->st.msg);
 }
 
+static const char *url_path_for_log(const char *url, char *buf, size_t cap);
 static void set_error(Tsp *t, const char *fmt, ...)
 {
     va_list ap;
@@ -538,7 +541,8 @@ static void set_error_kind(Tsp *t, int kind, const char *fmt, ...)
     if (kind == TSP_ERRK_NET && t->hdr_ref[0] && !strncmp(fmt, "Server answered HTTP", 20)) {   /* 1.2.16: a web page's video: which address (without its query: keys) */
         const char *h = strstr(t->url, "://");
         size_t n = strcspn(t->url, "?#"), q = strlen(t->url) - n;
-        plog("tsp: the address refused: %.*s%s (%u characters of query%s)", (int)(n > 200 ? 200 : n), t->url, n > 200 ? "..." : "", (unsigned)q,
+        char lp[96];                                         /* (1.2.18: its last name only; webcheck.txt has a page's whole address) */
+        plog("tsp: the address refused: %s (%u characters before its query, %u in it%s)", url_path_for_log(t->url, lp, sizeof lp), (unsigned)n, (unsigned)q,
              h && strpbrk(h, " \"<>{}$") ? "; it has blanks or brackets" : "");
     }
 }
@@ -2448,17 +2452,17 @@ static void hevc_video_packet(Tsp *t, Pkt *p)
     if (s.repeats != t->hevc_said) { t->hevc_said = s.repeats; plog("tsp: H.265: %s", s.repeats ? "every second picture repeats the one before: not decoded" : "no repeats any more: every picture decoded"); }
     t->st.skipped = s.left_late + s.tailed + s.jumped;
     if (s.hdr != t->st.v_hdr) { t->st.v_hdr = s.hdr; plog("tsp: H.265: HDR (%s): the colours are not converted", s.hdr == 1 ? "PQ" : "HLG"); }
-    {   /* 1.2.17: it keeps up, or the user is told why not: a tenth of the pictures left out in 15 s (not the first ones: the start) */
+    {   /* 1.2.17: it keeps up, or the user is told why not: one of 16 pictures left out in 15 s (not the first ones: the start) */
         uint64_t n = now_us();
         if (!t->hevc_win_us || n - t->hevc_win_us > 15000000ULL) {
-            uint32_t units = s.units - t->hevc_win_units, left = (uint32_t)t->st.skipped - t->hevc_win_left;
-            if (t->hevc_win_us && units > 100 && left > units / 10 && !t->st.hevc_slow) {
+            uint32_t units = s.units - t->hevc_win_units, lost = (uint32_t)t->st.skipped + t->st.dropped, left = lost - t->hevc_win_left;   /* (1.2.18: also those that came too late for the screen) */
+            if (t->hevc_win_us && units > 100 && left > units / 16 && !t->st.hevc_slow) {
                 t->st.hevc_slow = !s.repeats && s.fps > 40 ? 1 : t->hevc_core3 ? 3 : 2;
                 plog("tsp: H.265: %u of %u pictures left out in 15 s: too much for this Vita's %d cores", left, units, t->hevc_core3 ? 4 : 3);
             }
             t->hevc_win_us = n;
             t->hevc_win_units = s.units;
-            t->hevc_win_left = (uint32_t)t->st.skipped;
+            t->hevc_win_left = lost;
         }
     }
     t->st.errors = s.errors;
@@ -4153,15 +4157,15 @@ static void stats_tick(Tsp *t)
     if (brief) t->stats_quiet = 0;
     power_line(t, now);
     t->log_bad = bad;
-    uint32_t ui = t->ui_calls;
-    t->ui_calls = 0;
+    uint32_t ui = t->ui_calls, drawn = t->ui_drawn;
+    t->ui_calls = t->ui_drawn = 0;
     unsigned ms = (unsigned)(dt / 1000);
     if (brief) plog("tsp: stats %u KB, decoded %u, shown %u, dropped %u, late %u, damaged %u, errors %u, skipped %u, frame %u us, "
-         "video %+d ms vs audio%s, out of order %u, screen %u fps",
+         "video %+d ms vs audio%s, out of order %u, screen %u fps, drawn %u",
          (unsigned)(t->st.bytes / 1024), t->st.decoded, t->st.shown, t->st.dropped, t->st.late, t->st.damaged,
          t->st.errors, (unsigned)t->st.skipped, (unsigned)t->frame_us, -t->st.av_late_ms,
          g_audio_delay ? " heard (the picture waits for the sound delay)" : "", (unsigned)t->out_of_order,
-         (unsigned)((ui * 1000u + ms / 2) / ms));
+         (unsigned)((ui * 1000u + ms / 2) / ms), (unsigned)((drawn * 1000u + ms / 2) / ms));
 
     /* Second line: rates, queue depth, free memory and how the HTTP reads fill (for tuning READ_SIZE). */
     uint32_t bytes = t->st.bytes, decoded = t->st.decoded;
@@ -4254,7 +4258,7 @@ static void stats_tick(Tsp *t)
             if (dr && detail) plog("tsp: HD decoder had %u more pictures ready (taken out at once)", (unsigned)dr);
         }
     }
-    cpu_line(t, now, detail);
+    cpu_line(t, now, detail || brief);                      /* (also once a minute while all is well) */
     if (t->reader_done) return;                             /* (called by the video thread now: no reads to tune) */
     if (t->vod_file) return;                                 /* 1.3.1: a file is read in CHUNK pieces (no network) */
 
@@ -4804,10 +4808,9 @@ static const char *url_path_for_log(const char *url, char *buf, size_t cap)
     const char *p = strstr(url, "://");
     p = p ? p + 3 : url;
     p += strcspn(p, "/");
-    size_t n = strcspn(p, "?#");
-    if (n >= cap) n = cap - 1;
-    memcpy(buf, p, n);
-    buf[n] = 0;
+    size_t n = strcspn(p, "?#"), last = n;
+    while (last > 0 && p[last - 1] != '/') last--;           /* 1.2.18: the last name only ("/live/user/password/5.m3u8": an account's address) */
+    snprintf(buf, cap, "%s%.*s", last > 1 ? ".../" : "/", (int)(n - last), p + last);
     return buf;
 }
 
@@ -6740,7 +6743,7 @@ int tsp_picture_tone(int *black_pm, int *dark_pm, int *bright_pm, uint64_t *brig
     return r;
 }
 
-vita2d_texture *tsp_frame(int *w, int *h)
+static vita2d_texture *frame_turn(int *w, int *h)
 {
     Tsp *t = g_tsp;
     if (t) t->ui_ticks++;
@@ -6858,6 +6861,33 @@ vita2d_texture *tsp_frame(int *w, int *h)
     *w = t->vw;
     *h = t->vh;
     return &t->slots[sh].tex;
+}
+
+/* (ui_ticks, which wait_ui_release counts, goes on once a screen frame, as before: in tsp_frame_new, or here without it) */
+vita2d_texture *tsp_frame(int *w, int *h)
+{
+    Tsp *t = g_tsp;
+    if (t) t->ui_drawn++;
+    if (t && t->fresh) {
+        t->fresh = 0;
+        if (!t->ready || t->shown < 0) return NULL;
+        *w = t->vw;
+        *h = t->vh;
+        return &t->slots[t->shown].tex;
+    }
+    return frame_turn(w, h);
+}
+
+int tsp_frame_new(void)
+{
+    Tsp *t = g_tsp;
+    int w, h;
+    if (!t) return 1;
+    uint32_t before = t->st.shown;
+    vita2d_texture *x = frame_turn(&w, &h);
+    if (x && t->st.shown == before) return 0;
+    t->fresh = 1;
+    return 1;
 }
 
 const TspStatus *tsp_status(void) { return g_tsp ? &g_tsp->st : NULL; }

@@ -40,6 +40,14 @@ for f, n in (("a1080.ts", 240), ("a720.ts", 190), ("a1080.mkv", 240), ("a1080.mp
 rc, s, l, e, m, o = play("a50.ts", 12)
 check(rc == 0 and s >= 250 and e == 0 and "left out" in o, f"50 pictures a second that are 25: {s} shown")
 rc, s, l, e, m, o = play("a10.ts", 8); check(rc == 0 and s >= 150 and e == 0 and not m, f"10 bits: {s} pictures shown {m}")
+rc, s, l, e, m, o = play("a1080.ts", 11, "still"); d = [int(x) for x in re.findall(r"still: (\d+) screen frames, (\d+) drawn, (\d+) pictures, (\d+) the same twice", o)[-1]] if "still:" in o else [0] * 4
+check(rc == 0 and d[1] <= d[2] + 40 and d[1] < d[0] * 6 // 10 and d[3] <= 40 and d[2] >= 216, f"drawn only when something changed: {d[1]} of {d[0]} screen frames, {d[2]} pictures")   # 1.2.18
+rc, s, l, e, m, o = play("a50.ts", 1, "stillstops"); check(rc == 0 and "20 stops done" in o, "the same, started and stopped 20 times")
+enc("r50", "1280x720", 50, 24)                             # 1.2.18: real 50 and a decoder that makes 40: the log and the screen say why pictures are missing
+r = subprocess.run(f"VERBOSE=1 {T}/play {T}/r50.ts 21 slow40", shell=True, capture_output=True, text=True, errors="replace", timeout=120)
+check("too much for this Vita's" in r.stdout, "50 pictures a second and a decoder that makes 40: said")
+r = subprocess.run(f"VERBOSE=1 {T}/play {T}/a1080.ts 13", shell=True, capture_output=True, text=True, errors="replace", timeout=120)
+check("too much for this Vita's" not in r.stdout and re.search(r"screen \d+ fps, drawn \d+", r.stdout), "one that keeps up: nothing said")
 enc("a422", "1280x720", 25, 4, "yuv422p10le"); rc, s, l, e, m, o = play("a422.ts", 4); check(s == 0 and "colour format" in m, "4:2:2: " + m)
 rc, s, l, e, m, o = play("a1080.ts", 4, "off"); check(s == 0 and "Settings" in m, "switched off: " + m)
 rc, s, l, e, m, o = play("a1080.ts", 1, "stops"); check(rc == 0 and "20 stops done" in o, "started and stopped 20 times")

@@ -40,7 +40,6 @@
 #include <psp2/system_param.h>
 #include <psp2/power.h>
 #include <psp2/display.h>
-#include <psp2/appmgr.h>
 #include "lang.h"
 #include "fav.h"
 #include "mylist.h"
@@ -510,12 +509,7 @@ again:
     rc = 0;
 
 done:
-    if (rc != 0) {                                        /* host only: the log may be shared */
-        char host[96]; const char *h = strstr(url, "://"); h = h ? h + 3 : url;
-        size_t k = strcspn(h, "/?#"); if (k >= sizeof host) k = sizeof host - 1;
-        memcpy(host, h, k); host[k] = 0;
-        plog("http: GET %.5s//%s failed: %s", url, host, err);
-    }
+    if (rc != 0) plog("http: GET %.5s failed: %s", url, err);   /* (1.2.18: without the server's name: the log may be shared) */
     net_req = -1;
     if (req >= 0)  sceHttpDeleteRequest(req);
     if (conn >= 0) sceHttpDeleteConnection(conn);
@@ -544,8 +538,6 @@ static int read_file(const char *path, Mem *m)
 #include "app/lists.c"
 
 #include "app/saved.c"
-/* 1.2.17: the folders the Vita keeps closed */
-#include "app/access.c"
 
 #include "app/loading.c"
 
@@ -584,6 +576,25 @@ static void player_keep_going(void)
 {
     if (state != ST_PLAYING) return;
     if (play_mode == 2) { int w, h; tsp_frame(&w, &h); }
+}
+
+/* Nothing to draw in this screen frame: the picture alone is on the screen, no new one is on turn, nobody touches anything. All else (notes,
+ * the time line, the next episode) is looked at with the next picture, at the latest after 100 ms. Before: the same picture drawn 60 times a
+ * second, 20-30% of a core. p: the buttons of this frame. */
+static int screen_still(unsigned p)
+{
+    unsigned now = now_ms();
+    int touched = 0;
+    if (settings.touch && !is_vita_tv()) {
+        SceTouchData td;
+        touched = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &td, 1) >= 0 && td.reportNum > 0;
+    }
+    if (p || prev_btn || lstick_ud || abs(stick_x) > 40 || touched) input_ms = now;
+    if (!plain_on || state != ST_PLAYING || play_mode != 2 || ime_active || now - input_ms < 1000 || now - plain_ms > 100) return 0;
+    vita2d_wait_rendering_done();                            /* (as frame_begin: then the player may let go of the picture before) */
+    if (tsp_frame_new()) return 0;
+    sceDisplayWaitVblankStart();
+    return 1;
 }
 
 /* ---- start-up -------------------------------------------------------------- */
@@ -779,9 +790,7 @@ static void power_poll(void)
 int main(void)
 {
     sceIoMkdir(DATA_DIR, 0777);                              /* 1.5.1: the log first (some lines of the start went to */
-    int relaunched = acc_marked();                           /* 1.2.17: full.bin in this run's place: the log goes on */
-    if (!relaunched) player_log_reset();                     /*  the previous run's log) */
-    else player_log_open();
+    player_log_reset();                                      /*  the previous run's log) */
     plog("version %s, built %s", APP_VERSION, APP_BUILD);
     SceAppUtilInitParam aup;
     SceAppUtilBootParam abp;
@@ -790,7 +799,6 @@ int main(void)
     sceAppUtilInit(&aup, &abp);
     sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_LANG, &system_lang);
     load_settings();
-    acc_start(relaunched);                                   /* 1.2.17 */
     touch_apply();                                           /* 1.2.3 */
     tsp_set_hevc(settings.hevc);                             /* 1.2.16 */
     tsp_set_adj_file(DATA_DIR "/hd_adjust.txt");             /* 1.2.4j */
@@ -911,17 +919,9 @@ int main(void)
             test_server();
             p = 0;
         }
-        {   /* 1.2.17: H.265: a frame only when there is something new on the screen (draw_tsp_screen decides) */
-            const TspStatus *ls = state == ST_PLAYING && play_mode == 2 && !p ? tsp_status() : NULL;
-            frame_lazy = ls && ls->hevc_on && ls->state == TSP_PLAYING && form_kind == FORM_NONE && !menu_open && !section_menu && !rob_menu && !quit_ask && !src_ask && !res_menu &&
-                         !guide_open && !cg_open && !info_ovl && !show_info && !ime_active && !job_active && !job_pending && !black_mode && now_ms() >= osd_until_us &&
-                         !(notice[0] && (int)(now_ms() - notice_until) < 0);
-            if (!frame_lazy) { frame_begin(); lazy_last.plain = 0; }
-            else {
-                vita2d_wait_rendering_done();                /* (the picture drawn last may be given back to the decoder now) */
-                snd_auto_poll();
-            }
-        }
+        if (screen_still(p)) continue;                       /* 1.2.18: H.265: nothing new on the screen */
+        plain_on = 0;
+        frame_begin();
         guide_tick(state == ST_PLAYING);                     /* 0.8.0: background answers (before anything is drawn) */
         dl_poll();                                           /* 1.3: downloads */
         power_poll();                                        /* 1.5.1: back from sleep */
@@ -955,7 +955,6 @@ int main(void)
             p = 0;
         }
 
-        if (state != ST_PLAYING || play_mode != 2 || black_mode || job_active || res_menu || cg_open || guide_open || form_kind != FORM_NONE) frame_need();   /* 1.2.17 */
         if (black_mode) {                                    /* 1.5: black while it downloads (the first Vita's OLED: less power) */
             if (p) { black_mode = 0; p = 0; plog("dl: black screen off"); }
             else {
@@ -2114,23 +2113,19 @@ int main(void)
                     film_note_until = now_ms() + 6000;
                     osd = 1;
                 } else if (!fs || !fs->hevc_slow) hevc_note_done = 0;
-                if (play_mode == 1) { frame_need(); draw_probe_screen(); }
-                else draw_tsp_screen(osd);
+                if (play_mode == 1) draw_probe_screen();
+                else { draw_tsp_screen(osd); plain_on = plain_drawn; plain_ms = now_ms(); }
             }
         }
 
         (void)frames_after_fail;                             /* (1.5.1: no longer logged) */
-        if (frame_lazy) {                                    /* 1.2.17: nothing new: the last frame stays */
-            frame_lazy = 0;
-            sceDisplayWaitVblankStart();
-        } else {
-            draw_notice();                                   /* 1.4.1 */
-            vita2d_end_drawing();
-            if (ime_active) vita2d_common_dialog_update();
-            vita2d_swap_buffers();
-        }
+        draw_notice();                                       /* 1.4.1 */
+        if (notice[0] && (int)(now_ms() - notice_until) < 0) plain_on = 0;
+        vita2d_end_drawing();
+        if (ime_active) vita2d_common_dialog_update();
+        vita2d_swap_buffers();
         ime_poll();
-        if (quit || acc_restart) break;
+        if (quit) break;
     }
 
     stop_all();
@@ -2146,7 +2141,6 @@ int main(void)
     sceHttpTerm();
     sceNetCtlTerm();
     sceNetTerm();
-    if (acc_restart) acc_exec(acc_restart == 2);             /* 1.2.17: "All folders" was changed */
     plog_flush();
     sceKernelExitProcess(0);
     return 0;

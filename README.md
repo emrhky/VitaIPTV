@@ -229,10 +229,8 @@ With headers     | stream | https://cdn.example.com/live.flv | https://example.c
   folder, the Video app's folder, `ux0:`, `uma0:`, `imc0:`...). MKV, MP4, TS, AVI, FLV, MPG / VOB and Video CD (`.dat`, the `MPEGAV` folder of a copied VCD) files play as films (pause,
   jumps, *Continue from*, audio tracks, subtitles inside MKV / MP4), also from M3U lists (`ux0:...` lines).
   *All videos* looks for every video on the memory cards by itself; the camera's and the music's folders have rows of their own.
-  **Select** > *Show the system's folders too* lists the folders that are left out otherwise.
-- **All folders (Settings, off):** the Vita keeps some folders closed to apps. With *Enable Unsafe Homebrew* on in the HENkaku
-  settings, this opens them too; the app starts again when it is changed. If the Vita does not allow it, the app turns the
-  setting off again by itself. Nothing can be deleted in the system's folders.
+  **Select** > *Show the system's folders too* lists the folders that are left out otherwise
+  (nothing can be deleted in them). A folder the Vita keeps closed to apps says so: `ux0:data` is always open, put the video there.
 - **Subtitle files (.srt):** a file beside the film with the same name (`Film.srt`, `Film.tr.srt`,
   `Film.eng.srt`) is offered in **Select** > *Subtitles* as "SRT" (UTF-8 or Turkish Windows-1254; the language from
   the name or the text). A download takes the `.srt` the server has beside the film, if there is one.

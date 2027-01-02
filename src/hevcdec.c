@@ -1,4 +1,4 @@
-/* H.265 on the ARM (see hevcdec.h). Rules and numbers: VNZBench, h265yari 1.1 to 1.4. */
+/* H.265 on the ARM (see hevcdec.h). Rules and numbers: VNZBench, h265yari 1.1 to 1.5. */
 #include "hevcdec.h"
 #include "repeat.h"
 #include <stdio.h>

@@ -483,6 +483,32 @@ static void apis(void)
         s = *scan("<video src=\"/a/C++ 'Son' Bolum.mp4\"></video>", "https://site.t/a/");
         assert(s.n == 1);
     }
+    {   /* 1.2.18: the page's own question for its video's address */
+        static WebAsk q[3];
+#define ASKS(h) web_asks(h, strlen(h), "https://site.t/a/b", q, 3)
+        const char *A = "<script>$.post('/ajax/stream', { video_id: 134589, 't x': \"a&b\" }, function(r) { if (r.code !== 200) return; player.init({ source: r.video_url }); });</script>";
+        assert(ASKS(A) == 1 && q[0].post && !strcmp(q[0].url, "https://site.t/ajax/stream") && !strcmp(q[0].body, "video_id=134589&t%20x=a%26b") && !strcmp(q[0].field, "video_url"));
+        assert(ASKS("<script>var id = 7; $.get('/api/' + id + '/x', {a: id}, (d) => { videojs('v').src({src: d.data.hlsUrl}) })</script>") == 1 && !q[0].post && !strcmp(q[0].url, "https://site.t/api/7/x?a=7") && !strcmp(q[0].field, "hlsUrl"));
+        assert(ASKS("<script>$.ajax({ type: 'POST', url: '/s', data: {i: 1}, success: function(z) { jwplayer('x').setup({file: z.url}) } });</script>") == 1 && q[0].post && !strcmp(q[0].body, "i=1") && !strcmp(q[0].field, "url"));
+        assert(ASKS("<script>$.getJSON('/v.json').done(function(z) { jwplayer('x').setup({file: z.link}) });</script>") == 1 && !strcmp(q[0].url, "https://site.t/v.json"));
+        /* not: another site, a value that is not in the page, an answer no player gets, things done for other ends, a picture */
+        assert(ASKS("<script>$.post('https://other.t/s', {}, function(r) { player.src(r.video_url) })</script>") == 0);
+        assert(ASKS("<script>$.post('/s', {a: key()}, function(r) { player.src(r.video_url) })</script>") == 0);
+        assert(ASKS("<script>$.post('/s', {a: b}, function(r) { player.src(r.video_url) })</script>") == 0);
+        assert(ASKS("<script>$.post('/like', {a: 1}, function(r) { player.pause(); alert(r.message) })</script>") == 0);
+        assert(ASKS("<script>$.post('/s', {a: 1}, function(r) { player.poster({src: r.image_url}) })</script>") == 0);
+        assert(ASKS("<script>$.post('/s', $('#f').serialize(), function(r) { player.src(r.video_url) })</script>") == 0);
+        for (size_t k = 0; k <= strlen(A); k++) { char *z = malloc(k + 1); memcpy(z, A, k); web_asks(z, k, "https://site.t/", q, 3); free(z); }
+        s = *scan("", "https://site.t/");
+        const char *J = "{\"code\":200,\"video_url\":\"https:\\/\\/v.t\\/x\\/list.m3u8?st=1\\u0026e=2\"}";
+        assert(web_ask_answer(&s, J, strlen(J), "https://site.t/", "video_url") && s.n == 1 && s.v[0].kind == WV_HLS && !strcmp(s.v[0].url, "https://v.t/x/list.m3u8?st=1&e=2"));
+        for (size_t k = 0; k <= strlen(J); k++) { char *z = malloc(k + 1); memcpy(z, J, k); s.n = 0; web_ask_answer(&s, z, k, "https://site.t/", "video_url"); free(z); }
+        s = *scan("", "https://site.t/");
+        assert(!web_ask_answer(&s, "{\"code\":403,\"video_url\":null}", 29, "https://site.t/", "video_url") && s.n == 0);
+        char tk[40];
+        const char *C = "<meta charset=x><meta name=\"csrf-token\" content=\"abc\">";
+        assert(web_csrf(C, strlen(C), tk, sizeof tk) && !strcmp(tk, "abc") && !web_csrf("<meta name=x>", 13, tk, sizeof tk));
+    }
     /* 1.2.16: blanks and other letters in a quoted address: the whole one, and no second one made of its end */
     s = *scan("<script>var p={source:'https://v.t/a/31. Bolum (son)/x.m3u8?t=1'};</script>", "https://site.t/p/");
     assert(s.n == 1 && !strcmp(s.v[0].url, "https://v.t/a/31. Bolum (son)/x.m3u8?t=1"));

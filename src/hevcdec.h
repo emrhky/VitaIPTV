@@ -4,7 +4,7 @@
  * real channels (1 January 2027: 1080p channels of 3 to 5 Mbit/s on the three ordinary cores, no plugin).
  *
  *  - 1080p is built in half size (960x540: the Vita's screen), up to 720p in its own size. 4:2:0 only, 8 or 10 bits.
- *  - 10 bits come out as 8 bit pictures, nearly as fast as an 8 bit stream (1.30 against 1.40 times what 1080p25 needs).
+ *  - 10 bits come out as 8 bit pictures, nearly as fast as an 8 bit stream (1.40 against 1.55 times what 1080p25 needs).
  *    HDR is not converted: such pictures look pale.
  *  - 50 pictures a second that are 25 sent twice: the repeats are recognised (repeat.c) and not decoded.
  *  - behind: what nothing refers to is left out; where there is no such picture, the last ones before a keyframe; far behind: on with a

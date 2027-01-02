@@ -1,0 +1,269 @@
+FFmpeg 7.1, sound on 32 bit ARM (PS Vita: Cortex-A9 with NEON). Apply with: patch -p1 (in ffmpeg-7.1/; before or after the other two patches)
+
+- libavutil/arm/tx_float_neon.c: the inverse MDCT of 32 to 2048 coefficients (powers of two), which AC-3, E-AC-3, AAC and Vorbis use. FFmpeg 7 has no NEON
+  code for its transforms on 32 bit ARM. Chosen by av_tx_init like any other; the results differ from the C code's by rounding only (-136 dB).
+- libavcodec/ac3.c: one loop of the bit allocation.
+
+License: LGPL 2.1 or later, like FFmpeg.
+
+diff -ruN a/libavcodec/ac3.c b/libavcodec/ac3.c
+--- a/libavcodec/ac3.c	2024-09-29 19:47:04.000000000 +0300
++++ b/libavcodec/ac3.c	2027-01-02 01:35:27.924573092 +0300
+@@ -24,6 +24,10 @@
+  * Common code between the AC-3 encoder and decoder.
+  */
+ 
++#include "config.h"
++#if HAVE_NEON && ARCH_ARM && defined(__ARM_NEON)
++#include <arm_neon.h>
++#endif
+ #include "libavutil/error.h"
+ #include "libavutil/macros.h"
+ 
+@@ -178,7 +182,12 @@
+     int bin, band;
+ 
+     /* exponent mapping to PSD */
+-    for (bin = start; bin < end; bin++) {
++    bin = start;
++#if HAVE_NEON && ARCH_ARM && defined(__ARM_NEON)
++    for (; bin + 8 <= end; bin += 8)
++        vst1q_s16(psd + bin, vsubq_s16(vdupq_n_s16(3072), vshll_n_s8(vld1_s8((const signed char *)exp + bin), 7)));
++#endif
++    for (; bin < end; bin++) {
+         psd[bin]=(3072 - (exp[bin] << 7));
+     }
+ 
+diff -ruN a/libavutil/arm/Makefile b/libavutil/arm/Makefile
+--- a/libavutil/arm/Makefile	2024-09-29 19:47:04.000000000 +0300
++++ b/libavutil/arm/Makefile	2027-01-02 01:35:27.923932459 +0300
+@@ -6,3 +6,4 @@
+ 
+ NEON-OBJS += arm/float_dsp_init_neon.o                                  \
+              arm/float_dsp_neon.o                                       \
++             arm/tx_float_neon.o                                        \
+diff -ruN a/libavutil/arm/tx_float_neon.c b/libavutil/arm/tx_float_neon.c
+--- a/libavutil/arm/tx_float_neon.c	1970-01-01 02:00:00.000000000 +0200
++++ b/libavutil/arm/tx_float_neon.c	2027-01-02 01:35:27.923839257 +0300
+@@ -0,0 +1,197 @@
++/*
++ * Inverse MDCT (float, powers of two) for 32 bit ARM with NEON
++ *
++ * This file is part of FFmpeg.
++ *
++ * FFmpeg is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * FFmpeg is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with FFmpeg; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
++ */
++
++/* libavutil/tx has no code for 32 bit ARM. AC-3, E-AC-3, AAC and Vorbis spend much of their time in this one transform.
++ * The FFT is Stockham's (radix 4, one pass of radix 2 if needed): no permutation, real and imaginary parts in arrays of their own, so
++ * that every pass works on four numbers at once. */
++
++#define TX_FLOAT
++#include <math.h>
++#include "libavutil/cpu.h"
++#include "libavutil/mathematics.h"
++#include "libavutil/mem.h"
++#include "libavutil/tx_priv.h"
++
++#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++#include <arm_neon.h>
++
++#define MAX_FFT 1024                    /* 2048 coefficients */
++
++/* s->tmp: in floats, n = points of the FFT: cos, sin for the rotations (n each), then the factors of the passes (first pass: six arrays
++ * of n/4, the others: six numbers for each group), then four arrays of n to work in */
++#define TABLES(n) (4 * (n) + 16)
++
++static inline void cmul(float32x4_t *re, float32x4_t *im, float32x4_t a, float32x4_t b, float32x4_t c, float32x4_t d)
++{
++    *re = vmlsq_f32(vmulq_f32(a, c), b, d);
++    *im = vmlaq_f32(vmulq_f32(a, d), b, c);
++}
++
++static void mdct_inv_neon(AVTXContext *s, void *_dst, void *_src, ptrdiff_t stride)
++{
++    const int n = s->len >> 1, m = n >> 2;
++    const float *src = _src, *c = (const float *)s->tmp, *e = c + n, *w = e + n;
++    float *dst = _dst;
++    float *xr = (float *)s->tmp + TABLES(n), *xi = xr + n, *yr = xi + n, *yi = yr + n, *t;
++    int left, g;
++
++    if (stride == sizeof(float)) {
++        const float *lo = src, *hi = src + 2 * n - 8;
++        for (int i = 0; i < n; i += 4, lo += 8, hi -= 8) {
++            const float32x4_t b = vld2q_f32(lo).val[0], r = vrev64q_f32(vld2q_f32(hi).val[1]);
++            const float32x4_t a = vcombine_f32(vget_high_f32(r), vget_low_f32(r));
++            float32x4_t re, im;
++            cmul(&re, &im, a, b, vld1q_f32(c + i), vld1q_f32(e + i));
++            vst1q_f32(xr + i, re);
++            vst1q_f32(xi + i, im);
++        }
++    } else {
++        stride /= sizeof(float);
++        for (int i = 0; i < n; i++) {
++            const float a = src[(2 * n - 1 - 2 * i) * stride], b = src[2 * i * stride];
++            xr[i] = a * c[i] - b * e[i];
++            xi[i] = a * e[i] + b * c[i];
++        }
++    }
++
++#define BUTTERFLY(P, Q)                                                                                                         \
++        const float32x4_t ar = vld1q_f32(xr + (P)), ai = vld1q_f32(xi + (P));                                                   \
++        const float32x4_t br = vld1q_f32(xr + (P) + (Q)), bi = vld1q_f32(xi + (P) + (Q));                                       \
++        const float32x4_t cr = vld1q_f32(xr + (P) + 2 * (Q)), ci = vld1q_f32(xi + (P) + 2 * (Q));                               \
++        const float32x4_t dr = vld1q_f32(xr + (P) + 3 * (Q)), di = vld1q_f32(xi + (P) + 3 * (Q));                               \
++        const float32x4_t sr = vaddq_f32(ar, cr), si = vaddq_f32(ai, ci), mr = vsubq_f32(ar, cr), mi = vsubq_f32(ai, ci);       \
++        const float32x4_t tr = vaddq_f32(br, dr), ti = vaddq_f32(bi, di), ur = vsubq_f32(br, dr), ui = vsubq_f32(bi, di)
++
++    /* the first pass: groups of one, the four results beside each other */
++    for (int p = 0; p < m; p += 4) {
++        float32x4x4_t r, i;
++        BUTTERFLY(p, m);
++        r.val[0] = vaddq_f32(sr, tr);
++        i.val[0] = vaddq_f32(si, ti);
++        cmul(&r.val[1], &i.val[1], vsubq_f32(mr, ui), vaddq_f32(mi, ur), vld1q_f32(w + p),         vld1q_f32(w + m + p));
++        cmul(&r.val[2], &i.val[2], vsubq_f32(sr, tr), vsubq_f32(si, ti), vld1q_f32(w + 2 * m + p), vld1q_f32(w + 3 * m + p));
++        cmul(&r.val[3], &i.val[3], vaddq_f32(mr, ui), vsubq_f32(mi, ur), vld1q_f32(w + 4 * m + p), vld1q_f32(w + 5 * m + p));
++        vst4q_f32(yr + 4 * p, r);
++        vst4q_f32(yi + 4 * p, i);
++    }
++    w += 6 * m;
++
++    for (left = m, g = 4; left >= 4; left >>= 2, g <<= 2) {
++        const int groups = left >> 2;
++        t = xr; xr = yr; yr = t; t = xi; xi = yi; yi = t;
++        for (int p = 0; p < groups; p++, w += 6) {
++            const float32x2_t w1 = vld1_f32(w), w2 = vld1_f32(w + 2), w3 = vld1_f32(w + 4);
++            float *const or = yr + 4 * p * g, *const oi = yi + 4 * p * g;
++            if (!p) {
++                for (int q = 0; q < g; q += 4) {
++                    BUTTERFLY(q, groups * g);
++                    vst1q_f32(or + q,         vaddq_f32(sr, tr)); vst1q_f32(oi + q,         vaddq_f32(si, ti));
++                    vst1q_f32(or + q + g,     vsubq_f32(mr, ui)); vst1q_f32(oi + q + g,     vaddq_f32(mi, ur));
++                    vst1q_f32(or + q + 2 * g, vsubq_f32(sr, tr)); vst1q_f32(oi + q + 2 * g, vsubq_f32(si, ti));
++                    vst1q_f32(or + q + 3 * g, vaddq_f32(mr, ui)); vst1q_f32(oi + q + 3 * g, vsubq_f32(mi, ur));
++                }
++                continue;
++            }
++            for (int q = 0; q < g; q += 4) {
++                BUTTERFLY(p * g + q, groups * g);
++#define OUT(K, A, B, W) do {                                                                                                    \
++                const float32x4_t a_ = A, b_ = B;                                                                               \
++                vst1q_f32(or + q + (K) * g, vmlsq_lane_f32(vmulq_lane_f32(a_, W, 0), b_, W, 1));                                \
++                vst1q_f32(oi + q + (K) * g, vmlaq_lane_f32(vmulq_lane_f32(a_, W, 1), b_, W, 0)); } while (0)
++                vst1q_f32(or + q, vaddq_f32(sr, tr));
++                vst1q_f32(oi + q, vaddq_f32(si, ti));
++                OUT(1, vsubq_f32(mr, ui), vaddq_f32(mi, ur), w1);
++                OUT(2, vsubq_f32(sr, tr), vsubq_f32(si, ti), w2);
++                OUT(3, vaddq_f32(mr, ui), vsubq_f32(mi, ur), w3);
++            }
++        }
++    }
++    if (left == 2)
++        for (int q = 0; q < g; q += 4) {
++            const float32x4_t ar = vld1q_f32(yr + q), ai = vld1q_f32(yi + q), br = vld1q_f32(yr + q + g), bi = vld1q_f32(yi + q + g);
++            vst1q_f32(yr + q, vaddq_f32(ar, br)); vst1q_f32(yr + q + g, vsubq_f32(ar, br));
++            vst1q_f32(yi + q, vaddq_f32(ai, bi)); vst1q_f32(yi + q + g, vsubq_f32(ai, bi));
++        }
++
++    for (int i = 0, j = n - 4; i < n; i += 4, j -= 4) {
++        const float32x4_t cf = vld1q_f32(c + i), ef = vld1q_f32(e + i), cb = vld1q_f32(c + j), eb = vld1q_f32(e + j);
++        const float32x4_t v = vrev64q_f32(vmlaq_f32(vmulq_f32(vld1q_f32(yi + j), cb), vld1q_f32(yr + j), eb));
++        float32x4x2_t o;
++        o.val[0] = vmlsq_f32(vmulq_f32(vld1q_f32(yi + i), ef), vld1q_f32(yr + i), cf);
++        o.val[1] = vcombine_f32(vget_high_f32(v), vget_low_f32(v));
++        vst2q_f32(dst + 2 * i, o);
++    }
++}
++
++static av_cold int mdct_inv_neon_init(AVTXContext *s, const FFTXCodelet *cd, uint64_t flags, FFTXCodeletOptions *opts,
++                                      int len, int inv, const void *scale)
++{
++    const int n = len >> 1, m = n >> 2;
++    float *c, *w;
++    double a, theta;
++
++    s->scale_f = *(const float *)scale;
++    s->scale_d = s->scale_f;
++    theta = (s->scale_d < 0 ? n : 0) + 1.0 / 8.0;
++    a = sqrt(fabs(s->scale_d));
++    if (!(s->tmp = av_malloc((TABLES(n) + 4 * n) * sizeof(float))))
++        return AVERROR(ENOMEM);
++    c = (float *)s->tmp;
++    for (int i = 0; i < n; i++) {
++        c[i]     = cos(M_PI_2 * (i + theta) / n) * a;
++        c[n + i] = sin(M_PI_2 * (i + theta) / n) * a;
++    }
++    w = c + 2 * n;
++    for (int p = 0; p < m; p++)
++        for (int k = 1; k <= 3; k++) {
++            w[(2 * k - 2) * m + p] = cos(2 * M_PI * k * p / n);
++            w[(2 * k - 1) * m + p] = sin(2 * M_PI * k * p / n);
++        }
++    w += 6 * m;
++    for (int left = m; left >= 4; left >>= 2)           /* together less than n / 8 groups */
++        for (int p = 0; p < left >> 2; p++)
++            for (int k = 1; k <= 3; k++) {
++                *w++ = cos(2 * M_PI * k * p / left);
++                *w++ = sin(2 * M_PI * k * p / left);
++            }
++    return 0;
++}
++
++static const FFTXCodelet mdct_inv_neon_def = {
++    .name       = "mdct_inv_float_neon",
++    .function   = mdct_inv_neon,
++    .type       = AV_TX_FLOAT_MDCT,
++    .flags      = AV_TX_UNALIGNED | FF_TX_OUT_OF_PLACE | FF_TX_INVERSE_ONLY,
++    .factors    = { 2 },
++    .nb_factors = 1,
++    .min_len    = 32,
++    .max_len    = 2 * MAX_FFT,
++    .init       = mdct_inv_neon_init,
++    .cpu_flags  = AV_CPU_FLAG_NEON,
++    .prio       = 128,
++};
++#endif
++
++const FFTXCodelet * const ff_tx_codelet_list_float_arm[] = {
++#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++    &mdct_inv_neon_def,
++#endif
++    NULL,
++};
+diff -ruN a/libavutil/tx.c b/libavutil/tx.c
+--- a/libavutil/tx.c	2024-09-29 19:47:04.000000000 +0300
++++ b/libavutil/tx.c	2027-01-02 01:35:27.924245819 +0300
+@@ -348,6 +348,9 @@
+ #if ARCH_AARCH64
+     ff_tx_codelet_list_float_aarch64,
+ #endif
++#if ARCH_ARM && HAVE_NEON
++    ff_tx_codelet_list_float_arm,
++#endif
+ };
+ static const int codelet_list_num = FF_ARRAY_ELEMS(codelet_list);
+ 
+diff -ruN a/libavutil/tx_priv.h b/libavutil/tx_priv.h
+--- a/libavutil/tx_priv.h	2024-09-29 19:47:04.000000000 +0300
++++ b/libavutil/tx_priv.h	2027-01-02 01:35:27.924097380 +0300
+@@ -384,6 +384,7 @@
+ extern const FFTXCodelet * const ff_tx_codelet_list_float_c       [];
+ extern const FFTXCodelet * const ff_tx_codelet_list_float_x86     [];
+ extern const FFTXCodelet * const ff_tx_codelet_list_float_aarch64 [];
++extern const FFTXCodelet * const ff_tx_codelet_list_float_arm     [];
+ 
+ extern const FFTXCodelet * const ff_tx_codelet_list_double_c      [];
+ 

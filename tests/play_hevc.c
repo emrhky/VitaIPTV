@@ -2,6 +2,7 @@
  * place of test_tsplayer.c and -DHAVE_A52 -DHAVE_HEVC -I$FFMPEG_PREFIX/include; FFMPEG_PREFIX: an FFmpeg 7.1 with tools/ffmpeg-7.1-vita-hevc.patch.
  *   play_hevc file seconds            plays a .ts (live) or .mkv / .mp4 (film): shown, dropped, late, sound against picture
  *   play_hevc file seconds slow24     a decoder that makes 24 pictures a second (a keyframe counts five times)
+ *   play_hevc file seconds still      drawn only when a new picture is on turn (tsp_frame_new); stillstops: that 20 times
  *   play_hevc file 1 stops            started and stopped 20 times, at other moments each
  *   play_hevc file 1 pause            4 s, a pause of 4 s, on again
  *   play_hevc folder 12 hls           an HLS list whose only picture is H.265
@@ -25,6 +26,32 @@ int main(int c, char **v)
     const char *what = c > 3 ? v[3] : "", *name = strrchr(v[1], '/') ? strrchr(v[1], '/') + 1 : v[1];
     tsp_set_hevc(strcmp(what, "off") != 0);
     if (!strncmp(what, "slow", 4)) { hevcd_test = slow; hevcd_test_us = 1000000 / atoi(what + 4); }
+    if (!strcmp(what, "still") || !strcmp(what, "stillstops")) {   /* as main.c's screen_still: drawn only when a new picture is on turn */
+        int runs = what[5] ? 20 : 1;
+        for (int i = 0; i < runs; i++) {
+            unsigned frames = 0, drawn = 0, twice = 0, last = ~0u;
+            assert(tsp_start(v[1]) == 0);
+            for (double t0 = now_s(), next = t0; now_s() - t0 < (runs > 1 ? 0.1 * (i % 15) : atof(v[2]));) {
+                int w, h;
+                frames++;
+                if (tsp_frame_new()) {
+                    vita2d_texture *x = tsp_frame(&w, &h);
+                    drawn++;
+                    if (x && tsp_status()->shown == last) twice++;
+                    last = x ? tsp_status()->shown : ~0u;
+                }
+                next += 1 / 60.0;
+                double d = next - now_s();
+                if (d > 0) usleep((unsigned)(d * 1e6));
+            }
+            const TspStatus *s = tsp_status();
+            if (runs == 1) printf("still: %u screen frames, %u drawn, %u pictures, %u the same twice\nshown=%u late=%u dropped=%u err=%u msg='%s'\n",
+                                  frames, drawn, s->shown, twice, s->shown, s->late, s->dropped, s->errors, s->msg);
+            tsp_stop();
+        }
+        if (runs > 1) puts("20 stops done");
+        return 0;
+    }
     if (!strcmp(what, "stops")) {
         for (int i = 0; i < 20; i++) {
             assert(tsp_start(v[1]) == 0);

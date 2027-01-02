@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.18 (test)
+- **H.265 is decoded faster**, 8 and 10 bits; the picture is the same. While only the picture is on the screen, the screen is
+  drawn when a new one comes; the log counts it.
+- **When H.265 is too much** the note on the screen now also counts the pictures that came too late.
+- **Sound takes less of the processor:** AC-3 / E-AC-3 decoding and the app's own sound settings (volume boost, speakers' sound,
+  levelling, sound field) use the ARM's NEON unit. It sounds the same.
+- **Web pages:** when a page's scripts only ask their own site for the video's address, the app asks the same question at
+  once, without running them (one page's scripts took 37 s). Works with *JavaScript on web pages* off, too.
+- When a page's scripts ran out of time, the message says that and no longer names a robot test.
+- **Settings > *All folders* is gone** (and the second program in the VPK): the folders that the Vita opens are there without it. A
+  closed one says where to put the video. `ur0:` has no row any more.
+- **The log** no longer has the list's server, the account's name or whole stream addresses in it.
+
 ## 1.2.17 (test)
 - **H.265 with 10 bits** plays, up to 1080p. HDR plays too, its colours look pale; the player shows "10 bit" and "HDR".
 - **H.265, less work for the processor:** the screen is drawn again only when there is a new picture or a changed text, and a live

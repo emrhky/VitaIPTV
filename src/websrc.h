@@ -88,6 +88,13 @@ void web_add_video(WebScan *s, const char *url, int kind);
 void web_add_frame(WebScan *s, const char *url);
 /* 1.2.17: a page without a video: the places in its own scripts that speak of one, for webcheck.txt (at most 60 lines) */
 int  web_hints(const char *html, size_t len, char *out, size_t cap);
+/* 1.2.18: the page's scripts ask its own site for the video's address ("$.post('/ajax/stream', { video_id: 5 }, function(r) { ... source:
+ * r.video_url") and that question is written out in the page: it can be asked without running them (one big script file took 37 s on the
+ * Vita). Only what goes to the same site and whose answer is given to a player. General: no site is known by name. Returns how many. */
+typedef struct { char url[IPTV_URL_MAX]; char body[512]; int post; char field[48]; } WebAsk;   /* body: "a=1&b=2" (a GET has it in url); field: of the answer */
+int  web_asks(const char *html, size_t len, const char *base, WebAsk *out, int max);
+int  web_ask_answer(WebScan *s, const char *json, size_t len, const char *base, const char *field);   /* 1 = its video is in s */
+int  web_csrf(const char *html, size_t len, char *out, size_t cap);   /* 1 = the page gives its scripts a token to send along (<meta name="csrf-token">) */
 void web_parts(WebScan *s);                 /* 1.2.16: those of part[] as videos */
 /* 1.2.8: a page without a video: the pages it leads to, as a visitor sees them (picture + title), for a list.
  * General rules, no site is known by name: links to the same site; the menus, the footer, login / privacy pages and

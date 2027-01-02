@@ -668,12 +668,6 @@ static const char *video_format(const TspStatus *st)
            c == TS_CODEC_DIVX3 ? "DivX 3" : "";
 }
 
-/* 1.2.17: H.265 takes all the processor: the screen is drawn anew only when something on it changes (the picture 25 times a second, not
- * 60). The main loop leaves the frame unopened (frame_lazy); whoever draws opens it with frame_need. */
-static int frame_lazy;
-static void frame_need(void) { if (frame_lazy) { frame_lazy = 0; frame_begin(); } }
-static struct { const void *tx; int plain; uint32_t shown; char sub[640]; unsigned ms; } lazy_last;
-
 static void audio_track_name(const TspStatus *st, int k, char *out, size_t cap)
 {
     const char *l = st->a_lang[k], *name = lang_name(l);
@@ -1270,8 +1264,13 @@ static int player_fav(void)
     return nvis && play_vis < nvis && ch_fav(vis[play_vis]) >= 0;
 }
 
+static int plain_drawn;                 /* draw_tsp_screen: nothing but the picture and its subtitle was drawn */
+static int plain_on;                    /* ... and the main loop has put nothing over it: it can stay until the next picture */
+static unsigned plain_ms, input_ms;     /* when it was drawn; the last button, stick or touch */
+
 static void draw_tsp_screen(int osd)
 {
+    plain_drawn = 0;
     const Channel *c = cur_channel();
     const TspStatus *st = tsp_status();
     int vw = 0, vh = 0;
@@ -1289,28 +1288,10 @@ static void draw_tsp_screen(int osd)
         else snprintf(ai, sizeof ai, "%s", T("Buffering..."));
         UiHint rh[10];
         int nrh = play_hints(rh, 1, 0, 0, NULL);
-        frame_need();
         scr_radio(c->name, c->group, ai, st->audio_level, now_ms(), rh, nrh,
                   st->state == TSP_ENDED ? T("Stream ended") : now_ms() < film_note_until ? film_note : NULL, player_fav());
         return;
     }
-    if (frame_lazy) {                                        /* 1.2.17: nothing new to see: no frame */
-        static char ls[640];
-        int lsub = tx && tsp_sub_text(ls, sizeof ls);
-        uint32_t bid;
-        int a, b, c2, d, e, f;
-        int plain = tx && !osd && !show_info && !info_ovl && st && st->hevc_on && st->state == TSP_PLAYING && !st->paused && !st->buffering && !st->file_wait && now_ms() >= film_note_until &&
-                    !credits_box_on() && !(step_mark_until && now_ms() < step_mark_until) && !next_ep_at && !sleep_warning() && seek_target < 0 &&
-                    !tsp_sub_bitmap(&bid, &a, &b, &c2, &d, &e, &f);
-        int same = plain && lazy_last.plain && lazy_last.tx == (const void *)tx && lazy_last.shown == st->shown && !strcmp(lazy_last.sub, lsub ? ls : "") && now_ms() - lazy_last.ms < 1000;
-        if (same) return;
-        lazy_last.plain = plain;
-        lazy_last.tx = tx;
-        lazy_last.shown = st ? st->shown : 0;
-        lazy_last.ms = now_ms();
-        snprintf(lazy_last.sub, sizeof lazy_last.sub, "%s", lsub ? ls : "");
-        frame_need();
-    } else lazy_last.plain = 0;
     if (tx && vw > 0 && vh > 0) { draw_video_texture(tx, vw, vh, st && st->fields ? bob_field(st) : 0, st && st->mix_rows); got_frame = 1; draw_pgs(vw, vh); }
     {                                                    /* (where a start stopped, if it ever does: one crash in 0.2.7) */
         static int last_state = -1;
@@ -1524,10 +1505,13 @@ static void draw_tsp_screen(int osd)
         }
     }
     if (info_ovl) { sp.osd = 0; sp.subtitle = NULL; }
+    /* (H.265 only for now: there the cores are full. Two fields a picture need every screen frame.) */
+    plain_drawn = tx && st && st->v_codec == TS_CODEC_HEVC && st->state == TSP_PLAYING && !st->fields && !st->paused && !st->buffering &&
+                  !sp.osd && !show_info && !sleep_warning() && !next_ep_at && seek_target < 0 && now_ms() >= film_note_until && !sp.center_title && !(sp.corner && sp.corner[0]) && !info_ovl && !credits_box_on() &&
+                  !(step_mark_until && now_ms() < step_mark_until);
     scr_player(&sp);
     if (!info_ovl) draw_credits_box(osd, vw, vh);            /* 1.2.4v */
     if (!info_ovl) draw_step_mark();                         /* 1.2.4x */
     else cr_bw = 0;
     if (info_ovl) draw_info_overlay();                       /* 0.8.0 */
 }
-

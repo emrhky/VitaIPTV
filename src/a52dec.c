@@ -3,6 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define PCM_NEON 1
+#endif
 
 #ifdef HAVE_A52
 #include <libavcodec/avcodec.h>
@@ -162,6 +166,15 @@ static inline float soft16(float v)
     return v < 0 ? -y : y;
 }
 
+#ifdef PCM_NEON
+/* clip16 of four */
+static inline int16x4_t clip16x4(float32x4_t v)
+{
+    uint32x4_t sg = vandq_u32(vreinterpretq_u32_f32(v), vdupq_n_u32(0x80000000u));
+    return vqmovn_s32(vcvtq_s32_f32(vaddq_f32(vmulq_n_f32(v, 32767.0f), vreinterpretq_f32_u32(vorrq_u32(sg, vreinterpretq_u32_f32(vdupq_n_f32(0.5f)))))));
+}
+#endif
+
 /* the decoded frame as interleaved 16-bit stereo (or mono); more channels than two (the decoder did not mix
  * them down): left / right with the centre and the surrounds added at -3 dB */
 static int to_pcm(A52Dec *d, int *out_ch)
@@ -180,7 +193,14 @@ static int to_pcm(A52Dec *d, int *out_ch)
         return n;
     }
     if (ch == 2) {
-        for (int i = 0; i < n; i++) { d->pcm[2 * i] = clip16(SAMPLE(0, i)); d->pcm[2 * i + 1] = clip16(SAMPLE(1, i)); }
+        int i = 0;
+#ifdef PCM_NEON
+        for (; planar && i + 4 <= n; i += 4) {
+            int16x4x2_t o = { { clip16x4(vld1q_f32((const float *)f->extended_data[0] + i)), clip16x4(vld1q_f32((const float *)f->extended_data[1] + i)) } };
+            vst2_s16(d->pcm + 2 * i, o);
+        }
+#endif
+        for (; i < n; i++) { d->pcm[2 * i] = clip16(SAMPLE(0, i)); d->pcm[2 * i + 1] = clip16(SAMPLE(1, i)); }
         *out_ch = 2;
         return n;
     }
@@ -200,7 +220,21 @@ static int to_pcm(A52Dec *d, int *out_ch)
     const float norm = d->dialog ? 0.6f : 1.0f / (1.0f + k + k);
     int vs = g_vsurr && sl >= 0 && sr >= 0;                   /* 1.3: headphones: virtual surround */
     if (vs) vsurr_prepare(&d->vs, f->sample_rate);
-    for (int i = 0; i < n; i++) {
+    int i = 0;
+#ifdef PCM_NEON
+    if (planar && !vs && !d->dialog && fc >= 0 && sl >= 0 && sr >= 0) {
+        const float *pl = (const float *)f->extended_data[fl], *pr = (const float *)f->extended_data[fr], *pc = (const float *)f->extended_data[fc];
+        const float *ql = (const float *)f->extended_data[sl], *qr = (const float *)f->extended_data[sr];
+        for (; i + 4 <= n; i += 4) {
+            float32x4_t c = vmulq_n_f32(vld1q_f32(pc + i), kc);
+            float32x4_t l = vmulq_n_f32(vmlaq_n_f32(vaddq_f32(vld1q_f32(pl + i), c), vld1q_f32(ql + i), ks), norm);
+            float32x4_t r = vmulq_n_f32(vmlaq_n_f32(vaddq_f32(vld1q_f32(pr + i), c), vld1q_f32(qr + i), ks), norm);
+            int16x4x2_t o = { { clip16x4(l), clip16x4(r) } };
+            vst2_s16(d->pcm + 2 * i, o);
+        }
+    }
+#endif
+    for (; i < n; i++) {
         float c = fc >= 0 ? SAMPLE(fc, i) * kc : 0.0f;
         float ls = sl >= 0 ? SAMPLE(sl, i) : 0.0f, rs = sr >= 0 ? SAMPLE(sr, i) : 0.0f;
         if (vs) vsurr_rear(&d->vs, ls, rs, &ls, &rs);

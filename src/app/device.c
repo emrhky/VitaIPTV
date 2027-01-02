@@ -63,12 +63,22 @@ static void dev_find_places(void)
     static int mounted;
     if (!mounted) {                                          /* 1.2.17: the pictures and the music, as the Vita lets every app see them */
         mounted = 1;
-        if (!acc_full) plog("device: pictures 0x%08X, music 0x%08X", (unsigned)sceAppUtilPhotoMount(), (unsigned)sceAppUtilMusicMount());
+        int pic = sceAppUtilPhotoMount();
+        int mus = sceAppUtilMusicMount();
+        static const char *const SEE[] = { "ux0:video", "ux0:picture", "photo0:", "ux0:music", "music0:", "ux0:app" };   /* 1.2.18: which are open to the app: not the same on every Vita */
+        char w[200];
+        int o = 0;
+        for (size_t i = 0; i < sizeof SEE / sizeof SEE[0]; i++) {
+            SceUID d = sceIoDopen(SEE[i]);
+            o += snprintf(w + o, sizeof w - (size_t)o, d < 0 ? "%s %s 0x%08X" : "%s %s ok", i ? "," : "", SEE[i], (unsigned)d);
+            if (d >= 0) sceIoDclose(d);
+        }
+        plog("device: folders:%s; mounts 0x%08X 0x%08X", w, (unsigned)pic, (unsigned)mus);
     }
     static const struct { const char *label, *path; } P[] = {
         { "VitaIPTV folder", DATA_DIR }, { "Video app", "ux0:video" }, { "Camera and pictures", "ux0:picture" },
         { "Camera and pictures", "photo0:" }, { "Music", "ux0:music" }, { "Music", "music0:" }, { "Memory card (ux0:)", "ux0:" },
-        { "USB / SD card (uma0:)", "uma0:" }, { "Internal storage (imc0:)", "imc0:" }, { "xmc0:", "xmc0:" }, { "grw0:", "grw0:" }, { "ur0:", "ur0:" },
+        { "USB / SD card (uma0:)", "uma0:" }, { "Internal storage (imc0:)", "imc0:" }, { "xmc0:", "xmc0:" }, { "grw0:", "grw0:" },
     };
     snprintf(dev_places[0].path, sizeof dev_places[0].path, "*");   /* 1.2.17 */
     dev_places[0].label = "All videos";
@@ -125,7 +135,7 @@ static void dev_find_start(void)
 static int dev_find_root(const char *p)                       /* (the others lie inside ux0:, or are its closed parts) */
 {
     size_t n = strlen(p);
-    return n > 1 && p[n - 1] == ':' && strcmp(p, "ur0:");
+    return n > 1 && p[n - 1] == ':';
 }
 static void dev_join(char *out, size_t cap, const char *dir, const char *name);
 static void dev_find_step(void)
@@ -134,7 +144,7 @@ static void dev_find_step(void)
     while (dev_finding && now_ms() - t0 < 8) {
         if (!dev_fdepth) {                                   /* the next place */
             while (dev_froot < dev_nplaces && !dev_find_root(dev_places[dev_froot].path) &&
-                   !(acc_full == 0 && !strcmp(dev_places[dev_froot].path, "ux0:video"))) dev_froot++;
+                   strcmp(dev_places[dev_froot].path, "ux0:video")) dev_froot++;
             if (dev_froot >= dev_nplaces || dev_nfound >= DEV_FOUND_MAX) {
                 dev_finding = 0;
                 dev_find_done = 1;
@@ -284,7 +294,7 @@ static void draw_device(void)
     d.focus = dev_focus;
     d.lmark = 1;
     static char errl[96];
-    if (dev_err == (int)0x80010001) snprintf(errl, sizeof errl, "%s", T(acc_full ? "The Vita does not let the app open this folder" : "The Vita keeps this folder closed: turn on \"All folders\" in Settings"));
+    if (dev_err == (int)0x80010001) snprintf(errl, sizeof errl, "%s", T("The Vita keeps this folder closed: put the video into ux0:data"));
     else if (dev_err) snprintf(errl, sizeof errl, T("This folder cannot be opened (0x%08X)"), (unsigned)dev_err);
     d.rempty = dev_err ? errl : dev_all() && dev_finding ? T("Looking for videos...") : T("No folders or video files here");
     if (dev_focus == 0) { d.hints = HL; d.nhints = NH(HL); }
@@ -347,7 +357,6 @@ static void dev_open_screen(void)
     dev_open = 1;
     status[0] = 0;
     dev_find_places();
-    if (acc_failed && !dev_path[0]) set_status(1, "All folders could not be opened: turn on Enable Unsafe Homebrew in the HENkaku settings", NULL);
     if (dev_psel >= dev_nplaces) dev_psel = 0;
     if (!dev_path[0]) { dev_focus = 0; devn = 0; if (dev_nplaces) dev_open_place(dev_psel); }
     else dev_read();                                         /* (back from the player: where it was) */
